@@ -96,9 +96,9 @@ mod hex_serde {
 
 #[derive(thiserror::Error, Debug)]
 pub enum CoreError {
-    #[error("Invalid digest length: expected 32, got {0}")]
+    #[error("Comprimento de digest inválido: esperado 32, recebido {0}")]
     InvalidDigestLength(usize),
-    #[error("CBOR serialization failed: {0}")]
+    #[error("Falha na serialização CBOR: {0}")]
     CborError(String),
 }
 
