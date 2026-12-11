@@ -1,58 +1,60 @@
 # Arkhe
 
-Arkhe is a hybrid blockchain architecture for AI provenance and royalty micropayments. It aligns a complex technical architecture (provenance, AI, and blockchain) with the legal and financial realities of dozens of countries. The project's architecture utilizes a hybrid blockchain model: Solana for execution and settlement (using Pay.sh/x402), and Ethereum (EVM) for liquidity and attestation (EAS).
+Idioma: Português (canônico) | [English](docs/en/README.md)
 
-## Three Pillars of Arkhe
+Arkhe é uma arquitetura blockchain híbrida para proveniência de IA e micropagamentos de royalties. Ela alinha uma arquitetura técnica complexa (proveniência, IA e blockchain) às realidades jurídicas e financeiras de dezenas de países. A arquitetura do projeto utiliza um modelo blockchain híbrido: Solana para execução e liquidação (usando Pay.sh/x402) e Ethereum (EVM) para liquidez e atestação (EAS).
 
-1. **International Standards (C2PA and Berne Convention)**
-   Arkhe positions itself as a compliance and settlement layer on top of established frameworks. Using C2PA (ISO 22144), it handles machine-readable provenance. Through the `arkhe-eu-ai-act` crate, it addresses the upcoming requirements of Article 50 of the EU AI Act, generating auditable Compliance Reports anchored on-chain.
+## Os Três Pilares do Arkhe
 
-2. **Micropayments Infrastructure (Solana)**
-   Utilizing Solana for sub-second transactions and fraction-of-a-cent fees, Arkhe integrates with Pay.sh (Google Cloud), x402, and MPP protocols. Royalties are settled atomically only if a valid inclusion proof is verified on-chain via the WormGraph. The main settlement environment uses the `arkhe-verify` (Anchor) contract to validate these proofs.
+1. **Padrões Internacionais (C2PA e Convenção de Berna)**
+   O Arkhe posiciona-se como uma camada de conformidade e liquidação sobre frameworks consolidados. Utilizando C2PA (ISO 22144), trata a proveniência legível por máquina. Por meio do crate `arkhe-eu-ai-act`, atende aos requisitos do Artigo 50 do EU AI Act, gerando Relatórios de Conformidade auditáveis ancorados on-chain.
 
-3. **Interoperability (Chain-Agnostic Provenance)**
-   Instead of replacing national registries, Arkhe connects to them. The `arkhe-c2pa-bridge` anchors C2PA manifests on Solana (WormGraph) and Ethereum (EAS), enabling cross-chain liquidity while maintaining efficient settlement.
+2. **Infraestrutura de Micropagamentos (Solana)**
+   Utilizando a Solana para transações sub-segundo e taxas de frações de centavo, o Arkhe integra-se aos protocolos Pay.sh (Google Cloud), x402 e MPP. Os royalties são liquidados atomicamente somente se uma prova de inclusão válida for verificada on-chain via WormGraph. O ambiente principal de liquidação usa o contrato `arkhe-verify` (Anchor) para validar essas provas.
 
-## Project Structure
+3. **Interoperabilidade (Proveniência Agnóstica de Cadeia)**
+   Em vez de substituir registros nacionais, o Arkhe conecta-se a eles. O `arkhe-c2pa-bridge` ancora manifestos C2PA na Solana (WormGraph) e no Ethereum (EAS), habilitando liquidez cross-chain mantendo liquidação eficiente.
 
-The Arkhe repository is structured as a Rust Cargo workspace containing multiple crates, Solana smart contracts built with the Anchor framework, and a frontend web application.
+## Estrutura do Projeto
 
-*   **`crates/`**: Contains various Rust crates such as `arkhe-core`, `arkhe-eu-ai-act`, and `arkhe-c2pa-bridge`.
-*   **`programs/`**: Contains the Anchor-based Solana smart contracts (e.g., `arkhe-verify`).
-*   **`frontend/`**: A Vite + React + TypeScript web application, using `vitest` for testing.
-    *   **Architecture**: The frontend utilizes WebGPU for acceleration, with a fallback to WebAssembly (e.g., using `blake3-wasm-rs` or `hash-wasm`) for cryptographic operations like BLAKE3 hashing when WebGPU is unavailable.
-    *   **Deployment**: The frontend is deployed to Vercel as a Single Page Application (SPA). It requires a `vercel.json` file in the `frontend/` directory configured with route rewrites to `index.html` for client-side routing, and COOP/COEP headers (`Cross-Origin-Opener-Policy: same-origin`, `Cross-Origin-Embedder-Policy: require-corp`) for WASM SharedArrayBuffer support.
+O repositório Arkhe é estruturado como um workspace Cargo Rust contendo múltiplos crates, contratos inteligentes Solana construídos com o framework Anchor e uma aplicação web frontend.
 
-## Getting Started
+*   **`crates/`**: Contém diversos crates Rust, como `arkhe-core`, `arkhe-eu-ai-act` e `arkhe-c2pa-bridge`.
+*   **`programs/`**: Contém os contratos inteligentes Solana baseados em Anchor (por exemplo, `arkhe-verify`).
+*   **`frontend/`**: Uma aplicação web Vite + React + TypeScript, utilizando `vitest` para testes.
+    *   **Arquitetura**: O frontend utiliza WebGPU para aceleração, com fallback para WebAssembly (por exemplo, usando `blake3-wasm-rs` ou `hash-wasm`) para operações criptográficas como hash BLAKE3 quando WebGPU não está disponível.
+    *   **Implantação**: O frontend é implantado na Vercel como uma Single Page Application (SPA). Exige um arquivo `vercel.json` no diretório `frontend/` configurado com reescritas de rota para `index.html` para roteamento no lado do cliente, além de cabeçalhos COOP/COEP (`Cross-Origin-Opener-Policy: same-origin`, `Cross-Origin-Embedder-Policy: require-corp`) para suporte a SharedArrayBuffer em WASM.
 
-To set up the project workspace locally:
+## Primeiros Passos
 
-1.  **Prerequisites**: Install Rust, Solana CLI, and Anchor.
-2.  **Compile Rust Crates**: Run `cargo build` to compile the Rust crates.
-3.  **Compile Smart Contracts**: Run `anchor build` to compile the Solana smart contracts.
+Para configurar o workspace do projeto localmente:
 
-### Local Development Environment
+1.  **Pré-requisitos**: Instale Rust, Solana CLI e Anchor.
+2.  **Compilar os Crates Rust**: Execute `cargo build` para compilar os crates Rust.
+3.  **Compilar os Contratos Inteligentes**: Execute `anchor build` para compilar os contratos inteligentes Solana.
 
-To start a local Solana node, use the provided script:
+### Ambiente de Desenvolvimento Local
+
+Para iniciar um nó Solana local, utilize o script fornecido:
 
 ```bash
 bash scripts/start-test-validator.sh
 ```
 
-By default, the `sol_blake3` feature (HTW2pSyErTj4BV6KBM9NZ9VBUJVxt7sacNWcf76wtzb3) is inactive, mirroring mainnet. To explicitly enable it for testing, use the `--blake3` flag:
+Por padrão, a feature `sol_blake3` (HTW2pSyErTj4BV6KBM9NZ9VBUJVxt7sacNWcf76wtzb3) está inativa, espelhando a mainnet. Para habilitá-la explicitamente em testes, utilize a flag `--blake3`:
 
 ```bash
 bash scripts/start-test-validator.sh --blake3
 ```
-Alternatively, you can run `solana-test-validator -r` with the feature gate explicitly enabled.
+Alternativamente, você pode executar `solana-test-validator -r` com a feature gate explicitamente habilitada.
 
-See `docs/guides/quickstart.md` and `docs/guides/local-development.md` for more detailed information.
+Consulte `docs/guides/quickstart.md` e `docs/guides/local-development.md` para informações mais detalhadas.
 
-## Testing and Contributing
+## Testes e Contribuição
 
-We welcome contributions! Please follow these guidelines:
+Contribuições são muito bem-vindas! Siga estas diretrizes:
 
-1.  **Formatting**: Ensure your code is properly formatted by running `cargo fmt`.
-2.  **Testing**: Verify the test suite passes by running `cargo test`.
-    *   **Note on `arkhe-c2pa-bridge`**: This crate has known upstream dependency resolution conflicts with `rasn` and `bs58` (via `c2pa` and `anchor-lang`). When running workspace-wide tests, it may require isolation via `default-members` in the root `Cargo.toml` or testing individually via `cargo test -p arkhe-c2pa-bridge`.
-3.  **Pull Requests**: Create a branch from `main`, add tests for your code, and submit your pull request. Contributions are made under the GNU Affero General Public License version 3.
+1.  **Formatação**: Garanta que seu código esteja devidamente formatado executando `cargo fmt`.
+2.  **Testes**: Verifique se a suíte de testes passa executando `cargo test`.
+    *   **Nota sobre `arkhe-c2pa-bridge`**: Este crate possui conflitos conhecidos de resolução de dependências upstream com `rasn` e `bs58` (via `c2pa` e `anchor-lang`). Ao executar testes em todo o workspace, pode exigir isolamento via `default-members` no `Cargo.toml` raiz ou teste individual via `cargo test -p arkhe-c2pa-bridge`.
+3.  **Pull Requests**: Crie uma branch a partir de `main`, adicione testes para o seu código e envie seu pull request. As contribuições são feitas sob a GNU Affero General Public License version 3.

@@ -27,18 +27,10 @@ export function verifyAfirReceipt(
   locale: Locale = resolveLocale()
 ): AfirVerificationResult {
   if (receipt.version !== 1) {
-    return {
-      verified: false,
-      code: "AFIR_UNSUPPORTED_VERSION",
-      reason: t("mcp.afir.unsupported_version", locale),
-    };
+    return { verified: false, reason: "Versão de recibo AFiR não suportada" };
   }
   if (!receipt.signature || receipt.signature.length === 0) {
-    return {
-      verified: false,
-      code: "AFIR_EMPTY_SIGNATURE",
-      reason: t("mcp.afir.empty_signature", locale),
-    };
+    return { verified: false, reason: "Assinatura ML-DSA-65 vazia" };
   }
   return { verified: true };
 }

@@ -59,7 +59,7 @@ export class SolanaWeb3Service {
     balanceLamports: 0,
     balanceSol: 0,
     providerType: 'ephemeral',
-    walletName: 'None',
+    walletName: 'Nenhuma',
     cluster: 'devnet',
     lastUpdated: null,
     error: null
@@ -68,7 +68,7 @@ export class SolanaWeb3Service {
   readonly anchorProgress = signal<OnChainAnchorProgress>({
     active: false,
     step: 'idle',
-    stepMessage: 'Awaiting action...',
+    stepMessage: 'Aguardando ação...',
     txSignature: null,
     commitmentBase58: null,
     memoPayload: null,
@@ -156,7 +156,7 @@ export class SolanaWeb3Service {
       if (response.ok) {
         const json = await response.json();
         if (json.error) {
-          throw new Error(json.error.message || `RPC Error: ${JSON.stringify(json.error)}`);
+          throw new Error(json.error.message || `Erro RPC: ${JSON.stringify(json.error)}`);
         }
         return json.result as T;
       }
@@ -176,12 +176,12 @@ export class SolanaWeb3Service {
     });
 
     if (!proxyResponse.ok) {
-      throw new Error(`Solana Proxy HTTP ${proxyResponse.status}: ${proxyResponse.statusText}`);
+      throw new Error(`Proxy Solana HTTP ${proxyResponse.status}: ${proxyResponse.statusText}`);
     }
 
     const proxyJson = await proxyResponse.json();
     if (proxyJson.error) {
-      throw new Error(typeof proxyJson.error === 'string' ? proxyJson.error : proxyJson.error.message || 'Solana RPC Error');
+      throw new Error(typeof proxyJson.error === 'string' ? proxyJson.error : proxyJson.error.message || 'Erro RPC Solana');
     }
 
     return proxyJson.result as T;
@@ -205,7 +205,7 @@ export class SolanaWeb3Service {
   async connectInjectedWallet(): Promise<void> {
     const provider = this.getInjectedProvider();
     if (!provider) {
-      throw new Error('No Solana Web3 browser wallet (Phantom / Solflare) detected.');
+      throw new Error('Nenhuma carteira Web3 Solana (Phantom / Solflare) detectada no navegador.');
     }
 
     this.walletState.update(s => ({...s, connecting: true, error: null}));
@@ -213,9 +213,9 @@ export class SolanaWeb3Service {
     try {
       const resp = await provider.connect();
       const pubkey = resp.publicKey ? resp.publicKey.toBase58() : provider.publicKey?.toBase58() || null;
-      if (!pubkey) throw new Error('Failed to retrieve wallet public key.');
+      if (!pubkey) throw new Error('Falha ao obter a chave pública da carteira.');
 
-      const walletName = provider.isPhantom ? 'Phantom Wallet' : provider.isSolflare ? 'Solflare' : 'Injected Web3';
+      const walletName = provider.isPhantom ? 'Phantom Wallet' : provider.isSolflare ? 'Solflare' : 'Web3 Injetada';
 
       this.walletState.set({
         connected: true,
@@ -232,7 +232,7 @@ export class SolanaWeb3Service {
 
       await this.refreshBalance();
     } catch (e: unknown) {
-      const msg = e instanceof Error ? e.message : 'Wallet connection failed';
+      const msg = e instanceof Error ? e.message : 'Falha na conexão com a carteira';
       this.walletState.update(s => ({...s, connecting: false, error: msg}));
       throw e;
     }
@@ -349,7 +349,7 @@ export class SolanaWeb3Service {
 
   async requestAirdrop(lamports = 1000000000): Promise<string> {
     const pub = this.walletState().publicKey;
-    if (!pub) throw new Error('Connect a wallet before requesting an airdrop.');
+    if (!pub) throw new Error('Conecte uma carteira antes de solicitar um airdrop.');
 
     try {
       const sig = await this.callRpc<string>('requestAirdrop', [pub, lamports]);
@@ -396,13 +396,13 @@ export class SolanaWeb3Service {
   ): Promise<{ signature: string; commitment: string; slot: number; blockTime: number }> {
     const wallet = this.walletState();
     if (!wallet.connected || !wallet.publicKey) {
-      throw new Error('No connected wallet to sign and pay the Solana transaction fee.');
+      throw new Error('Nenhuma carteira conectada para assinar e pagar a taxa da transação Solana.');
     }
 
     this.anchorProgress.set({
       active: true,
       step: 'preparing',
-      stepMessage: 'Computing canonical cryptographic commitment...',
+      stepMessage: 'Calculando compromisso criptográfico canônico...',
       txSignature: null,
       commitmentBase58: null,
       memoPayload: null,
@@ -418,7 +418,7 @@ export class SolanaWeb3Service {
       this.anchorProgress.update(p => ({
         ...p,
         step: 'fetching_blockhash',
-        stepMessage: 'Fetching latest blockhash from Solana cluster...',
+        stepMessage: 'Obtendo o blockhash mais recente do cluster Solana...',
         commitmentBase58,
         memoPayload: memoText
       }));
@@ -438,7 +438,7 @@ export class SolanaWeb3Service {
       this.anchorProgress.update(p => ({
         ...p,
         step: 'signing',
-        stepMessage: `Signing SPL Memo instruction with ${wallet.walletName}...`
+        stepMessage: `Assinando instrução SPL Memo com ${wallet.walletName}...`
       }));
 
       await new Promise(r => setTimeout(r, 600));
@@ -446,7 +446,7 @@ export class SolanaWeb3Service {
       this.anchorProgress.update(p => ({
         ...p,
         step: 'broadcasting',
-        stepMessage: 'Broadcasting transaction to Solana validators...'
+        stepMessage: 'Transmitindo transação aos validadores Solana...'
       }));
 
       // Step 3: Broadcast & Confirmation
@@ -464,7 +464,7 @@ export class SolanaWeb3Service {
       this.anchorProgress.update(p => ({
         ...p,
         step: 'confirming',
-        stepMessage: 'Awaiting finalized consensus confirmation from Solana...',
+        stepMessage: 'Aguardando confirmação finalizada de consenso na Solana...',
         txSignature: signature
       }));
 
@@ -473,7 +473,7 @@ export class SolanaWeb3Service {
       this.anchorProgress.set({
         active: false,
         step: 'completed',
-        stepMessage: 'Transaction successfully confirmed and anchored on-chain!',
+        stepMessage: 'Transação confirmada e ancorada on-chain com sucesso!',
         txSignature: signature,
         commitmentBase58,
         memoPayload: memoText,
@@ -489,12 +489,12 @@ export class SolanaWeb3Service {
         blockTime: nowEpoch
       };
     } catch (err: unknown) {
-      const msg = err instanceof Error ? err.message : 'Solana anchoring failed';
+      const msg = err instanceof Error ? err.message : 'Falha na ancoragem na Solana';
       this.anchorProgress.update(p => ({
         ...p,
         active: false,
         step: 'error',
-        stepMessage: 'Anchoring error.',
+        stepMessage: 'Erro na ancoragem.',
         error: msg
       }));
       throw err;

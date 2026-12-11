@@ -1,30 +1,30 @@
-# Arkhe MMR Profile v1
+# Perfil MMR Arkhe v1
 
-This document specifies the exact profile configuration for the Merkle Mountain Range (MMR) used within the Arkhe project.
+Este documento especifica a configuração exata de perfil para a Merkle Mountain Range (MMR) utilizada no projeto Arkhe.
 
-## Profile Configuration
+## Configuração do Perfil
 
-1. **Domain Separation**:
-   The hashing algorithm strictly uses **BLAKE3**. Domain separation is enforced using the following byte prefixes before hashing:
-   - `0x00`: Leaf node
-   - `0x01`: Internal node
-   - `0x02`: Root
-   - `0x03`: Bagging
+1. **Separação de Domínio**:
+   O algoritmo de hash utiliza estritamente **BLAKE3**. A separação de domínio é aplicada usando os seguintes prefixos de byte antes do hash:
+   - `0x00`: Nó folha
+   - `0x01`: Nó interno
+   - `0x02`: Raiz
+   - `0x03`: Empacotamento (Bagging)
 
-2. **Peak Ordering**:
-   Peaks are ordered based on their position in the tree structure (standard mountain range logic).
+2. **Ordenação de Picos**:
+   Os picos são ordenados com base em sua posição na estrutura da árvore (lógica padrão de mountain range).
 
-3. **Bagging Direction**:
-   **Right-to-Left**. When bagging peaks to compute the final root, the operation processes peaks from the rightmost (smallest) to the leftmost (largest).
+3. **Direção de Empacotamento (Bagging)**:
+   **Direita para a esquerda**. Ao empacotar picos para calcular a raiz final, a operação processa os picos do mais à direita (menor) até o mais à esquerda (maior).
 
-4. **Accumulator Initialization (`acc init`)**:
-   Unconditional bagging is enforced. The bagging process always includes the total MMR size (number of leaves) serialized as an 8-byte big-endian integer as a prefix, even if there is only a single peak.
+4. **Inicialização do Acumulador (`acc init`)**:
+   O empacotamento incondicional é obrigatório. O processo de bagging sempre inclui o tamanho total da MMR (número de folhas) serializado como um inteiro big-endian de 8 bytes como prefixo, mesmo quando há apenas um único pico.
 
-5. **Empty Tree Representation**:
-   The root of an empty MMR (0 leaves) is explicitly defined, ensuring deterministic validation of empty states.
+5. **Representação de Árvore Vazia**:
+   A raiz de uma MMR vazia (0 folhas) é explicitamente definida, garantindo validação determinística de estados vazios.
 
-6. **Inclusion Proof Format**:
-   Specifies the portable format for proving a leaf's inclusion within a specific MMR root, verifiable offline in O(log n) time.
+6. **Formato de Prova de Inclusão**:
+   Especifica o formato portável para provar a inclusão de uma folha dentro de uma raiz MMR específica, verificável offline em tempo O(log n).
 
-7. **Consistency Proof Format**:
-   Specifies the format for append-only proofs, demonstrating that a new MMR state is a valid extension of a prior state.
+7. **Formato de Prova de Consistência**:
+   Especifica o formato para provas append-only, demonstrando que um novo estado de MMR é uma extensão válida de um estado anterior.

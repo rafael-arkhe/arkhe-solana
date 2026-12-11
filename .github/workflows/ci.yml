@@ -2,14 +2,22 @@ name: CI
 
 on:
   push:
-    branches: [ "main" ]
+    branches: [ "main", "init-arkhe-repo-structure-12616459070799208584" ]
   pull_request:
-    branches: [ "main" ]
 
 env:
   CARGO_TERM_COLOR: always
 
 jobs:
+  ptbr-hygiene:
+    name: pt-BR Hygiene Baseline Check
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - name: Run pt-BR hygiene checker
+        run: python3 tools/scripts/check_ptbr_hygiene.py
+
   build_and_test:
     runs-on: ubuntu-latest
     steps:
@@ -32,14 +40,13 @@ jobs:
     - name: Check format
       run: cargo fmt --all --check
 
-  i18n-catalogs:
+  pt-br-localization:
+    name: "localização pt-BR"
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     steps:
-    - uses: actions/checkout@v4
-    - uses: actions/setup-node@v4
-      with:
-        node-version: "22"
-    - name: Validate i18n catalogs (pt-BR/en-US parity and pt-PT ban)
-      run: node scripts/check_i18n_catalogs.mjs
-    - name: Run mcp-server i18n tests
-      run: node --test arkhe-agi-p2p/packages/mcp-server/tests/i18n.test.mjs
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - run: node scripts/check-pt-br-localization.mjs
