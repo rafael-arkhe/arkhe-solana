@@ -656,7 +656,7 @@ export class App {
     if (rep.requireTrustPolicy) {
       lines.push(`--require-trust-policy: ${rep.requireTrustPolicy}`);
     }
-    lines.push(`trust_policy (artefacto): ${this.currentLedger().trust_policy}`);
+    lines.push(`trust_policy (artefato): ${this.currentLedger().trust_policy}`);
     lines.push(`Tempo de execução: ${rep.executionTimeMs.toFixed(2)} ms`);
     lines.push('');
     lines.push('DIAGNÓSTICOS:');
