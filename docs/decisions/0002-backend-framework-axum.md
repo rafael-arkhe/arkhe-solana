@@ -1,21 +1,21 @@
-# ADR 0002: Backend Framework - Axum and Clean Architecture
+# ADR 0002: Framework de Backend - Axum e Clean Architecture
 
 ## Status
-Accepted
+Aceito
 
-## Context
-Arkhe requires a reliable, performant, and type-safe HTTP API gateway for its Rust backend. The framework must support modular architecture, robust middleware, and easily integrate with standard API specification tools.
+## Contexto
+O Arkhe exige um API gateway HTTP confiável, performático e com segurança de tipos para seu backend em Rust. O framework deve suportar arquitetura modular, middlewares robustos e integrar-se facilmente a ferramentas padrão de especificação de API.
 
-## Decision
-We will use **Axum 0.8** as our primary API gateway framework.
+## Decisão
+Utilizaremos o **Axum 0.8** como nosso framework principal de API gateway.
 
-*   **Framework:** Axum is mature, highly performant, and deeply integrated with the `tokio` ecosystem.
-*   **Architecture:** We adopt **Clean Architecture** patterns, logically separating our code into `domain`, `app` (service layer), and `infra` (infrastructure) modules to ensure high testability and dependency isolation.
-*   **Middleware:** We will leverage the `tower` ecosystem for middlewares such as `TraceLayer`, `CompressionLayer`, and `TimeoutLayer`.
-*   **API Standard:** We will expose a REST API. We will use `utoipa` to automatically generate **OpenAPI 3.1** documentation from our Axum routes.
-*   **Versioning:** All API endpoints will be versioned from the start (e.g., `/v1/`) to avoid future breaking changes.
+*   **Framework:** O Axum é maduro, altamente performático e profundamente integrado ao ecossistema `tokio`.
+*   **Arquitetura:** Adotamos padrões de **Clean Architecture**, separando logicamente o código nos módulos `domain`, `app` (camada de serviço) e `infra` (infraestrutura) para garantir alta testabilidade e isolamento de dependências.
+*   **Middleware:** Utilizaremos o ecossistema `tower` para middlewares como `TraceLayer`, `CompressionLayer` e `TimeoutLayer`.
+*   **Padrão de API:** Exporemos uma API REST. Usaremos `utoipa` para gerar automaticamente documentação **OpenAPI 3.1** a partir das nossas rotas Axum.
+*   **Versionamento:** Todos os endpoints da API serão versionados desde o início (por exemplo, `/v1/`) para evitar quebras futuras de compatibilidade.
 
-## Consequences
-*   Strong type safety and performance from the Rust ecosystem.
-*   Easy generation of standardized API documentation (OpenAPI 3.1).
-*   Enforced separation of concerns through Clean Architecture, enabling pure logic (domain) to be tested without I/O dependencies.
+## Consequências
+*   Forte segurança de tipos e alto desempenho do ecossistema Rust.
+*   Geração facilitada de documentação padronizada de API (OpenAPI 3.1).
+*   Separação de responsabilidades reforçada pela Clean Architecture, permitindo testar a lógica pura (`domain`) sem dependências de I/O.

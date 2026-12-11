@@ -1,25 +1,27 @@
-# Arkhe Architecture
+# Arquitetura do Arkhe
 
-Arkhe's architecture is composed of a hybrid approach that separates provenance verification from financial settlement.
+Idioma: Português (canônico) | [English](docs/en/ARCHITECTURE.md)
 
-## Settlement Layer (Solana)
+A arquitetura do Arkhe é composta por uma abordagem híbrida que separa a verificação de proveniência da liquidação financeira.
 
-Solana is the primary settlement layer. The `arkhe-verify` (Anchor) program verifies Merkle Mountain Range (MMR) inclusion proofs coming from WormGraph. Royalties are executed using Token Extensions (Transfer Hooks) and integrated with payment gateways such as Pay.sh. This settlement layer is optimized for sub-second finality and very low transaction fees, making it ideal for micro-royalties. It leverages x402 and MPP to facilitate standard HTTP machine-to-machine payments.
+## Camada de Liquidação (Solana)
 
-**sol_blake3 Mitigation:** Since the `sol_blake3` system call is not yet active on the Solana mainnet, Arkhe uses a feature-gated fallback to `SHA-256` or runs on custom L2s (such as the SOON Network) and the `solana-test-validator` for local testing.
+A Solana é a camada principal de liquidação. O programa `arkhe-verify` (Anchor) verifica provas de inclusão de Merkle Mountain Range (MMR) provenientes do WormGraph. Os royalties são executados utilizando Token Extensions (Transfer Hooks) e integrados a gateways de pagamento como o Pay.sh. Essa camada de liquidação é otimizada para finalidade sub-segundo e taxas de transação muito baixas, tornando-a ideal para micro-royalties. Ela utiliza x402 e MPP para viabilizar pagamentos HTTP padrão máquina-a-máquina.
 
-## Provenance Layer (Agnostic)
+**Mitigação de `sol_blake3`:** Como a chamada de sistema `sol_blake3` ainda não está ativa na mainnet da Solana, o Arkhe usa um fallback controlado por feature para `SHA-256` ou executa em L2s customizadas (como a SOON Network) e no `solana-test-validator` para testes locais.
 
-The provenance layer operates off-chain and is chain-agnostic. It verifies AI origin metadata and generates cryptographic proofs that can be anchored to either Ethereum or Solana.
+## Camada de Proveniência (Agnóstica)
 
-The `arkhe-c2pa-bridge` manages C2PA (ISO 22144) manifests by parsing signatures and anchoring the hash (RecordHash) on Solana (via WormGraph) or on Ethereum (via Ethereum Attestation Service - EAS).
+A camada de proveniência opera off-chain e é agnóstica de cadeia. Ela verifica metadados de origem de IA e gera provas criptográficas que podem ser ancoradas tanto no Ethereum quanto na Solana.
 
-### Core Modules:
-* **arkhe-watermark-llm:** Handles the detection and embedding of SynthID-Text watermarks.
-* **arkhe-provenance-llm:** Generates Canonical JSON (RFC 8785) provenance envelopes.
-* **arkhe-eu-ai-act:** Validates whether an output meets the EU AI Act Article 50(2) requirements (C2PA + Watermark).
-* **arkhe-light-shed-detect:** Spectral detection of adversarial perturbations (Glaze/Nightshade Bypass).
+O `arkhe-c2pa-bridge` gerencia manifestos C2PA (ISO 22144) analisando assinaturas e ancorando o hash (RecordHash) na Solana (via WormGraph) ou no Ethereum (via Ethereum Attestation Service - EAS).
 
-## Bridge Layer
+### Módulos Principais:
+* **arkhe-watermark-llm:** Trata da detecção e incorporação de marcas d'água SynthID-Text.
+* **arkhe-provenance-llm:** Gera envelopes de proveniência em JSON Canônico (RFC 8785).
+* **arkhe-eu-ai-act:** Valida se uma saída atende aos requisitos do Artigo 50(2) do EU AI Act (C2PA + Marca d'água).
+* **arkhe-light-shed-detect:** Detecção espectral de perturbações adversariais (Glaze/Nightshade Bypass).
 
-We utilize Wormhole NTT (Native Token Transfers) and Circle's Cross-Chain Transfer Protocol (CCTP) to provide unified USDC balances and connect Solana's efficient settlement layer to the deep liquidity of the Ethereum DeFi ecosystem.
+## Camada de Ponte (Bridge)
+
+Utilizamos Wormhole NTT (Native Token Transfers) e o Cross-Chain Transfer Protocol (CCTP) da Circle para fornecer saldos unificados de USDC e conectar a camada de liquidação eficiente da Solana à liquidez profunda do ecossistema DeFi do Ethereum.

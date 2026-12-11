@@ -1,22 +1,22 @@
-# Invariant Matrix
+# Matriz de Invariantes
 
-| ID | Statement | Falsifier | Crate |
+| ID | Declaração | Falsificador | Crate |
 | --- | --- | --- | --- |
-| INV-C2PA-01 | Verified C2PA Manifest is anchored in WormGraph | Valid manifest not anchored | `arkhe-c2pa-bridge` |
-| INV-C2PA-02 | Manifest with invalid signature returns Failed | Invalid signature returns Nonexistent | `arkhe-c2pa-bridge` |
-| INV-C2PA-03 | record_hash commits c2pa.hash.data | Hash mismatch | `arkhe-c2pa-bridge` |
-| INV-WM-01 | Active watermark is detectable with correct key | Watermarked text not detected | `arkhe-watermark-llm` |
-| INV-WM-02 | Watermark is NOT detectable with wrong key | Detection with wrong key | `arkhe-watermark-llm` |
-| INV-WM-03 | Watermark does not degrade quality beyond threshold | Degraded quality | `arkhe-watermark-llm` |
-| INV-PROV-01 | Every inference produces envelope with hashes | Inference without envelope | `arkhe-provenance-llm` |
-| INV-PROV-02 | Envelope is canonical (RFC 8785) | Two identical envelopes with different hashes | `arkhe-provenance-llm` |
-| INV-PROV-03 | Envelope is replay-verifiable | Hash not reproducible | `arkhe-provenance-llm` |
-| INV-ROYALTY-01 | Royalty is only paid if work is in WormGraph | Payment without inclusion | `arkhe-royalty-verify` |
-| INV-ROYALTY-02 | Inclusion proof is verified on-chain or off-chain | Invalid proof accepted | `arkhe-royalty-verify` |
-| INV-ROYALTY-03 | Payment is atomic | Partial payment | `arkhe-royalty-verify` |
-| INV-AIACT-01 | IA output has machine-readable mark | Output without mark declared compliant | `arkhe-eu-ai-act` |
-| INV-AIACT-02 | Mark is programmatically detectable | Mark not detectable | `arkhe-eu-ai-act` |
-| INV-AIACT-03 | Compliance report is anchored in WormGraph | Report not anchored | `arkhe-eu-ai-act` |
-| INV-LS-01 | Image with Glaze/Nightshade is Protected | Protected image classified as Bypassed | `arkhe-light-shed-detect` |
-| INV-LS-02 | Image with LightShed is Bypassed | Bypassed image classified as Protected | `arkhe-light-shed-detect` |
-| INV-LS-03 | Classification is deterministic | Inconsistent classification | `arkhe-light-shed-detect` |
+| INV-C2PA-01 | Manifesto C2PA verificado é ancorado no WormGraph | Manifesto válido não ancorado | `arkhe-c2pa-bridge` |
+| INV-C2PA-02 | Manifesto com assinatura inválida retorna Failed | Assinatura inválida retorna Nonexistent | `arkhe-c2pa-bridge` |
+| INV-C2PA-03 | record_hash compromete c2pa.hash.data | Divergência de hash | `arkhe-c2pa-bridge` |
+| INV-WM-01 | Marca d'água ativa é detectável com a chave correta | Texto com marca d'água não detectado | `arkhe-watermark-llm` |
+| INV-WM-02 | Marca d'água NÃO é detectável com a chave incorreta | Detecção com chave incorreta | `arkhe-watermark-llm` |
+| INV-WM-03 | Marca d'água não degrada qualidade além do limiar | Qualidade degradada | `arkhe-watermark-llm` |
+| INV-PROV-01 | Toda inferência produz envelope com hashes | Inferência sem envelope | `arkhe-provenance-llm` |
+| INV-PROV-02 | Envelope é canônico (RFC 8785) | Dois envelopes idênticos com hashes diferentes | `arkhe-provenance-llm` |
+| INV-PROV-03 | Envelope é verificável por replay | Hash não reproduzível | `arkhe-provenance-llm` |
+| INV-ROYALTY-01 | Royalty só é pago se a obra estiver no WormGraph | Pagamento sem inclusão | `arkhe-royalty-verify` |
+| INV-ROYALTY-02 | Prova de inclusão é verificada on-chain ou off-chain | Prova inválida aceita | `arkhe-royalty-verify` |
+| INV-ROYALTY-03 | Pagamento é atômico | Pagamento parcial | `arkhe-royalty-verify` |
+| INV-AIACT-01 | Saída de IA possui marca legível por máquina | Saída sem marca declarada conforme | `arkhe-eu-ai-act` |
+| INV-AIACT-02 | Marca é detectável programaticamente | Marca não detectável | `arkhe-eu-ai-act` |
+| INV-AIACT-03 | Relatório de conformidade é ancorado no WormGraph | Relatório não ancorado | `arkhe-eu-ai-act` |
+| INV-LS-01 | Imagem com Glaze/Nightshade é Protected | Imagem protegida classificada como Bypassed | `arkhe-light-shed-detect` |
+| INV-LS-02 | Imagem com LightShed é Bypassed | Imagem contornada classificada como Protected | `arkhe-light-shed-detect` |
+| INV-LS-03 | Classificação é determinística | Classificação inconsistente | `arkhe-light-shed-detect` |

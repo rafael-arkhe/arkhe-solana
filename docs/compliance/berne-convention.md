@@ -1,3 +1,5 @@
-# Alignment to the Berne Convention
+# Alinhamento à Convenção de Berna
 
-The Berne Convention automatically grants copyright upon creation. However, proving authorship in litigation requires robust evidence. Arkhe's WormGraph provides cryptographic proof of origin with a timestamp that aligns perfectly with the evidentiary standards required in signatory countries. By maintaining an immutable and verifiable record of creation and provenance, Arkhe provides a strong foundation for copyright claims and dispute resolution.
+Idioma: Português (canônico) | [English](../en/compliance/berne-convention.md)
+
+A Convenção de Berna concede automaticamente direitos autorais no momento da criação. Contudo, comprovar autoria em litígios exige evidências robustas. O WormGraph do Arkhe fornece prova criptográfica de origem com carimbo de data e hora que se alinha perfeitamente aos padrões probatórios exigidos nos países signatários. Ao manter um registro imutável e verificável de criação e proveniência, o Arkhe oferece uma base sólida para reivindicações de direitos autorais e resolução de disputas.

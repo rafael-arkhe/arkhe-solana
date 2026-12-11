@@ -1,3 +1,3 @@
-# Architecture Overview
+# Visão Geral da Arquitetura
 
-Arkhe unites AI provenance and blockchain royalties in a multijurisdictional landscape. By bridging machine-readable provenance (C2PA) with on-chain settlement logic, Arkhe provides an auditable and efficient royalty platform. The hybrid architecture leverages the strengths of different blockchains: Solana for execution and sub-second settlement, and Ethereum (EVM) for liquidity and attestation.
+O Arkhe une proveniência de IA e royalties em blockchain em um cenário multijurisdicional. Ao conectar proveniência legível por máquina (C2PA) à lógica de liquidação on-chain, o Arkhe oferece uma plataforma de royalties auditável e eficiente. A arquitetura híbrida aproveita os pontos fortes de diferentes blockchains: Solana para execução e liquidação sub-segundo, e Ethereum (EVM) para liquidez e atestação.

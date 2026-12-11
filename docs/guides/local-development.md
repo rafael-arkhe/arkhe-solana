@@ -1,5 +1,5 @@
-# Local Development
+# Desenvolvimento Local
 
-To run the local environment:
+Para executar o ambiente local:
 `bash scripts/start-test-validator.sh`
-This script starts the local Solana node. You can optionally toggle the `sol_blake3` feature gate to exactly mirror the production environment. By default, the `sol_blake3` feature is inactive (mirroring mainnet). Use the `--blake3` flag or run `solana-test-validator -r` with the feature gate explicitly enabled for testing.
+Este script inicia o nó Solana local. Opcionalmente, você pode alternar a feature gate `sol_blake3` para espelhar exatamente o ambiente de produção. Por padrão, a feature `sol_blake3` está inativa (espelhando a mainnet). Use a flag `--blake3` ou execute `solana-test-validator -r` com a feature gate explicitamente habilitada para testes.
