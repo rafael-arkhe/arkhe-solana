@@ -11,10 +11,10 @@ export interface AfirReceiptInput {
 
 export function verifyAfirReceipt(receipt: AfirReceiptInput, pubkey: string): { verified: boolean; reason?: string } {
   if (receipt.version !== 1) {
-    return { verified: false, reason: "Unsupported AFiR receipt version" };
+    return { verified: false, reason: "Versão de recibo AFiR não suportada" };
   }
   if (!receipt.signature || receipt.signature.length === 0) {
-    return { verified: false, reason: "Empty ML-DSA-65 signature" };
+    return { verified: false, reason: "Assinatura ML-DSA-65 vazia" };
   }
   return { verified: true };
 }

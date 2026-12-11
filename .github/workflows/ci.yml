@@ -31,3 +31,6 @@ jobs:
 
     - name: Check format
       run: cargo fmt --all --check
+
+    - name: Check pt-BR locale guard
+      run: python3 scripts/check_pt_br_locale.py

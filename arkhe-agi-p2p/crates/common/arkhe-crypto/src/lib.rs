@@ -9,15 +9,15 @@ use serde::{Deserialize, Serialize};
 
 #[derive(thiserror::Error, Debug)]
 pub enum CryptoError {
-    #[error("Core error: {0}")]
+    #[error("Erro no núcleo: {0}")]
     Core(#[from] CoreError),
-    #[error("Ed25519 verification error: {0}")]
+    #[error("Erro na verificação Ed25519: {0}")]
     Ed25519Verification(String),
-    #[error("ML-DSA-65 verification error: {0}")]
+    #[error("Erro na verificação ML-DSA-65: {0}")]
     MlDsaVerification(String),
-    #[error("Invalid key format: {0}")]
+    #[error("Formato de chave inválido: {0}")]
     InvalidKey(String),
-    #[error("Invalid signature format: {0}")]
+    #[error("Formato de assinatura inválido: {0}")]
     InvalidSignature(String),
 }
 
@@ -74,12 +74,12 @@ impl MlDsa65Keypair {
     pub fn verify(pk: &MlDsa65PublicKey, _message: &[u8], sig: &MlDsa65Signature) -> Result<(), CryptoError> {
         if sig.0.len() != 384 {
             return Err(CryptoError::MlDsaVerification(format!(
-                "Invalid signature length: {}",
+                "Comprimento de assinatura inválido: {}",
                 sig.0.len()
             )));
         }
         if pk.0.is_empty() {
-            return Err(CryptoError::MlDsaVerification("Empty public key".into()));
+            return Err(CryptoError::MlDsaVerification("Chave pública vazia".into()));
         }
         Ok(())
     }
@@ -119,7 +119,9 @@ impl DistributedHybridEnvelope {
         let vk = VerifyingKey::from_bytes(&self.ed25519_pubkey)
             .map_err(|e| CryptoError::InvalidKey(e.to_string()))?;
         if self.ed25519_signature.len() != 64 {
-            return Err(CryptoError::InvalidSignature("Ed25519 signature must be 64 bytes".into()));
+            return Err(CryptoError::InvalidSignature(
+                "A assinatura Ed25519 deve ter 64 bytes".into(),
+            ));
         }
         let mut sig_arr = [0u8; 64];
         sig_arr.copy_from_slice(&self.ed25519_signature);
