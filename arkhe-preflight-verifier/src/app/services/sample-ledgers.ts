@@ -338,8 +338,8 @@ export function buildSampleScenarios(): SampleScenario[] {
   // Scenario 1: 100% Valid Release Grade
   const scn1: SampleScenario = {
     id: 'valid-release',
-    name: '1. Arkhe Release-Grade Certification (100% PASS)',
-    description: 'Cryptographic provenance ledger with authentic synthesized 44.1kHz PCM WAV audio waveforms, strictly satisfying all Verification Gates I1 to I15 and P0.',
+    name: '1. Certificação Arkhe Release-Grade (100% PASS)',
+    description: 'Ledger de proveniência criptográfica com formas de onda de áudio PCM WAV 44,1 kHz sintetizadas, satisfazendo rigorosamente todos os portões de verificação I1 a I15 e P0.',
     expectedStatus: 'PASS',
     ledger: clone(baseLedger),
     audioABytes: new Uint8Array(AUDIO_A_WAV),
@@ -372,10 +372,10 @@ export function buildSampleScenarios(): SampleScenario[] {
 
   const scn2: SampleScenario = {
     id: 'audio-tamper',
-    name: '2. Integrity Breach: Target Audio A Tampered (FAIL I1a)',
-    description: 'The WAV audio file for Work A suffered sample bit corruption. The calculated SHA-256 hash diverges from the value declared in the ledger.',
+    name: '2. Violação de Integridade: Áudio Alvo A Adulterado (FAIL I1a)',
+    description: 'O arquivo de áudio WAV da Obra A sofreu corrupção de bits de amostra. O hash SHA-256 calculado diverge do valor declarado no ledger.',
     expectedStatus: 'FAIL',
-    expectedIssue: 'Audio A SHA-256 mismatch (I1a)',
+    expectedIssue: 'Divergência de SHA-256 no Áudio A (I1a)',
     ledger: scn2Ledger,
     audioABytes: tamperedWavA,
     audioBBytes: new Uint8Array(AUDIO_B_WAV),
@@ -404,10 +404,10 @@ export function buildSampleScenarios(): SampleScenario[] {
   }
   const scn3: SampleScenario = {
     id: 'mmr-forgery',
-    name: '3. MMR Inclusion Attack: Forged Sibling Hash (FAIL I8b)',
-    description: 'The cryptographic Merkle Mountain Range inclusion proof was corrupted. The leaf-to-peak path folding computation fails.',
+    name: '3. Ataque de Inclusão MMR: Hash Irmão Forjado (FAIL I8b)',
+    description: 'A prova criptográfica de inclusão Merkle Mountain Range foi corrompida. O cálculo de dobramento do caminho folha-pico falha.',
     expectedStatus: 'FAIL',
-    expectedIssue: 'MMR leaf→peak divergence (I8b)',
+    expectedIssue: 'Divergência folha→pico no MMR (I8b)',
     ledger: scn3Ledger,
     audioABytes: new Uint8Array(AUDIO_A_WAV),
     audioBBytes: new Uint8Array(AUDIO_B_WAV),
@@ -441,10 +441,10 @@ export function buildSampleScenarios(): SampleScenario[] {
   };
   const scn4: SampleScenario = {
     id: 'c2pa-untrusted',
-    name: '4. C2PA Trust Failure: Untrusted Certificate Signer (FAIL I10)',
-    description: 'Under the signer_trusted policy, the Target B certificate issuer is self-signed or unverified (untrusted_self_signed).',
+    name: '4. Falha de Confiança C2PA: Signatário Não Confiável (FAIL I10)',
+    description: 'Sob a política signer_trusted, o emissor do certificado do Alvo B é autoassinado ou não verificado (untrusted_self_signed).',
     expectedStatus: 'FAIL',
-    expectedIssue: 'C2PA trust status not in ACCEPTED_TRUST_STATUSES (I10vB / I10c)',
+    expectedIssue: 'Status de confiança C2PA fora de ACCEPTED_TRUST_STATUSES (I10vB / I10c)',
     ledger: scn4Ledger,
     audioABytes: new Uint8Array(AUDIO_A_WAV),
     audioBBytes: new Uint8Array(AUDIO_B_WAV),
@@ -483,8 +483,8 @@ export function buildSampleScenarios(): SampleScenario[] {
   scn5Ledger.content_hash = canonicalSha256(cov5);
   const scn5: SampleScenario = {
     id: 'trust-basis-invalid',
-    name: '5. Context Binding Violation: Invalid trust_basis (FAIL I10ctx)',
-    description: 'Per v23 P0-2 specification, trust_basis is strictly constrained to "bundled_static_material". Any other basis triggers fail-closed rejection.',
+    name: '5. Violação de Contexto: trust_basis Inválido (FAIL I10ctx)',
+    description: 'Pela especificação v23 P0-2, trust_basis é estritamente restrito a "bundled_static_material". Qualquer outra base dispara rejeição fail-closed.',
     expectedStatus: 'FAIL',
     expectedIssue: 'trust_basis != bundled_static_material (I10ctx.basis)',
     ledger: scn5Ledger,
@@ -520,10 +520,10 @@ export function buildSampleScenarios(): SampleScenario[] {
   }
   const scn6: SampleScenario = {
     id: 'data-leakage',
-    name: '6. Statistical Contamination: Target Audio in Benchmark (FAIL I12)',
-    description: 'Cross-contamination gate violation (I12): Target A audio SHA-256 hash was discovered inside the validation dataset benchmark pairs.',
+    name: '6. Contaminação Estatística: Áudio Alvo no Benchmark (FAIL I12)',
+    description: 'Violação do portão de contaminação cruzada (I12): o hash SHA-256 do áudio do Alvo A foi encontrado nos pares de benchmark do conjunto de validação.',
     expectedStatus: 'FAIL',
-    expectedIssue: 'Target presence in calibration pairs (I12)',
+    expectedIssue: 'Presença de alvo nos pares de calibração (I12)',
     ledger: scn6Ledger,
     audioABytes: new Uint8Array(AUDIO_A_WAV),
     audioBBytes: new Uint8Array(AUDIO_B_WAV),

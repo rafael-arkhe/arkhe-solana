@@ -826,7 +826,7 @@ export class ArkheVerifierService {
         id: 'I1a',
         name: 'Audio A existe',
         result: 'FAIL',
-        detail: 'Ficheiro de áudio Target A não encontrado',
+        detail: 'Arquivo de áudio do Alvo A não encontrado',
         severity: 'hard',
         category: 'audio'
       });
@@ -848,7 +848,7 @@ export class ArkheVerifierService {
         id: 'I1b',
         name: 'Audio B existe',
         result: 'FAIL',
-        detail: 'Ficheiro de áudio Target B não encontrado',
+        detail: 'Arquivo de áudio do Alvo B não encontrado',
         severity: 'hard',
         category: 'audio'
       });
@@ -1325,7 +1325,7 @@ export class ArkheVerifierService {
             id: `I10v${suffix}`,
             name: `C2PA verificado ${suffix}`,
             result: 'FAIL',
-            detail: 'ficheiro ausente em release',
+            detail: 'arquivo ausente em release',
             severity: 'hard',
             category: 'c2pa'
           });
