@@ -1,5 +1,7 @@
 # Arquitetura do Arkhe
 
+Idioma: Português (canônico) | [English](docs/en/ARCHITECTURE.md)
+
 A arquitetura do Arkhe é composta por uma abordagem híbrida que separa a verificação de proveniência da liquidação financeira.
 
 ## Camada de Liquidação (Solana)

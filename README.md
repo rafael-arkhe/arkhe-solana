@@ -1,5 +1,7 @@
 # Arkhe
 
+Idioma: Português (canônico) | [English](docs/en/README.md)
+
 Arkhe é uma arquitetura blockchain híbrida para proveniência de IA e micropagamentos de royalties. Ela alinha uma arquitetura técnica complexa (proveniência, IA e blockchain) às realidades jurídicas e financeiras de dezenas de países. A arquitetura do projeto utiliza um modelo blockchain híbrido: Solana para execução e liquidação (usando Pay.sh/x402) e Ethereum (EVM) para liquidez e atestação (EAS).
 
 ## Três Pilares do Arkhe
