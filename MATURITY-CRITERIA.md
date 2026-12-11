@@ -1,10 +1,10 @@
-# Maturity Criteria
+# Critérios de Maturidade
 
-This document defines the 4 levels of maturity used to classify the state of features and implementations in the Arkhe project.
+Este documento define os 4 níveis de maturidade utilizados para classificar o estado de funcionalidades e implementações no projeto Arkhe.
 
-## Levels of Maturity
+## Níveis de Maturidade
 
-1. **THEOREM**: CI validated. The feature is implemented, tested, and fully integrated into the Continuous Integration pipeline. Automated tests run successfully and consistently.
-2. **LEMMA**: Locally validated. The feature is implemented and passes local tests via `cargo test`, but it is not yet fully integrated or passing in the CI pipeline.
-3. **INSPECTED**: Primary source manually verified. Code inspection has been performed without execution. The implementation exists and looks correct upon review, but lacks automated test validation.
-4. **CONJECTURE**: Inferred or theoretical. The feature has a written specification or design, but is not yet implemented or verified in code.
+1. **THEOREM**: Validado em CI. A funcionalidade está implementada, testada e totalmente integrada ao pipeline de Integração Contínua. Os testes automatizados executam com sucesso e de forma consistente.
+2. **LEMMA**: Validado localmente. A funcionalidade está implementada e passa nos testes locais via `cargo test`, mas ainda não está totalmente integrada ou passando no pipeline de CI.
+3. **INSPECTED**: Fonte primária verificada manualmente. A inspeção de código foi realizada sem execução. A implementação existe e parece correta na revisão, mas carece de validação por testes automatizados.
+4. **CONJECTURE**: Inferida ou teórica. A funcionalidade possui uma especificação ou design escrito, mas ainda não está implementada nem verificada em código.

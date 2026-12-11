@@ -271,7 +271,7 @@ export default function Dashboard() {
 <span className="w-2 h-2 rounded-full bg-secondary-fixed"></span>
 <h3 className="text-headline-sm font-headline-sm text-on-surface group-hover:text-tertiary transition-colors">Neural Latent Topography #042</h3>
 </div>
-<span className="px-1.5 py-0.5 rounded bg-secondary/10 border border-secondary/30 text-secondary text-label-sm font-label-sm uppercase">C2PA VALID</span>
+<span className="px-1.5 py-0.5 rounded bg-secondary/10 border border-secondary/30 text-secondary text-label-sm font-label-sm uppercase">C2PA VÁLIDO</span>
 </div>
 <p className="text-code-sm font-code-sm text-outline truncate mb-2.5">
                   BLAKE3: <span className="text-on-surface-variant">e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855</span>
@@ -303,7 +303,7 @@ export default function Dashboard() {
 <span className="w-2 h-2 rounded-full bg-secondary-fixed"></span>
 <h3 className="text-headline-sm font-headline-sm text-on-surface group-hover:text-tertiary transition-colors">Quantum Entropy Soundscapes</h3>
 </div>
-<span className="px-1.5 py-0.5 rounded bg-secondary/10 border border-secondary/30 text-secondary text-label-sm font-label-sm uppercase">C2PA VALID</span>
+<span className="px-1.5 py-0.5 rounded bg-secondary/10 border border-secondary/30 text-secondary text-label-sm font-label-sm uppercase">C2PA VÁLIDO</span>
 </div>
 <p className="text-code-sm font-code-sm text-outline truncate mb-2.5">
                   BLAKE3: <span className="text-on-surface-variant">5d41402abc4b2a76b9719d911017c592b04f7b4e99f018e69888ff5cb86b7bf4</span>
@@ -335,7 +335,7 @@ export default function Dashboard() {
 <span className="w-2 h-2 rounded-full bg-secondary-fixed"></span>
 <h3 className="text-headline-sm font-headline-sm text-on-surface group-hover:text-tertiary transition-colors">Autonomous Agent Prompt Trace</h3>
 </div>
-<span className="px-1.5 py-0.5 rounded bg-secondary/10 border border-secondary/30 text-secondary text-label-sm font-label-sm uppercase">C2PA VALID</span>
+<span className="px-1.5 py-0.5 rounded bg-secondary/10 border border-secondary/30 text-secondary text-label-sm font-label-sm uppercase">C2PA VÁLIDO</span>
 </div>
 <p className="text-code-sm font-code-sm text-outline truncate mb-2.5">
                   BLAKE3: <span className="text-on-surface-variant">7f83b1657ff1fc53b92dc18148a1d65dfc2d4b1fa3d677284addd200126d9069</span>
@@ -367,7 +367,7 @@ export default function Dashboard() {
 <span className="w-2 h-2 rounded-full bg-secondary-fixed"></span>
 <h3 className="text-headline-sm font-headline-sm text-on-surface group-hover:text-tertiary transition-colors">DeFi Protocol Whitepaper Infographic</h3>
 </div>
-<span className="px-1.5 py-0.5 rounded bg-secondary/10 border border-secondary/30 text-secondary text-label-sm font-label-sm uppercase">C2PA VALID</span>
+<span className="px-1.5 py-0.5 rounded bg-secondary/10 border border-secondary/30 text-secondary text-label-sm font-label-sm uppercase">C2PA VÁLIDO</span>
 </div>
 <p className="text-code-sm font-code-sm text-outline truncate mb-2.5">
                   BLAKE3: <span className="text-on-surface-variant">ca978112ca1bbdcafac231b39a23dc4da786eff8147c4e72b9807785afee48bb</span>
@@ -399,7 +399,7 @@ export default function Dashboard() {
 <span>Mostrando 4 de 1,482 manifestos indexados via WASM Kernel</span>
 <div className="flex items-center gap-3">
 <button className="text-primary hover:underline flex items-center gap-1">
-<span>Download Provenance Report (JSON-LD)</span>
+<span>Baixar Relatório de Proveniência (JSON-LD)</span>
 <span className="material-symbols-outlined text-xs" data-icon="download">download</span>
 </button>
 </div>
@@ -412,7 +412,7 @@ export default function Dashboard() {
 <div>
 <h2 className="text-headline-md font-headline-md text-on-surface flex items-center gap-2">
 <span className="material-symbols-outlined text-secondary text-lg" data-icon="device_hub">device_hub</span>
-                  WormGraph MMR Roots
+                  Raízes MMR WormGraph
                 </h2>
 <p className="text-body-sm font-body-sm text-on-surface-variant">Atestação cumulativa Solana &lt;&gt; Ethereum</p>
 </div>
@@ -421,7 +421,7 @@ export default function Dashboard() {
 {/* Visual Graph Tree Simulation */}
 <div className="bg-surface-container-lowest p-3.5 rounded border border-outline-variant/30 mb-4 font-code-sm text-code-sm">
 <div className="flex items-center justify-between mb-2">
-<span className="text-outline uppercase text-[10px]">CURRENT MMR CANONICAL ROOT</span>
+<span className="text-outline uppercase text-[10px]">RAIZ CANÔNICA MMR ATUAL</span>
 <span className="text-secondary font-medium">SLOT 294,029,103</span>
 </div>
 <div className="bg-surface-container-high p-2 rounded border border-tertiary/30 text-tertiary break-all select-all font-mono text-xs shadow-[0_0_12px_rgba(0,219,233,0.15)]">
@@ -432,17 +432,17 @@ export default function Dashboard() {
 <div className="flex items-center justify-between text-on-surface">
 <div className="flex items-center gap-2">
 <span className="w-2.5 h-2.5 rounded-full bg-primary-container"></span>
-<span className="font-medium">Leaf #40192 (PDA Attestation)</span>
+<span className="font-medium">Folha #40192 (Atestação PDA)</span>
 </div>
-<span className="text-outline text-[11px]">Finalized</span>
+<span className="text-outline text-[11px]">Finalizada</span>
 </div>
 <div className="ml-3 pl-3 border-l border-primary/40 space-y-2 text-outline">
 <div className="flex items-center justify-between">
-<span>↳ Leaf #40191 (Royalty Hook Split)</span>
+<span>↳ Folha #40191 (Divisão Hook de Royalties)</span>
 <span className="text-secondary">OK</span>
 </div>
 <div className="flex items-center justify-between">
-<span>↳ Leaf #40190 (EAS Sepolia Mirror)</span>
+<span>↳ Folha #40190 (Espelho EAS Sepolia)</span>
 <span className="text-secondary">OK</span>
 </div>
 </div>
@@ -451,13 +451,13 @@ export default function Dashboard() {
 {/* EAS Cross-Chain Schema Proof Box */}
 <div className="p-3 rounded bg-surface-container-high/60 border border-outline-variant/30 text-code-sm font-code-sm">
 <div className="flex justify-between items-center text-outline mb-1">
-<span>EAS ETHEREUM ATTESTATION UID</span>
+<span>UID DE ATESTAÇÃO EAS ETHEREUM</span>
 <span className="text-tertiary">Schema: 0x8a1...</span>
 </div>
 <p className="text-on-surface truncate">0xb8391740927eacdf9281726a8c7921bbcf1092a18274a98127391bfa982a</p>
 <div className="mt-2 flex items-center justify-between pt-2 border-t border-outline-variant/20 text-outline">
-<span>Solana Geyser Stream Sync:</span>
-<span className="text-secondary font-medium">Zero-Drift Verified</span>
+<span>Sincronia Stream Geyser Solana:</span>
+<span className="text-secondary font-medium">Zero-Drift Verificado</span>
 </div>
 </div>
 </div>
@@ -485,7 +485,7 @@ export default function Dashboard() {
 <div className="flex items-center gap-2">
 <button className="px-3 py-1 rounded bg-surface-container border border-outline-variant/30 text-code-sm font-code-sm text-on-surface hover:border-tertiary transition-colors flex items-center gap-1.5">
 <span className="material-symbols-outlined text-xs" data-icon="sync">sync</span>
-<span>Live Ingest</span>
+<span>Ingestão ao Vivo</span>
 </button>
 </div>
 </div>
@@ -496,9 +496,9 @@ export default function Dashboard() {
 <tr className="border-b border-outline-variant/30 text-outline uppercase font-label-md text-label-md">
 <th className="py-2.5 px-3">Agente / Client ID</th>
 <th className="py-2.5 px-3">Obra Solicitada (BLAKE3 Digest)</th>
-<th className="py-2.5 px-3">Protocol Header</th>
+<th className="py-2.5 px-3">Cabeçalho de Protocolo</th>
 <th className="py-2.5 px-3">Valor Liquidado</th>
-<th className="py-2.5 px-3">Solana Signature</th>
+<th className="py-2.5 px-3">Assinatura Solana</th>
 <th className="py-2.5 px-3 text-right">Status</th>
 </tr>
 </thead>
@@ -516,7 +516,7 @@ export default function Dashboard() {
 <td className="py-2.5 px-3 font-semibold text-secondary">0.024 USDC</td>
 <td className="py-2.5 px-3 text-primary truncate max-w-[140px]">5k1L...98Qw0p1x</td>
 <td className="py-2.5 px-3 text-right">
-<span className="px-2 py-0.5 rounded bg-secondary/15 text-secondary text-label-sm font-label-sm">CONFIRMED</span>
+<span className="px-2 py-0.5 rounded bg-secondary/15 text-secondary text-label-sm font-label-sm">CONFIRMADO</span>
 </td>
 </tr>
 {/* Row 2 */}
@@ -532,7 +532,7 @@ export default function Dashboard() {
 <td className="py-2.5 px-3 font-semibold text-secondary">0.150 USDC</td>
 <td className="py-2.5 px-3 text-primary truncate max-w-[140px]">3vNp...44Rt77Za</td>
 <td className="py-2.5 px-3 text-right">
-<span className="px-2 py-0.5 rounded bg-secondary/15 text-secondary text-label-sm font-label-sm">CONFIRMED</span>
+<span className="px-2 py-0.5 rounded bg-secondary/15 text-secondary text-label-sm font-label-sm">CONFIRMADO</span>
 </td>
 </tr>
 {/* Row 3 */}
@@ -548,7 +548,7 @@ export default function Dashboard() {
 <td className="py-2.5 px-3 font-semibold text-secondary">0.008 USDC</td>
 <td className="py-2.5 px-3 text-primary truncate max-w-[140px]">8xPq...11Wz99Vb</td>
 <td className="py-2.5 px-3 text-right">
-<span className="px-2 py-0.5 rounded bg-secondary/15 text-secondary text-label-sm font-label-sm">CONFIRMED</span>
+<span className="px-2 py-0.5 rounded bg-secondary/15 text-secondary text-label-sm font-label-sm">CONFIRMADO</span>
 </td>
 </tr>
 {/* Row 4 */}
@@ -564,7 +564,7 @@ export default function Dashboard() {
 <td className="py-2.5 px-3 font-semibold text-secondary">0.050 USDC</td>
 <td className="py-2.5 px-3 text-primary truncate max-w-[140px]">99Lk...00Kj11Mm</td>
 <td className="py-2.5 px-3 text-right">
-<span className="px-2 py-0.5 rounded bg-secondary/15 text-secondary text-label-sm font-label-sm">CONFIRMED</span>
+<span className="px-2 py-0.5 rounded bg-secondary/15 text-secondary text-label-sm font-label-sm">CONFIRMADO</span>
 </td>
 </tr>
 </tbody>
@@ -579,7 +579,7 @@ export default function Dashboard() {
 {/* Left Copyright & Slot Identifier */}
 <div className="flex items-center gap-4">
 <span className="text-code-sm font-code-sm text-on-surface font-semibold">
-          ARKHE FOUNDATION // APACHE-2.0 SYSTEM TELEMETRY KERNEL // SLOT #294029103
+          FUNDAÇÃO ARKHE // KERNEL DE TELEMETRIA APACHE-2.0 // SLOT #294029103
         </span>
 </div>
 {/* Right Telemetry Status Pills & Documentation Links */}
@@ -587,8 +587,8 @@ export default function Dashboard() {
 <span className="text-secondary font-medium underline cursor-pointer active:opacity-75">Yellowstone gRPC [OK]</span>
 <span className="text-on-surface-variant hover:text-on-surface hover:text-secondary transition-colors duration-150 cursor-pointer active:opacity-75">WASM Runtime: 32MB</span>
 <span className="text-on-surface-variant hover:text-on-surface hover:text-secondary transition-colors duration-150 cursor-pointer active:opacity-75">TPS: 3,420</span>
-<span className="text-on-surface-variant hover:text-on-surface hover:text-secondary transition-colors duration-150 cursor-pointer active:opacity-75">Audit Provenance</span>
-<span className="text-on-surface-variant hover:text-on-surface hover:text-secondary transition-colors duration-150 cursor-pointer active:opacity-75">GitHub Specs</span>
+<span className="text-on-surface-variant hover:text-on-surface hover:text-secondary transition-colors duration-150 cursor-pointer active:opacity-75">Auditar Proveniência</span>
+<span className="text-on-surface-variant hover:text-on-surface hover:text-secondary transition-colors duration-150 cursor-pointer active:opacity-75">Especificações GitHub</span>
 </div>
 </div>
 </footer>

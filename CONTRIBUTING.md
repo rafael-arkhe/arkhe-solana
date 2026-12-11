@@ -1,14 +1,24 @@
-# Contributing to Arkhe
+# Contribuindo com o Arkhe
 
-We love your input! We want to make contributing to Arkhe as easy and transparent as possible.
+Valorizamos suas contribuições e queremos tornar o processo de colaboração o mais simples e transparente possível.
+
+## Política de Idioma (`pt-BR`)
+
+Todo novo texto de interface, documentação (`README.md`, `docs/**`), comentários públicos e guias operacionais deve ser escrito em **português do Brasil (`pt-BR`)**, seguindo o glossário canônico em [`rafael-arkhe/arkhe/docs/GLOSSARIO-PT-BR.md`](https://github.com/rafael-arkhe/arkhe/blob/main/docs/GLOSSARIO-PT-BR.md):
+
+- Documentos `.html` devem declarar `<html lang="pt-BR">`.
+- Termos e arquivos em português europeu (`pt-PT`, como `ficheiro`, `registo`, `artefacto`) são bloqueados fora do baseline `.github/ptbr-hygiene-expected.txt`.
+- Termos técnicos preservados em inglês (`SHA-256`, `WASM`, `MMR`, `trust root`, nomes de crates Rust e identificadores de API) permanecem no original conforme o glossário.
 
 ## Pull Requests
 
-1. Fork the repository and create your branch from `main`.
-2. If you've added code that should be tested, add tests.
-3. Ensure the test suite passes by running `cargo test`.
-4. Make sure your code is properly formatted by running `cargo fmt`.
-5. Submit your pull request!
+1. Faça fork do repositório e crie sua branch a partir da branch principal.
+2. Se adicionou código testável, inclua os testes correspondentes.
+3. Garanta que a suíte de testes passe executando `cargo test`.
+4. Garanta que o código esteja formatado executando `cargo fmt`.
+5. Execute o verificador de higiene linguística `pt-BR`: `python3 tools/scripts/check_ptbr_hygiene.py`.
+6. Envie seu pull request!
 
-## Any contributions you make will be under the GNU Affero General Public License version 3
-In short, when you submit code changes, your contributions are understood to be under the same AGPLv3 that covers the project. Feel free to contact the maintainers if that's a concern.
+## Licença das Contribuições (GNU Affero General Public License v3)
+
+Ao enviar alterações de código, suas contribuições ficam cobertas pela mesma licença AGPLv3 aplicável ao projeto. Entre em contato com os mantenedores caso tenha alguma dúvida.
