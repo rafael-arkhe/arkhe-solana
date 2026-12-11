@@ -1,14 +1,14 @@
-# Contributing to Arkhe
+# Contribuindo com o Arkhe
 
-We love your input! We want to make contributing to Arkhe as easy and transparent as possible.
+Valorizamos suas contribuições! Queremos tornar a colaboração no Arkhe o mais simples e transparente possível.
 
 ## Pull Requests
 
-1. Fork the repository and create your branch from `main`.
-2. If you've added code that should be tested, add tests.
-3. Ensure the test suite passes by running `cargo test`.
-4. Make sure your code is properly formatted by running `cargo fmt`.
-5. Submit your pull request!
+1. Faça um fork do repositório e crie sua branch a partir de `main`.
+2. Se você adicionou código que precisa ser testado, inclua os testes correspondentes.
+3. Garanta que a suíte de testes passe executando `cargo test`.
+4. Certifique-se de que seu código esteja devidamente formatado executando `cargo fmt`.
+5. Envie seu pull request!
 
-## Any contributions you make will be under the GNU Affero General Public License version 3
-In short, when you submit code changes, your contributions are understood to be under the same AGPLv3 that covers the project. Feel free to contact the maintainers if that's a concern.
+## Todas as contribuições são regidas pela GNU Affero General Public License versão 3
+Em resumo, ao enviar alterações de código, entende-se que suas contribuições estão licenciadas sob a mesma AGPLv3 que rege o projeto. Fique à vontade para entrar em contato com os mantenedores caso tenha qualquer dúvida.

@@ -1,20 +1,20 @@
-# ADR 0003: Database - PostgreSQL and SQLx
+# ADR 0003: Banco de Dados - PostgreSQL e SQLx
 
 ## Status
-Accepted
+Aceito
 
-## Context
-Arkhe needs a robust, transactional datastore for managing relational entities such as `works`, `royalty_events`, `wormgraph_leaves`, and audit logs. We need strong typing and compile-time verification to prevent runtime SQL errors.
+## Contexto
+O Arkhe precisa de um armazenamento transacional robusto para gerenciar entidades relacionais como `works`, `royalty_events`, `wormgraph_leaves` e logs de auditoria. Precisamos de tipagem forte e verificação em tempo de compilação para prevenir erros SQL em tempo de execução.
 
-## Decision
-We will use **PostgreSQL** as our primary database and **SQLx** as our database connectivity layer in Rust.
+## Decisão
+Utilizaremos **PostgreSQL** como nosso banco de dados principal e **SQLx** como nossa camada de conectividade em Rust.
 
-*   **PostgreSQL:** Provides strong ACID guarantees and handles unstructured data via JSONB, removing the need for a separate NoSQL database.
-*   **SQLx:** We will use SQLx for compile-time verified SQL queries. This aligns with our focus on safety and audibility.
-*   **Connection Pooling:** We will configure the database connection pool size appropriately (e.g., `max_connections` ≈ 2-4× CPU cores) for optimal performance.
-*   **Optimization:** Critical fields like `record_hash` and `work_id` must be indexed from the start.
+*   **PostgreSQL:** Oferece fortes garantias ACID e lida com dados não estruturados via JSONB, eliminando a necessidade de um banco de dados NoSQL separado.
+*   **SQLx:** Usaremos SQLx para consultas SQL verificadas em tempo de compilação, alinhado ao nosso foco em segurança e auditabilidade.
+*   **Pool de Conexões:** Configuraremos o tamanho do pool de conexões adequadamente (por exemplo, `max_connections` ≈ 2–4× núcleos de CPU) para desempenho ideal.
+*   **Otimização:** Campos críticos como `record_hash` e `work_id` devem ser indexados desde o início.
 
-## Consequences
-*   Compile-time checking of SQL queries reduces production bugs.
-*   We rely on a single, proven database technology, keeping operations simple for the MVP.
-*   Read replicas, partitioning (e.g., TimescaleDB), and caching (Redis) are deferred until specific scale or latency requirements demand them.
+## Consequências
+*   A verificação em tempo de compilação de consultas SQL reduz bugs em produção.
+*   Apoiamo-nos em uma única tecnologia de banco de dados comprovada, mantendo as operações simples para o MVP.
+*   Réplicas de leitura, particionamento (por exemplo, TimescaleDB) e cache (Redis) ficam postergados até que requisitos específicos de escala ou latência os exijam.

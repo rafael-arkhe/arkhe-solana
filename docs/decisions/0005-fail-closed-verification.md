@@ -1,20 +1,20 @@
-# ADR 0005: Fail-Closed Verification
+# ADR 0005: Verificação Fail-Closed
 
 ## Status
-Accepted
+Aceito
 
-## Context
-Arkhe's core value proposition is the cryptographic provenance and conditioned settlement of royalties. If the system cannot definitively prove inclusion or verify state due to infrastructure failure (e.g., RPC node downtime, network partition, database unavailability), it must not default to a permissive state.
+## Contexto
+A proposta de valor central do Arkhe é a proveniência criptográfica e a liquidação condicionada de royalties. Se o sistema não puder provar de forma definitiva a inclusão ou verificar o estado devido a falha de infraestrutura (por exemplo, indisponibilidade de nó RPC, partição de rede, indisponibilidade de banco de dados), ele não deve assumir por padrão um estado permissivo.
 
-## Decision
-Arkhe operates under a strict **fail-closed** paradigm.
+## Decisão
+O Arkhe opera sob um paradigma rigoroso **fail-closed**.
 
-*   **RPC Failures:** If an RPC call (Solana, Ethereum, etc.) fails, times out, or returns an ambiguous result during a verification process, the process MUST return an error. It MUST NEVER default to a `Verified` or successful state by omission.
-*   **Audit Logging:** If writing an audit log fails, the associated operation MUST be blocked.
-*   **Circuit Breakers:** We will use `tower::limit` or `failsafe-rs` for RPC circuit breaking. When the circuit is open, requests must fail fast with an error, preserving the fail-closed invariant.
-*   **Falsifiers:** Every component and invariant, especially this fail-closed behavior, MUST have a corresponding automated test (falsifier) that proves the system fails when it should.
+*   **Falhas de RPC:** Se uma chamada RPC (Solana, Ethereum, etc.) falhar, atingir timeout ou retornar um resultado ambíguo durante um processo de verificação, o processo DEVE retornar um erro. Ele NUNCA DEVE assumir por padrão um estado `Verified` ou de sucesso por omissão.
+*   **Registro de Auditoria:** Se a gravação de um log de auditoria falhar, a operação associada DEVE ser bloqueada.
+*   **Circuit Breakers:** Utilizaremos `tower::limit` ou `failsafe-rs` para circuit breaking de RPC. Quando o circuito estiver aberto, as requisições devem falhar rapidamente com erro, preservando o invariante fail-closed.
+*   **Falsifiers:** Todo componente e invariante — especialmente esse comportamento fail-closed — DEVE possuir um teste automatizado correspondente (falsifier) que comprove que o sistema falha quando deve falhar.
 
-## Consequences
-*   Strong security guarantees regarding state verification.
-*   System availability might be temporarily reduced during infrastructure outages, but integrity is strictly preserved.
-*   Significant effort must be dedicated to writing falsifier tests for all critical paths.
+## Consequências
+*   Garantias fortes de segurança quanto à verificação de estado.
+*   A disponibilidade do sistema pode ser temporariamente reduzida durante falhas de infraestrutura, mas a integridade é rigorosamente preservada.
+*   Esforço significativo deve ser dedicado à escrita de testes falsifiers para todos os caminhos críticos.

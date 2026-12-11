@@ -1,19 +1,19 @@
-# ADR 0004: Identity and Authorization - SIWS and RBAC
+# ADR 0004: Identidade e Autorização - SIWS e RBAC
 
 ## Status
-Accepted
+Aceito
 
-## Context
-Arkhe interacts heavily with blockchain (Solana) primitives and Web3 users. Traditional password-based authentication introduces unnecessary friction and security vectors. We need a secure, standardized way for users (creators, auditors, admins) to authenticate and authorize actions.
+## Contexto
+O Arkhe interage intensamente com primitivas de blockchain (Solana) e usuários Web3. A autenticação tradicional baseada em senhas introduz atrito desnecessário e vetores adicionais de segurança. Precisamos de uma forma segura e padronizada para que usuários (criadores, auditores, administradores) autentiquem-se e autorizem ações.
 
-## Decision
-We will adopt **Sign-In With Solana (SIWS)** as our primary authentication mechanism and implement a simple **Role-Based Access Control (RBAC)** for authorization.
+## Decisão
+Adotaremos **Sign-In With Solana (SIWS)** como nosso mecanismo principal de autenticação e implementaremos um **Controle de Acesso Baseado em Papéis (RBAC)** simples para autorização.
 
-*   **Authentication:** SIWS is the standard for dApps. It allows users to authenticate by signing a standardized message with their Solana wallet. Passwords will not be used.
-*   **Authorization:** A simple RBAC model will be implemented, assigning roles such as `creator`, `auditor`, and `admin` to authenticated wallets.
-*   **Rate Limiting:** Authentication and API access will be protected by IP and wallet-based rate limiting using `tower-governor`.
+*   **Autenticação:** SIWS é o padrão para dApps. Ele permite que usuários se autentiquem assinando uma mensagem padronizada com sua carteira Solana. Senhas não serão utilizadas.
+*   **Autorização:** Será implementado um modelo RBAC simples, atribuindo papéis como `creator`, `auditor` e `admin` às carteiras autenticadas.
+*   **Limitação de Taxa (Rate Limiting):** A autenticação e o acesso à API serão protegidos por limitação de taxa baseada em IP e carteira usando `tower-governor`.
 
-## Consequences
-*   Frictionless authentication for Web3-native users.
-*   Elimination of password management and related vulnerabilities.
-*   More complex authorization (ABAC for compliance) and traditional SSO (OAuth2/OIDC) are explicitly deferred to later stages.
+## Consequências
+*   Autenticação sem atrito para usuários nativos de Web3.
+*   Eliminação do gerenciamento de senhas e de vulnerabilidades correlatas.
+*   Autorização mais complexa (ABAC para conformidade) e SSO tradicional (OAuth2/OIDC) ficam explicitamente postergados para fases posteriores.

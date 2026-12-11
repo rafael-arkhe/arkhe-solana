@@ -1,3 +1,3 @@
-# Pay.sh Integration
+# Integração com Pay.sh
 
-Arkhe integrates Pay.sh to facilitate programmatic payments. Agents trigger the `arkhe-royalty-verify` service, which calls the Pay.sh API and splits microtransactions among the relevant royalty wallets using the `x402` headers. These headers facilitate standard HTTP machine-to-machine payments, enabling seamless and automated royalty distribution based on on-chain verification of inclusion proofs.
+O Arkhe integra o Pay.sh para viabilizar pagamentos programáticos. Os agentes acionam o serviço `arkhe-royalty-verify`, que chama a API do Pay.sh e divide microtransações entre as carteiras de royalties correspondentes usando os cabeçalhos `x402`. Esses cabeçalhos viabilizam pagamentos HTTP máquina-a-máquina padronizados, permitindo distribuição contínua e automatizada de royalties com base na verificação on-chain de provas de inclusão.

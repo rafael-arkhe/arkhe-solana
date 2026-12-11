@@ -1,7 +1,7 @@
-# sol_blake3 Mitigation Strategy
+# Estratégia de Mitigação para `sol_blake3`
 
-The `arkhe-royalty-verify` component relies heavily on the BLAKE3 hash function for performance parity with WormGraph. Because `sol_blake3` is not yet active on the Solana mainnet, Arkhe incorporates a fallback mechanism using `SHA-256`.
+O componente `arkhe-royalty-verify` depende fortemente da função de hash BLAKE3 para paridade de desempenho com o `WormGraph`. Como `sol_blake3` ainda não está ativa na mainnet da Solana, o Arkhe incorpora um mecanismo de fallback utilizando `SHA-256`.
 
-**For Local Testing:**
-Start the test validator with the feature gate explicitly enabled:
-`solana-test-validator -r` (or disable it to simulate the current state of mainnet). The fallback to `SHA-256` allows development and testing to continue until the `sol_blake3` feature is activated on mainnet, at which point the codebase can easily transition to using it natively.
+**Para Testes Locais:**
+Inicie o validador de testes com o feature gate explicitamente habilitado:
+`solana-test-validator -r` (ou desabilite-o para simular o estado atual da mainnet). O fallback para `SHA-256` permite que o desenvolvimento e os testes continuem até que a feature `sol_blake3` seja ativada na mainnet, momento em que a base de código poderá transitar facilmente para seu uso nativo.
