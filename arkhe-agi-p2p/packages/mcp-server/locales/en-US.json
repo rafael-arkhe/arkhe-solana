@@ -1,0 +1,5 @@
+{
+  "mcp.afir.unsupported_version": "Unsupported AFiR receipt version.",
+  "mcp.afir.empty_signature": "Empty ML-DSA-65 signature.",
+  "mcp.mmr.invalid_expected_root": "Invalid 32-byte hex expected root."
+}
