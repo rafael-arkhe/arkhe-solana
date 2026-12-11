@@ -4,7 +4,7 @@ import { detectBackend } from '../../gpu/backend';
 import { Link } from "react-router-dom";
 
 export default function WebGPUBenchmarkPage() {
-  const [backend, setBackend] = useState<string>('detecting...');
+  const [backend, setBackend] = useState<string>('detectando...');
 
   useEffect(() => {
     detectBackend().then(setBackend);
@@ -16,19 +16,19 @@ export default function WebGPUBenchmarkPage() {
         <header className="mb-8 flex justify-between items-center">
           <div>
             <h1 className="text-4xl font-extrabold tracking-tight">Arkhe WebGPU WebApp</h1>
-            <p className="text-xl text-gray-600 mt-2">Fase 0: BLAKE3 Hashing POC</p>
+            <p className="text-xl text-gray-600 mt-2">Fase 0: Prova de Conceito de Hash BLAKE3</p>
           </div>
-          <Link to="/" className="text-blue-600 hover:underline">Back to Dashboard</Link>
+          <Link to="/" className="text-blue-600 hover:underline">Voltar ao Painel</Link>
         </header>
 
         <div className="mb-6 p-4 rounded bg-blue-50 text-blue-800 border border-blue-200">
-          <h2 className="font-semibold text-lg">System Status</h2>
-          <p>Detected Backend Capability: <strong>{backend}</strong></p>
+          <h2 className="font-semibold text-lg">Status do Sistema</h2>
+          <p>Capacidade de Backend Detectada: <strong>{backend}</strong></p>
           {backend === 'webgpu' ? (
-            <p className="text-sm mt-1">✓ WebGPU is fully supported on your device.</p>
+            <p className="text-sm mt-1">✓ WebGPU totalmente suportado neste dispositivo.</p>
           ) : (
             <p className="text-sm mt-1">
-              ⚠️ WebGPU not detected. Falling back to {backend === 'wasm' ? 'WebAssembly' : 'JavaScript'}.
+              ⚠️ WebGPU não detectado. Usando fallback para {backend === 'wasm' ? 'WebAssembly' : 'JavaScript'}.
             </p>
           )}
         </div>
