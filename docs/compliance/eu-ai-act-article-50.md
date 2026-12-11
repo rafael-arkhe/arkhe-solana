@@ -1,9 +1,11 @@
-# EU AI Act - Article 50(2)
+# EU AI Act - Artigo 50(2)
 
-The upcoming Article 50 of the EU AI Act requires that AI outputs be marked in a machine-readable format to indicate artificial origin.
+Idioma: Português (canônico) | [English](../en/compliance/eu-ai-act-article-50.md)
 
-Arkhe utilizes a dual-layer approach:
-1. Invisible robust watermarks (e.g., SynthID-Text), which embed the origin information directly into the content data.
-2. Secure metadata (C2PA manifests), which provide verifiable and tamper-evident provenance assertions.
+O Artigo 50 do EU AI Act exige que saídas de IA sejam marcadas em formato legível por máquina para indicar origem artificial.
 
-The `arkhe-eu-ai-act` crate combines these techniques to validate if an output meets the requirements and generates an auditable Compliance Report anchored on-chain, proving adherence to these regulations.
+O Arkhe utiliza uma abordagem em camada dupla:
+1. Marcas d'água invisíveis e robustas (por exemplo, SynthID-Text), que incorporam as informações de origem diretamente nos dados do conteúdo.
+2. Metadados seguros (manifestos C2PA), que fornecem asserções de proveniência verificáveis e evidentes contra adulteração.
+
+O crate `arkhe-eu-ai-act` combina essas técnicas para validar se uma saída atende aos requisitos e gera um Relatório de Conformidade auditável ancorado on-chain, comprovando a aderência a essas regulamentações.

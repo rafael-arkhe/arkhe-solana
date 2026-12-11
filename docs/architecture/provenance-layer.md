@@ -1,5 +1,5 @@
-# Provenance Layer
+# Camada de Proveniência
 
-The provenance layer operates off-chain and is chain-agnostic. It verifies AI origin metadata and generates cryptographic proofs that can be anchored to Ethereum or Solana.
+A camada de proveniência opera off-chain e é agnóstica de cadeia. Ela verifica metadados de origem de IA e gera provas criptográficas que podem ser ancoradas no Ethereum ou na Solana.
 
-It implements the C2PA specification (ISO 22144) to extract and validate asset provenance, utilizing the official Rust SDKs. These verifiable and tamper-evident cryptographic proofs ensure that the origin of AI-generated content can be reliably proven across different jurisdictions and blockchain ecosystems.
+Ela implementa a especificação C2PA (ISO 22144) para extrair e validar a proveniência de ativos, utilizando os SDKs oficiais em Rust. Essas provas criptográficas verificáveis e evidentes contra adulteração garantem que a origem de conteúdo gerado por IA possa ser comprovada de forma confiável em diferentes jurisdições e ecossistemas blockchain.

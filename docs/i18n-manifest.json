@@ -1,0 +1,28 @@
+{
+  "version": 1,
+  "canonical_locale": "pt-BR",
+  "mirror_locale": "en",
+  "mode": "warn",
+  "pairs": [
+    {
+      "canonical": "README.md",
+      "mirror": "docs/en/README.md"
+    },
+    {
+      "canonical": "ARCHITECTURE.md",
+      "mirror": "docs/en/ARCHITECTURE.md"
+    },
+    {
+      "canonical": "docs/compliance/c2pa-iso-22144.md",
+      "mirror": "docs/en/compliance/c2pa-iso-22144.md"
+    },
+    {
+      "canonical": "docs/compliance/eu-ai-act-article-50.md",
+      "mirror": "docs/en/compliance/eu-ai-act-article-50.md"
+    },
+    {
+      "canonical": "docs/compliance/berne-convention.md",
+      "mirror": "docs/en/compliance/berne-convention.md"
+    }
+  ]
+}
