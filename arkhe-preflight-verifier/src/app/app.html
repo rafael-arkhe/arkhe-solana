@@ -16,7 +16,7 @@
         </div>
         <div>
           <div class="flex items-center gap-2">
-            <span class="font-bold tracking-tight text-white text-base">Arkhe Preflight Studio</span>
+            <h1 class="font-bold tracking-tight text-white text-base">Arkhe Preflight Studio</h1>
             <span class="text-xs font-mono text-cyan-400 bg-cyan-950/60 border border-cyan-800/60 px-2 py-0.5 rounded">v21 · 11 out 2026</span>
           </div>
           <p class="text-xs text-slate-400">Verificador Criptográfico de Proveniência Musical · C2PA · MMR · Solana</p>
@@ -670,13 +670,14 @@
               </div>
 
               <div class="flex items-center gap-2">
-                <label
-                  class="px-3 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-medium flex items-center gap-1 cursor-pointer"
-                  title="Substituir por arquivo local">
-                  <mat-icon class="text-sm">upload_file</mat-icon>
-                  <span>Carregar</span>
-                  <input type="file" class="hidden" accept="audio/*" (change)="handleAudioFileUpload('A', $event)">
-                </label>
+                <arkhe-file-upload
+                  label="Carregar"
+                  ariaLabel="Carregar arquivo de áudio local para o Deck A"
+                  title="Substituir por arquivo local"
+                  accept="audio/*"
+                  (fileSelected)="handleAudioFileUpload('A', $event)">
+                  <mat-icon arkheUploadIcon aria-hidden="true" class="text-sm">upload_file</mat-icon>
+                </arkhe-file-upload>
                 <button
                   type="button"
                   (click)="tamperAudio('A')"
@@ -781,13 +782,14 @@
               </div>
 
               <div class="flex items-center gap-2">
-                <label
-                  class="px-3 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-medium flex items-center gap-1 cursor-pointer"
-                  title="Substituir por arquivo local">
-                  <mat-icon class="text-sm">upload_file</mat-icon>
-                  <span>Carregar</span>
-                  <input type="file" class="hidden" accept="audio/*" (change)="handleAudioFileUpload('B', $event)">
-                </label>
+                <arkhe-file-upload
+                  label="Carregar"
+                  ariaLabel="Carregar arquivo de áudio local para o Deck B"
+                  title="Substituir por arquivo local"
+                  accept="audio/*"
+                  (fileSelected)="handleAudioFileUpload('B', $event)">
+                  <mat-icon arkheUploadIcon aria-hidden="true" class="text-sm">upload_file</mat-icon>
+                </arkhe-file-upload>
                 <button
                   type="button"
                   (click)="tamperAudio('B')"
@@ -892,14 +894,15 @@
           </div>
 
           <!-- Search input -->
-          <div class="relative w-64">
-            <mat-icon class="absolute left-2.5 top-2 text-slate-500 text-sm">search</mat-icon>
-            <input
-              type="text"
+          <div class="w-64">
+            <arkhe-form-field
+              label="Buscar verificação na matriz"
               placeholder="Buscar verificação..."
               [value]="matrixSearchQuery()"
-              (input)="matrixSearchQuery.set($any($event.target).value)"
-              class="w-full bg-slate-950 border border-slate-800 rounded-xl pl-8 pr-3 py-1.5 text-xs text-slate-200 placeholder-slate-500 focus:outline-none focus:border-cyan-500">
+              (valueChange)="matrixSearchQuery.set($event)"
+              controlClass="w-full bg-slate-950 border border-slate-800 rounded-xl pl-8 pr-3 py-1.5 text-xs text-slate-200 focus:border-cyan-500">
+              <mat-icon arkheFieldPrefix aria-hidden="true" class="absolute left-2.5 top-2 text-slate-400 text-sm pointer-events-none">search</mat-icon>
+            </arkhe-form-field>
           </div>
         </div>
 
@@ -978,50 +981,37 @@
 
         <!-- Check Details Modal -->
         @if (selectedCheck(); as chk) {
-          <div class="fixed inset-0 z-50 bg-black/70 backdrop-blur-sm flex items-center justify-center p-4">
-            <div class="bg-slate-900 border border-slate-700 rounded-2xl max-w-lg w-full p-6 shadow-2xl relative">
-              <button
-                type="button"
-                (click)="selectedCheck.set(null)"
-                class="absolute right-4 top-4 text-slate-400 hover:text-white cursor-pointer">
-                <mat-icon>close</mat-icon>
-              </button>
-              <div class="flex items-center gap-2">
-                <span class="text-xs font-mono font-bold bg-cyan-950 border border-cyan-800 text-cyan-300 px-2 py-0.5 rounded">{{ chk.id }}</span>
-                <h3 class="text-base font-bold text-white">{{ chk.name }}</h3>
-              </div>
-              <div class="mt-4 space-y-3 text-xs">
-                <div>
-                  <span class="text-slate-400 block text-[11px]">Resultado & Severidade</span>
-                  <div class="flex items-center gap-2 mt-1">
-                    <span class="font-mono font-bold text-emerald-400">{{ chk.result }}</span>
-                    <span class="text-slate-500">•</span>
-                    <span class="font-mono text-slate-300">severidade {{ chk.severity }}</span>
-                  </div>
-                </div>
-                <div>
-                  <span class="text-slate-400 block text-[11px]">Detalhe Criptográfico Executado</span>
-                  <div class="p-3 bg-slate-950 rounded-xl border border-slate-800 font-mono text-[11px] text-slate-200 break-all mt-1">
-                    {{ chk.detail }}
-                  </div>
-                </div>
-                <div>
-                  <span class="text-slate-400 block text-[11px]">Especificação Arkhe Preflight v21</span>
-                  <p class="text-slate-300 mt-1 leading-relaxed">
-                    Esta verificação cumpre o contrato do verificador em conformidade com o script oficial de release <code class="text-cyan-400">arkhe_preflight_v21.py</code>.
-                  </p>
+          <arkhe-modal-dialog
+            [badge]="chk.id"
+            [title]="chk.name"
+            closeLabel="Fechar detalhes da verificação"
+            footerCloseLabel="Fechar"
+            [hasCustomCloseIcon]="true"
+            (closed)="selectedCheck.set(null)">
+            <mat-icon arkheCloseIcon aria-hidden="true">close</mat-icon>
+            <div class="space-y-3 text-xs">
+              <div>
+                <span class="text-slate-400 block text-[11px]">Resultado & Severidade</span>
+                <div class="flex items-center gap-2 mt-1">
+                  <span class="font-mono font-bold text-emerald-400">{{ chk.result }}</span>
+                  <span class="text-slate-500">•</span>
+                  <span class="font-mono text-slate-300">severidade {{ chk.severity }}</span>
                 </div>
               </div>
-              <div class="mt-6 flex justify-end">
-                <button
-                  type="button"
-                  (click)="selectedCheck.set(null)"
-                  class="px-4 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-white text-xs font-medium cursor-pointer">
-                  Fechar
-                </button>
+              <div>
+                <span class="text-slate-400 block text-[11px]">Detalhe Criptográfico Executado</span>
+                <div class="p-3 bg-slate-950 rounded-xl border border-slate-800 font-mono text-[11px] text-slate-200 break-all mt-1">
+                  {{ chk.detail }}
+                </div>
+              </div>
+              <div>
+                <span class="text-slate-400 block text-[11px]">Especificação Arkhe Preflight v21</span>
+                <p class="text-slate-300 mt-1 leading-relaxed">
+                  Esta verificação cumpre o contrato do verificador em conformidade com o script oficial de release <code class="text-cyan-400">arkhe_preflight_v21.py</code>.
+                </p>
               </div>
             </div>
-          </div>
+          </arkhe-modal-dialog>
         }
       </div>
     }
@@ -1107,9 +1097,12 @@
 
           <div class="overflow-x-auto bg-slate-950 rounded-xl p-4 border border-slate-800">
             <svg
+              role="img"
+              aria-labelledby="mmr-tree-diagram-title"
               [attr.width]="mmrSvgVisual().width"
               [attr.height]="mmrSvgVisual().height"
               class="mx-auto block">
+              <title id="mmr-tree-diagram-title">Diagrama da Cordilheira de Árvores Binárias Perfeitas (MMR) com {{ calcLeafCount() }} folhas</title>
               <!-- Render edges -->
               @for (edge of mmrSvgVisual().edges; track $index) {
                 <line
@@ -1577,15 +1570,16 @@
 
           <!-- Search Input Box -->
           <div class="flex items-center gap-2">
-            <div class="relative flex-1">
-              <mat-icon class="absolute left-3 top-2.5 text-slate-500 text-sm">search</mat-icon>
-              <input
-                type="text"
+            <div class="flex-1">
+              <arkhe-form-field
+                label="Assinatura base58 da transação Solana"
                 placeholder="Insira a assinatura base58 da transação Solana (64 bytes)..."
                 [value]="inspectSearchSignature()"
-                (input)="inspectSearchSignature.set($any($event.target).value)"
-                (keyup.enter)="runInspectTransaction()"
-                class="w-full bg-slate-950 border border-slate-800 rounded-xl pl-9 pr-3 py-2 text-xs text-slate-100 font-mono placeholder-slate-600 focus:outline-none focus:border-cyan-500">
+                (valueChange)="inspectSearchSignature.set($event)"
+                (enterPressed)="runInspectTransaction()"
+                controlClass="w-full bg-slate-950 border border-slate-800 rounded-xl pl-9 pr-3 py-2 text-xs text-slate-100 font-mono focus:border-cyan-500">
+                <mat-icon arkheFieldPrefix aria-hidden="true" class="absolute left-3 top-2.5 text-slate-400 text-sm pointer-events-none">search</mat-icon>
+              </arkhe-form-field>
             </div>
             <button
               type="button"
@@ -1862,12 +1856,15 @@
             </div>
           </div>
 
-          <textarea
-            rows="16"
+          <arkhe-form-field
+            [multiline]="true"
+            [rows]="16"
+            label="Editor JSON do ledger Arkhe"
+            placeholder="Cole ou edite o JSON canônico do ledger Arkhe..."
             [value]="rawJsonString()"
-            (input)="onJsonEditorChange($any($event.target).value)"
-            class="w-full bg-slate-950 border border-slate-800 rounded-xl p-4 font-mono text-xs text-cyan-200 leading-relaxed focus:outline-none focus:border-cyan-500 selection:bg-cyan-500/30">
-          </textarea>
+            (valueChange)="onJsonEditorChange($event)"
+            controlClass="w-full bg-slate-950 border border-slate-800 rounded-xl p-4 font-mono text-xs text-cyan-200 leading-relaxed focus:border-cyan-500 selection:bg-cyan-500/30">
+          </arkhe-form-field>
         </div>
 
         <!-- CLI Output Simulator -->

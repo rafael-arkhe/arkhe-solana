@@ -2,6 +2,11 @@ import {ChangeDetectionStrategy, Component, computed, inject, signal} from '@ang
 import {CommonModule} from '@angular/common';
 import {MatIconModule} from '@angular/material/icon';
 import {
+  ArkheFileUploadComponent,
+  ArkheFormFieldComponent,
+  ArkheModalDialogComponent
+} from '@arkhe/preflight-a11y';
+import {
   ArkheLedger,
   GoldenVectorResult,
   PreflightCheck,
@@ -47,7 +52,13 @@ export interface MmrEdgeVisual {
 @Component({
   changeDetection: ChangeDetectionStrategy.OnPush,
   selector: 'app-root',
-  imports: [CommonModule, MatIconModule],
+  imports: [
+    CommonModule,
+    MatIconModule,
+    ArkheFileUploadComponent,
+    ArkheModalDialogComponent,
+    ArkheFormFieldComponent
+  ],
   templateUrl: './app.html',
   styleUrl: './app.css'
 })
