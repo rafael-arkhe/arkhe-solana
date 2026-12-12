@@ -13,6 +13,9 @@ on:
       - 'crates/**/migrations/**'
       - 'crates/**/src/**/*.rs'
 
+permissions:
+  contents: read
+
 jobs:
   sqlx-check:
     name: Validate SQLx Migrations
