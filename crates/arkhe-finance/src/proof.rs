@@ -13,7 +13,11 @@ pub enum ProofError {
 }
 
 impl ProofCarryingOutput {
-    pub fn verify_linkage(&self, expected_operation_id: &OperationId, expected_parameters_digest: &Digest) -> Result<(), ProofError> {
+    pub fn verify_linkage(
+        &self,
+        expected_operation_id: &OperationId,
+        expected_parameters_digest: &Digest,
+    ) -> Result<(), ProofError> {
         if self.zk_solvency_proof.is_empty() {
             return Err(ProofError::InvalidLinkage);
         }
@@ -43,7 +47,10 @@ mod tests {
         };
 
         assert_eq!(
-            pco.verify_linkage(&OperationId("op-xyz".to_string()), &Digest(vec![0xAA, 0xBB])),
+            pco.verify_linkage(
+                &OperationId("op-xyz".to_string()),
+                &Digest(vec![0xAA, 0xBB])
+            ),
             Ok(())
         );
     }
@@ -57,7 +64,10 @@ mod tests {
         };
 
         assert_eq!(
-            pco.verify_linkage(&OperationId("op-xyz".to_string()), &Digest(vec![0xAA, 0xBB])),
+            pco.verify_linkage(
+                &OperationId("op-xyz".to_string()),
+                &Digest(vec![0xAA, 0xBB])
+            ),
             Err(ProofError::InvalidLinkage)
         );
     }
@@ -71,7 +81,10 @@ mod tests {
         };
 
         assert_eq!(
-            pco.verify_linkage(&OperationId("op-abc".to_string()), &Digest(vec![0xAA, 0xBB])),
+            pco.verify_linkage(
+                &OperationId("op-abc".to_string()),
+                &Digest(vec![0xAA, 0xBB])
+            ),
             Err(ProofError::InvalidLinkage)
         );
     }
@@ -85,7 +98,10 @@ mod tests {
         };
 
         assert_eq!(
-            pco.verify_linkage(&OperationId("op-xyz".to_string()), &Digest(vec![0xCC, 0xDD])),
+            pco.verify_linkage(
+                &OperationId("op-xyz".to_string()),
+                &Digest(vec![0xCC, 0xDD])
+            ),
             Err(ProofError::InvalidLinkage)
         );
     }
