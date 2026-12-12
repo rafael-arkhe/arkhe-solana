@@ -1,10 +1,12 @@
-use std::sync::{Arc, Mutex};
-use uuid::Uuid;
-use arkhe_provenance_mcp::metering::{UsageLedgerPort, UsageEvent, MeteringError};
-use arkhe_provenance_mcp::preflight::{PreflightPort, VerifyProvenanceArgs, VerifiedPreflightResponse, PreflightEvidence, ReleaseGate};
+use arkhe_provenance_mcp::metering::{MeteringError, UsageEvent, UsageLedgerPort};
+use arkhe_provenance_mcp::preflight::{
+    PreflightEvidence, PreflightPort, ReleaseGate, VerifiedPreflightResponse, VerifyProvenanceArgs,
+};
 use arkhe_provenance_mcp::server::ArkheMcpConfig;
 use arkhe_provenance_mcp::tools::provenance::ProvenanceService;
 use async_trait::async_trait;
+use std::sync::{Arc, Mutex};
+use uuid::Uuid;
 
 #[derive(Debug, Clone)]
 struct FakeUsageLedger {
@@ -63,7 +65,10 @@ impl FakePreflight {
 
 #[async_trait]
 impl PreflightPort for FakePreflight {
-    async fn verify(&self, _args: &VerifyProvenanceArgs) -> anyhow::Result<VerifiedPreflightResponse> {
+    async fn verify(
+        &self,
+        _args: &VerifyProvenanceArgs,
+    ) -> anyhow::Result<VerifiedPreflightResponse> {
         *self.call_count.lock().unwrap() += 1;
         match &self.response {
             Ok(res) => Ok(res.clone()),
@@ -88,7 +93,8 @@ fn valid_request() -> VerifyProvenanceArgs {
         "audio_a": { "url": "http://a", "expected_sha256": "a_hash" },
         "audio_b": { "url": "http://b", "expected_sha256": "b_hash" },
         "mode": "sanity"
-    })).unwrap()
+    }))
+    .unwrap()
 }
 
 fn valid_release_verified_report() -> VerifiedPreflightResponse {
@@ -100,7 +106,11 @@ fn valid_release_verified_report() -> VerifiedPreflightResponse {
             verifier_sha256: "v_hash".to_owned(),
             content_hash: Some("c_hash".to_owned()),
             envelope_hash: None,
-            release_gate: ReleaseGate { applied: false, passed: None, issues: vec![] },
+            release_gate: ReleaseGate {
+                applied: false,
+                passed: None,
+                issues: vec![],
+            },
             hard_failures: 0,
             checks: vec![],
         },
@@ -117,7 +127,7 @@ async fn successful_verification_is_withheld_when_metering_fails() {
     let service = ProvenanceService::new(
         Arc::new(ledger.clone()),
         Arc::new(preflight.clone()),
-        test_config()
+        test_config(),
     );
 
     let result = service.verify(valid_request()).await.unwrap();
@@ -141,7 +151,7 @@ async fn duplicate_execution_rejected() {
     let service = ProvenanceService::new(
         Arc::new(ledger.clone()),
         Arc::new(preflight.clone()),
-        test_config()
+        test_config(),
     );
 
     let result = service.verify(valid_request()).await.unwrap();
@@ -162,7 +172,7 @@ async fn valid_verification_succeeds_and_meters() {
     let service = ProvenanceService::new(
         Arc::new(ledger.clone()),
         Arc::new(preflight.clone()),
-        test_config()
+        test_config(),
     );
 
     let result = service.verify(valid_request()).await.unwrap();
