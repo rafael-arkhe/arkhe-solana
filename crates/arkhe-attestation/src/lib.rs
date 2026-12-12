@@ -13,6 +13,7 @@ pub mod envelope;
 pub mod graph;
 pub mod hash;
 pub mod junit;
+pub mod pqc;
 pub mod types;
 
 pub use envelope::{
@@ -23,4 +24,8 @@ pub use envelope::{
 };
 pub use graph::{build_graph, detect_cycles, propagate_compromised};
 pub use hash::{aggregate_hash, compute_source_hashes};
+pub use pqc::{
+    encode_akg_cbor_v1, verify_attestation_pqc, verify_mldsa65_strict, Fips204Context,
+    MLDSA65_PK_LEN, MLDSA65_SIG_LEN,
+};
 pub use types::{Claim, ClaimStatus, DualHash, Freshness, GateDecision};
