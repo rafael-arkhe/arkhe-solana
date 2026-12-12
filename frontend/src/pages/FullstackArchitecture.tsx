@@ -2,6 +2,8 @@
 
 
 import { useState, useEffect } from 'react';
+import IconActionButton from '../ui/components/IconActionButton';
+import TopNavBar from '../ui/components/TopNavBar';
 
 const mockArchitectureData = {
   user: {
@@ -114,70 +116,10 @@ export default function FullstackArchitecture() {
 
     <div className="bg-surface text-on-surface antialiased dot-matrix min-h-screen selection:bg-primary-container selection:text-on-primary-container font-body-md overflow-x-hidden">
 {/* TOP APP BAR (Shared Component: TopNavBar) */}
-<header className="bg-surface-container-lowest/80 backdrop-blur-md dark:bg-surface-container-lowest/80 text-primary dark:text-primary docked full-width top-0 z-50 sticky border-b border-outline-variant/30 shadow-[0_0_24px_-4px_rgba(153,69,255,0.15)]">
-<div className="w-full px-6 flex justify-between items-center h-14 border-b border-outline-variant/20">
-{/* Brand & Protocol Architecture Logo */}
-<div className="flex items-center gap-6">
-<a className="text-headline-sm font-headline-sm font-bold tracking-tight text-on-surface dark:text-on-surface flex items-center gap-2 group" href="#dashboard">
-<div className="w-7 h-7 rounded-sm bg-gradient-to-br from-primary-container via-surface-container-high to-tertiary flex items-center justify-center p-[1px] shadow-[0_0_12px_rgba(153,69,255,0.4)]">
-<div className="w-full h-full bg-surface-container-lowest flex items-center justify-center">
-<span className="material-symbols-outlined text-tertiary text-lg" data-icon="deployed_code">deployed_code</span>
-</div>
-</div>
-<span>ARKHE // ARQUITETURA DO PROTOCOLO</span>
-</a>
-{/* Desktop Navigation Clusters */}
-<nav className="hidden md:flex items-center gap-5 ml-4 font-headline-sm text-headline-sm">
-<a className="text-on-surface-variant hover:text-on-surface transition-colors pb-1 hover:border-tertiary/50 hover:text-tertiary transition-colors duration-150" href="#architecture">Arquitetura</a>
-<a className="text-tertiary border-b-2 border-tertiary font-semibold pb-1" href="#telemetry">Telemetria</a>
-<a className="text-on-surface-variant hover:text-on-surface transition-colors pb-1 hover:border-tertiary/50 hover:text-tertiary transition-colors duration-150" href="#inspectors">Inspetores</a>
-<a className="text-on-surface-variant hover:text-on-surface transition-colors pb-1 hover:border-tertiary/50 hover:text-tertiary transition-colors duration-150" href="#terminal">Terminal</a>
-<a className="text-on-surface-variant hover:text-on-surface transition-colors pb-1 hover:border-tertiary/50 hover:text-tertiary transition-colors duration-150" href="#sdks">SDKs</a>
-</nav>
-</div>
-{/* Trailing Action Clustered Tools */}
-<div className="flex items-center gap-3">
-{/* Search bar on right */}
-<div className="relative hidden lg:block w-64">
-<div className="absolute inset-y-0 left-0 pl-2.5 flex items-center pointer-events-none text-outline">
-<span className="material-symbols-outlined text-sm" data-icon="search">search</span>
-</div>
-<input className="w-full bg-surface-container-lowest border border-outline-variant/40 rounded-lg pl-8 pr-10 py-1 text-code-sm font-code-sm text-on-surface placeholder:text-outline/70 focus:outline-none focus:border-tertiary focus:ring-1 focus:ring-tertiary transition-all" placeholder="Buscar BLAKE3 / Mint / PDA..." type="text"/>
-<span className="absolute right-2 top-1.5 px-1 py-0.5 rounded border border-outline-variant/50 text-[10px] font-code-sm text-outline">⌘K</span>
-</div>
-{/* Latency Pill */}
-<div className="hidden sm:flex items-center gap-1.5 px-2.5 py-1 rounded bg-surface-container border border-outline-variant/30 text-code-sm font-code-sm text-secondary">
-<span className="w-1.5 h-1.5 rounded-full bg-secondary-fixed animate-ping"></span>
-<span>Devnet: 284ms</span>
-</div>
-{/* Trailing Action Icons */}
-<div className="flex items-center gap-1">
-<button className="p-1.5 rounded hover:bg-surface-container-highest text-on-surface-variant hover:text-on-surface transition-colors" title="Terminal Integrado">
-<span className="material-symbols-outlined text-lg" data-icon="terminal">terminal</span>
-</button>
-<button className="p-1.5 rounded hover:bg-surface-container-highest text-on-surface-variant hover:text-on-surface transition-colors" title="Yellowstone Hub">
-<span className="material-symbols-outlined text-lg" data-icon="hub">hub</span>
-</button>
-<button className="p-1.5 rounded hover:bg-surface-container-highest text-on-surface-variant hover:text-on-surface transition-colors" title="Configurações">
-<span className="material-symbols-outlined text-lg" data-icon="settings">settings</span>
-</button>
-</div>
-{/* Solana Wallet Adapter Indicator Button (Phantom / Solflare Connected) */}
-<div className="flex items-center gap-2 pl-2 border-l border-outline-variant/40">
-<div className="flex items-center gap-2 px-3 py-1 rounded bg-surface-container-high border border-primary/30 shadow-[0_0_16px_-4px_rgba(153,69,255,0.3)]">
-<div className="relative flex items-center justify-center">
-<span className="w-2 h-2 rounded-full bg-secondary-fixed"></span>
-<span className="absolute w-2 h-2 rounded-full bg-secondary-fixed animate-ping opacity-75"></span>
-</div>
-<span className="text-code-sm font-code-sm text-on-surface font-medium tracking-tight">4xNm...89Kz</span>
-<span className="px-1 py-0.5 rounded bg-primary-container/20 text-primary text-[10px] font-label-sm uppercase">SOL</span>
-</div>
-{/* Operator Avatar */}
-<img className="w-7 h-7 rounded border border-outline-variant/50 object-cover" data-alt="Technical avatar portrait of a Solana validator operator and systems architect with dark carbon cybernetic visor and subtle electric purple rim lighting reflecting on obsidian glass backdrop." src={data.user.avatarUrl}/>
-</div>
-</div>
-</div>
-</header>
+<TopNavBar
+  avatarSrc={data.user.avatarUrl}
+  avatarAlt="Avatar do operador validador Solana"
+/>
 {/* APP WORKSPACE BODY */}
 <div className="flex">
 {/* COMPACT SIDE NAV BAR (Shared Component: SideNavBar) */}
@@ -361,9 +303,12 @@ export default function FullstackArchitecture() {
 <div className="flex items-center gap-2">
 <span className="text-code-sm font-code-sm text-outline">Filtro:</span>
 <span className="px-2 py-0.5 rounded bg-surface-container-high border border-outline-variant/30 text-code-sm font-code-sm text-on-surface">Todos (1,482)</span>
-<button className="p-1 rounded bg-surface-container hover:bg-surface-container-highest text-outline hover:text-on-surface">
-<span className="material-symbols-outlined text-sm" data-icon="filter_list">filter_list</span>
-</button>
+<IconActionButton
+  icon="filter_list"
+  ariaLabel="Filtrar obras"
+  className="p-1 rounded bg-surface-container hover:bg-surface-container-highest text-outline hover:text-on-surface"
+  iconClassName="text-sm"
+/>
 </div>
 </div>
 {/* Bento Mini Grid of Works */}
