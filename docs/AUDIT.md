@@ -1,10 +1,10 @@
-# Auditoria de Golden Vectors
+# Auditoria dos Vetores de Referência (Golden Vectors)
 
-Os golden vectors foram auditados e atualizados para refletir o tratamento correto da canonização CBOR, dos padrões C2PA e das convenções específicas de MMR do Arkhe.
+Os vetores de referência foram auditados e atualizados para refletir o tratamento correto de canonicalização CBOR, padrões C2PA e convenções específicas de MMR do Arkhe.
 
-## Canonização GGUF
+## Canonicalização GGUF
 - `GGUF-CANON-001` está marcado como `READY`.
-- A canonização GGUF foi atualizada para usar o modo canônico CBOR (CDE), garantindo ordenação lexicográfica byte a byte das chaves e larguras mínimas de inteiros.
+- A canonicalização GGUF foi atualizada para usar o modo canônico CBOR (CDE), garantindo ordenação lexicográfica por byte das chaves e larguras mínimas de inteiros.
 
 ## C2PA
 - `C2PA-001` está marcado como `READY`.
@@ -17,4 +17,4 @@ Os golden vectors foram auditados e atualizados para refletir o tratamento corre
 
 ## MMR
 - Os vetores MMR `MMR-001`, `MMR-003`, `MMR-004`, `MMR-005` e `MMR-007` estão marcados como `READY`.
-- O `MMRProfile` foi congelado para definir comportamentos específicos para hashes de nós, empacotamento de picos (peak bagging) e convenções de índice (`spec/mmr-profile-v1.md`). Com esse padrão congelado, podemos testar com segurança diversos tamanhos de MMR sem ambiguidade.
+- O `MMRProfile` foi congelado para definir comportamentos específicos para hashes de nós, bagging de picos e convenções de índice (`spec/mmr-profile-v1.md`). Com esse padrão congelado, podemos testar com segurança diversos comprimentos de MMR sem ambiguidade.

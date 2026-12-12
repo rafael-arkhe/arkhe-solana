@@ -163,7 +163,8 @@ jobs:
             -bios /usr/share/OVMF/OVMF_CODE.fd \
             -nographic \
             -serial mon:stdio \
-            > /tmp/boot.log 2>&1 || true
+            2>&1 | tee /tmp/boot.log \
+            || true
           # Verifica se o boot chegou a multi-user.target
           grep -q "Reached target Multi-User System" /tmp/boot.log
 

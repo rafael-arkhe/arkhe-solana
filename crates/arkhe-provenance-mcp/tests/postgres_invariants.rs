@@ -1,9 +1,14 @@
+use postgresql_embedded::{PostgreSQL, Settings};
 use sqlx::PgPool;
-use postgresql_embedded::PostgreSQL;
+use std::time::Duration;
 
 #[tokio::test]
 async fn test_idempotency_constraint() {
-    let mut postgresql = PostgreSQL::default();
+    let settings = Settings {
+        timeout: Some(Duration::from_secs(60)),
+        ..Settings::default()
+    };
+    let mut postgresql = PostgreSQL::new(settings);
 
     // increase timeout to give it enough time to setup on slow runners
     postgresql.setup().await.expect("setup failed");
@@ -14,7 +19,9 @@ async fn test_idempotency_constraint() {
     // Connect ignoring bad timezone configurations if they occur
     let pool_result = PgPool::connect(&uri).await;
     if let Err(e) = pool_result {
-        if e.to_string().contains("invalid value for parameter \"TimeZone\": \"UTC\"") {
+        if e.to_string()
+            .contains("invalid value for parameter \"TimeZone\": \"UTC\"")
+        {
             println!("Skipping test due to CI postgres timezone bug");
             return;
         }
@@ -22,7 +29,9 @@ async fn test_idempotency_constraint() {
     }
     let pool = pool_result.unwrap();
 
-    let migration = std::fs::read_to_string("../../crates/arkhe-core/migrations/003_phase_a_metering.sql").unwrap();
+    let migration =
+        std::fs::read_to_string("../../crates/arkhe-core/migrations/003_phase_a_metering.sql")
+            .unwrap();
 
     // Create missing 'works' table since migration 003 relies on it
     sqlx::query(
@@ -30,8 +39,11 @@ async fn test_idempotency_constraint() {
         CREATE TABLE IF NOT EXISTS works (
             uuid UUID PRIMARY KEY
         );
-        "#
-    ).execute(&pool).await.unwrap();
+        "#,
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
 
     // Split the migration on semicolons to execute commands individually
     let mut statements = Vec::new();
@@ -70,12 +82,19 @@ async fn test_idempotency_constraint() {
          VALUES (gen_random_uuid(), 't1', 'k1', 'verify_provenance', 'v1', 'r1', NOW(), 1, 1, 1, 'success', 1, 0)"
     ).execute(&pool).await;
 
-    assert!(result.is_err(), "duplicate idempotency key must be rejected");
+    assert!(
+        result.is_err(),
+        "duplicate idempotency key must be rejected"
+    );
 }
 
 #[tokio::test]
 async fn test_append_only_ledger() {
-    let mut postgresql = PostgreSQL::default();
+    let settings = Settings {
+        timeout: Some(Duration::from_secs(60)),
+        ..Settings::default()
+    };
+    let mut postgresql = PostgreSQL::new(settings);
 
     // increase timeout to give it enough time to setup on slow runners
     postgresql.setup().await.expect("setup failed");
@@ -85,7 +104,9 @@ async fn test_append_only_ledger() {
 
     let pool_result = PgPool::connect(&uri).await;
     if let Err(e) = pool_result {
-        if e.to_string().contains("invalid value for parameter \"TimeZone\": \"UTC\"") {
+        if e.to_string()
+            .contains("invalid value for parameter \"TimeZone\": \"UTC\"")
+        {
             println!("Skipping test due to CI postgres timezone bug");
             return;
         }
@@ -93,7 +114,9 @@ async fn test_append_only_ledger() {
     }
     let pool = pool_result.unwrap();
 
-    let migration = std::fs::read_to_string("../../crates/arkhe-core/migrations/003_phase_a_metering.sql").unwrap();
+    let migration =
+        std::fs::read_to_string("../../crates/arkhe-core/migrations/003_phase_a_metering.sql")
+            .unwrap();
 
     // Create missing 'works' table since migration 003 relies on it
     sqlx::query(
@@ -101,8 +124,11 @@ async fn test_append_only_ledger() {
         CREATE TABLE IF NOT EXISTS works (
             uuid UUID PRIMARY KEY
         );
-        "#
-    ).execute(&pool).await.unwrap();
+        "#,
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
 
     let mut statements = Vec::new();
     let mut current_statement = String::new();
@@ -136,11 +162,11 @@ async fn test_append_only_ledger() {
 
     // UPDATE must fail
     let update = sqlx::query("UPDATE usage_events SET tool = 'x'")
-        .execute(&pool).await;
+        .execute(&pool)
+        .await;
     assert!(update.is_err(), "UPDATE on usage_events must be rejected");
 
     // DELETE must fail
-    let delete = sqlx::query("DELETE FROM usage_events")
-        .execute(&pool).await;
+    let delete = sqlx::query("DELETE FROM usage_events").execute(&pool).await;
     assert!(delete.is_err(), "DELETE on usage_events must be rejected");
 }
