@@ -21,12 +21,7 @@ ROOT = Path(__file__).resolve().parents[2]
 
 # Explicit allowlist of tracked files permitted to remain zero bytes.
 # Each entry must be justified by a static or runtime reference.
-ALLOWLIST: frozenset[str] = frozenset(
-    {
-        # Referenced via `styleUrl: './app.css'` in arkhe-preflight-verifier/src/app/app.ts
-        "arkhe-preflight-verifier/src/app/app.css",
-    }
-)
+ALLOWLIST: frozenset[str] = frozenset()
 
 
 def list_tracked_files(root: Path) -> list[str]:
