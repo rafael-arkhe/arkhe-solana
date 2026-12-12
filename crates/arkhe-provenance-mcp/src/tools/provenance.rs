@@ -1,3 +1,5 @@
+use crate::metering::UsageLedgerPort;
+use crate::preflight::PreflightPort;
 use crate::{metering::UsageEvent, preflight::VerifyProvenanceArgs, server::ArkheMcp};
 use chrono::Utc;
 use rmcp::{
@@ -8,11 +10,9 @@ use rmcp::{
 use serde_json::json;
 use std::time::Instant;
 use uuid::Uuid;
-use crate::metering::UsageLedgerPort;
-use crate::preflight::PreflightPort;
 
-use std::sync::Arc;
 use crate::server::ArkheMcpConfig;
+use std::sync::Arc;
 
 #[derive(Clone)]
 pub struct ProvenanceService {
@@ -34,10 +34,7 @@ impl ProvenanceService {
         }
     }
 
-    pub async fn verify(
-        &self,
-        args: VerifyProvenanceArgs,
-    ) -> Result<CallToolResult, McpError> {
+    pub async fn verify(&self, args: VerifyProvenanceArgs) -> Result<CallToolResult, McpError> {
         if args.tenant_id.trim().is_empty() || args.idempotency_key.trim().is_empty() {
             return Err(McpError::invalid_params(
                 "tenant_id and idempotency_key are required",
@@ -158,10 +155,13 @@ impl ArkheMcp {
 #[cfg(test)]
 mod logic_tests {
     use super::*;
-    use std::sync::Arc;
-    use crate::metering::{MockUsageLedgerPort, MeteringError};
-    use crate::preflight::{MockPreflightPort, VerifiedPreflightResponse, PreflightEvidence, VerifyProvenanceArgs, ReleaseGate};
+    use crate::metering::{MeteringError, MockUsageLedgerPort};
+    use crate::preflight::{
+        MockPreflightPort, PreflightEvidence, ReleaseGate, VerifiedPreflightResponse,
+        VerifyProvenanceArgs,
+    };
     use crate::server::ArkheMcpConfig;
+    use std::sync::Arc;
 
     fn test_config() -> ArkheMcpConfig {
         ArkheMcpConfig {
@@ -179,7 +179,8 @@ mod logic_tests {
             "audio_a": { "url": "http://a", "expected_sha256": "a_hash" },
             "audio_b": { "url": "http://b", "expected_sha256": "b_hash" },
             "mode": "sanity"
-        })).unwrap()
+        }))
+        .unwrap()
     }
 
     fn valid_release_verified_report() -> VerifiedPreflightResponse {
@@ -191,7 +192,11 @@ mod logic_tests {
                 verifier_sha256: "v_hash".to_owned(),
                 content_hash: Some("c_hash".to_owned()),
                 envelope_hash: None,
-                release_gate: ReleaseGate { applied: false, passed: None, issues: vec![] },
+                release_gate: ReleaseGate {
+                    applied: false,
+                    passed: None,
+                    issues: vec![],
+                },
                 hard_failures: 0,
                 checks: vec![],
             },
@@ -207,9 +212,7 @@ mod logic_tests {
         preflight
             .expect_verify()
             .times(1)
-            .returning(|_| {
-                Ok(valid_release_verified_report())
-            });
+            .returning(|_| Ok(valid_release_verified_report()));
 
         let mut ledger = MockUsageLedgerPort::new();
 
@@ -217,20 +220,16 @@ mod logic_tests {
             .expect_seen_idempotency_key()
             .returning(|_, _| Ok(None));
 
-        ledger.expect_price_book_version().return_const("v1".to_owned());
+        ledger
+            .expect_price_book_version()
+            .return_const("v1".to_owned());
 
         ledger
             .expect_append()
             .times(1)
-            .returning(|_| {
-                Err(MeteringError::Unavailable)
-            });
+            .returning(|_| Err(MeteringError::Unavailable));
 
-        let service = ProvenanceService::new(
-            Arc::new(ledger),
-            Arc::new(preflight),
-            test_config()
-        );
+        let service = ProvenanceService::new(Arc::new(ledger), Arc::new(preflight), test_config());
 
         let result = service.verify(valid_request()).await;
 
@@ -238,7 +237,9 @@ mod logic_tests {
         assert!(result.is_error.unwrap_or(false));
 
         let error_text = serde_json::to_string(&result.content).unwrap();
-        assert!(error_text.contains("verification completed but metering commit failed; response withheld fail-closed"));
+        assert!(error_text.contains(
+            "verification completed but metering commit failed; response withheld fail-closed"
+        ));
     }
 
     #[tokio::test]
@@ -254,11 +255,7 @@ mod logic_tests {
             .times(1)
             .returning(|_, _| Ok(Some(uuid::Uuid::new_v4())));
 
-        let service = ProvenanceService::new(
-            Arc::new(ledger),
-            Arc::new(preflight),
-            test_config()
-        );
+        let service = ProvenanceService::new(Arc::new(ledger), Arc::new(preflight), test_config());
 
         let result = service.verify(valid_request()).await;
         let result = result.unwrap();
