@@ -9,6 +9,15 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
+  zero-byte-guard:
+    name: Zero-Byte File Guard
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - name: Run zero-byte file guard
+        run: python3 tools/scripts/check_zero_byte_files.py
+
   ptbr-hygiene:
     name: pt-BR Hygiene Baseline Check
     runs-on: ubuntu-latest
