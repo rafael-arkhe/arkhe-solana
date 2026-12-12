@@ -1,6 +1,18 @@
 import { detectBackend, initWebGPU } from './backend';
 import blake3WGSL from './shaders/blake3.wgsl?raw';
-import { hash as blake3WasmHash } from 'blake3-wasm-rs';
+import * as blake3WasmModule from 'blake3-wasm-rs';
+
+let wasmInitPromise: Promise<unknown> | null = null;
+
+async function ensureWasmInitialized(): Promise<void> {
+  const maybeDefaultInit = (blake3WasmModule as unknown as { default?: () => Promise<unknown> }).default;
+  if (typeof maybeDefaultInit === 'function') {
+    if (!wasmInitPromise) {
+      wasmInitPromise = maybeDefaultInit();
+    }
+    await wasmInitPromise;
+  }
+}
 
 export async function computeHash(data: Uint8Array): Promise<{ hash: Uint8Array; timeMs: number; backend: string }> {
   const backend = await detectBackend();
@@ -32,8 +44,8 @@ export async function computeHash(data: Uint8Array): Promise<{ hash: Uint8Array;
 }
 
 async function computeHashWasm(data: Uint8Array): Promise<Uint8Array> {
-  // Use blake3-wasm-rs
-  return blake3WasmHash(data);
+  await ensureWasmInitialized();
+  return blake3WasmModule.hash(data);
 }
 
 async function computeHashWebGPU(data: Uint8Array): Promise<Uint8Array> {
