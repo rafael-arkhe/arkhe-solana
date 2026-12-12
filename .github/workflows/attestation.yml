@@ -2,6 +2,10 @@ name: Attestation
 
 on: [push, pull_request]
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   attest:
     runs-on: ubuntu-latest
@@ -9,13 +13,12 @@ jobs:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
+      - uses: taiki-e/install-action@nextest
 
       - name: Run tests (nextest)
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          cargo install cargo-nextest --locked
-          cargo nextest run --workspace --profile ci
+        run: cargo nextest run --workspace --profile ci
 
       - name: Build ledger from JUnit
         run: |

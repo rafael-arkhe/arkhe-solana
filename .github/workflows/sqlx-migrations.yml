@@ -13,6 +13,10 @@ on:
       - 'crates/**/migrations/**'
       - 'crates/**/src/**/*.rs'
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   sqlx-check:
     name: Validate SQLx Migrations
@@ -46,8 +50,12 @@ jobs:
         with:
           components: rustfmt, clippy
 
+      - uses: Swatinem/rust-cache@v2
+
       - name: Install sqlx-cli
-        run: cargo install sqlx-cli --no-default-features --features postgres,rustls --version 0.7.4
+        uses: taiki-e/install-action@v2
+        with:
+          tool: sqlx-cli@0.7.4
 
       - name: Run migrations
         run: |
