@@ -104,6 +104,8 @@ export function bytesToHex(bytes: Uint8Array): string {
   return hex;
 }
 
+const sha256MemoCache = new WeakMap<Uint8Array, Promise<string>>();
+
 /**
  * SHA-256 hash of an ASCII or UTF-8 string or byte array
  */
@@ -115,6 +117,26 @@ export async function sha256(data: string | Uint8Array): Promise<string> {
   }
   // Fallback to sync SHA-256
   return sha256Sync(bytes);
+}
+
+/**
+ * Memoized async SHA-256 hash keyed by Uint8Array reference.
+ * Shares in-flight and resolved promises across callers, uses WebCrypto when
+ * available with a sha256Sync fallback, and evicts rejected entries so callers can retry.
+ */
+export function sha256Memoized(bytes: Uint8Array): Promise<string> {
+  const cached = sha256MemoCache.get(bytes);
+  if (cached) {
+    return cached;
+  }
+  const promise = sha256(bytes).catch((err: unknown) => {
+    if (sha256MemoCache.get(bytes) === promise) {
+      sha256MemoCache.delete(bytes);
+    }
+    throw err;
+  });
+  sha256MemoCache.set(bytes, promise);
+  return promise;
 }
 
 /**

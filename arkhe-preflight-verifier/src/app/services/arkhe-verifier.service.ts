@@ -16,6 +16,7 @@ import {
   clopperPearsonUpper,
   hexToBytes,
   sha256AsciiSync,
+  sha256Memoized,
   sha256Sync
 } from './crypto-utils';
 
@@ -747,6 +748,8 @@ export class ArkheVerifierService {
     requireTrustPolicy?: TrustPolicy | null;
     audioABytes?: Uint8Array;
     audioBBytes?: Uint8Array;
+    audioASha256?: string;
+    audioBSha256?: string;
     c2paAVerified?: {integrity: string; signature: string; hard_binding: string; trust?: string};
     c2paBVerified?: {integrity: string; signature: string; hard_binding: string; trust?: string};
     online?: boolean;
@@ -810,8 +813,20 @@ export class ArkheVerifierService {
     }
 
     // 2. Audio Binding (I1a & I1b) - P1-2: Obrigatório em ambos os modos
-    if (params.audioABytes) {
-      const shaA = sha256Sync(params.audioABytes);
+    const [shaA, shaB] = await Promise.all([
+      params.audioASha256 !== undefined
+        ? Promise.resolve(params.audioASha256)
+        : params.audioABytes
+          ? sha256Memoized(params.audioABytes)
+          : Promise.resolve(undefined),
+      params.audioBSha256 !== undefined
+        ? Promise.resolve(params.audioBSha256)
+        : params.audioBBytes
+          ? sha256Memoized(params.audioBBytes)
+          : Promise.resolve(undefined)
+    ]);
+
+    if (shaA !== undefined) {
       const matchA = shaA === ledger.target_a.sha256;
       checks.push({
         id: 'I1a',
@@ -832,8 +847,7 @@ export class ArkheVerifierService {
       });
     }
 
-    if (params.audioBBytes) {
-      const shaB = sha256Sync(params.audioBBytes);
+    if (shaB !== undefined) {
       const matchB = shaB === ledger.target_b.sha256;
       checks.push({
         id: 'I1b',
