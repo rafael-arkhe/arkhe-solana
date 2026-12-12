@@ -34,3 +34,32 @@ python3 ../arkhe/tools/scripts/ptbr_guard.py \
   --baseline .github/ptbr-baseline.json \
   --update-baseline
 ```
+
+## Guardrails de `pre-commit`
+
+Este repositório utiliza [`pre-commit`](https://pre-commit.com/) configurado em `.pre-commit-config.yaml` e validado pelo job `pre-commit-validate` em `.github/workflows/ci.yml`.
+
+```bash
+pip install pre-commit
+pre-commit install
+pre-commit run --all-files
+pre-commit validate-config
+```
+
+## Comandos Locais de Lint, Formatação e Testes (Paridade com `.github/workflows/ci.yml`)
+
+### Rust (`build_and_test`)
+
+```bash
+cargo fmt --all --check
+cargo clippy --workspace -- -D warnings
+cargo build --locked --workspace --verbose
+cargo nextest run --workspace
+```
+
+### Python e Node/TypeScript (`ptbr-hygiene` e `pt-br-localization`)
+
+```bash
+python3 tools/scripts/check_ptbr_hygiene.py
+node scripts/check-pt-br-localization.mjs
+```

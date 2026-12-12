@@ -1,0 +1,25 @@
+repos:
+  - repo: local
+    hooks:
+      - id: ptbr-hygiene
+        name: Verificador de higiene linguística pt-BR
+        entry: python3 tools/scripts/check_ptbr_hygiene.py
+        language: system
+        pass_filenames: false
+      - id: pt-br-localization
+        name: Validador de localização pt-BR
+        entry: node scripts/check-pt-br-localization.mjs
+        language: system
+        pass_filenames: false
+      - id: rustfmt-workspace
+        name: rustfmt (workspace)
+        entry: cargo fmt --all --check
+        language: system
+        files: '\.rs$'
+        pass_filenames: false
+      - id: clippy-workspace
+        name: clippy (workspace)
+        entry: cargo clippy --workspace -- -D warnings
+        language: system
+        files: '\.(rs|toml)$'
+        pass_filenames: false
