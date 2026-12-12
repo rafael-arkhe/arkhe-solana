@@ -21,4 +21,5 @@ jobs:
     uses: rafael-arkhe/arkhe/.github/workflows/reusable-ptbr-guard.yml@15c22909d72066a02d4ef12afbb8ce75691df87f # ptbr-guard-v1.1.0
     with:
       baseline_path: .github/ptbr-baseline.json
+      glossary_ref: 15c22909d72066a02d4ef12afbb8ce75691df87f
       artifact_name: ptbr-governance-report-arkhe-solana
