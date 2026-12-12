@@ -95,7 +95,10 @@ use mockall::automock;
 #[cfg_attr(test, automock)]
 #[async_trait]
 pub trait PreflightPort: Send + Sync {
-    async fn verify(&self, args: &VerifyProvenanceArgs) -> anyhow::Result<VerifiedPreflightResponse>;
+    async fn verify(
+        &self,
+        args: &VerifyProvenanceArgs,
+    ) -> anyhow::Result<VerifiedPreflightResponse>;
 }
 
 #[derive(Clone)]
@@ -115,12 +118,14 @@ impl PreflightClient {
             base_url: base_url.into().trim_end_matches('/').to_owned(),
         })
     }
-
 }
 
 #[async_trait]
 impl PreflightPort for PreflightClient {
-    async fn verify(&self, args: &VerifyProvenanceArgs) -> anyhow::Result<VerifiedPreflightResponse> {
+    async fn verify(
+        &self,
+        args: &VerifyProvenanceArgs,
+    ) -> anyhow::Result<VerifiedPreflightResponse> {
         validate_request(args)?;
 
         let req = PreflightVerifyRequest {
@@ -250,10 +255,30 @@ mod tests {
                 "envelope_hash": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
                 "script_sha256": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
             }),
-            audio_a: AssetRef { url: "https://assets.example/a".into(), expected_sha256: "0".repeat(64) },
-            audio_b: AssetRef { url: "https://assets.example/b".into(), expected_sha256: "1".repeat(64) },
-            c2pa_a: if mode == "release" { Some(AssetRef { url: "https://assets.example/a".into(), expected_sha256: "0".repeat(64) }) } else { None },
-            c2pa_b: if mode == "release" { Some(AssetRef { url: "https://assets.example/b".into(), expected_sha256: "1".repeat(64) }) } else { None },
+            audio_a: AssetRef {
+                url: "https://assets.example/a".into(),
+                expected_sha256: "0".repeat(64),
+            },
+            audio_b: AssetRef {
+                url: "https://assets.example/b".into(),
+                expected_sha256: "1".repeat(64),
+            },
+            c2pa_a: if mode == "release" {
+                Some(AssetRef {
+                    url: "https://assets.example/a".into(),
+                    expected_sha256: "0".repeat(64),
+                })
+            } else {
+                None
+            },
+            c2pa_b: if mode == "release" {
+                Some(AssetRef {
+                    url: "https://assets.example/b".into(),
+                    expected_sha256: "1".repeat(64),
+                })
+            } else {
+                None
+            },
             mode: mode.into(),
             online: mode == "release",
         }
@@ -266,14 +291,24 @@ mod tests {
             verifier_version: "23".into(),
             verifier_sha256: "c".repeat(64),
             content_hash: Some("a".repeat(64)),
-            envelope_hash: if mode == "release" { Some("b".repeat(64)) } else { None },
+            envelope_hash: if mode == "release" {
+                Some("b".repeat(64))
+            } else {
+                None
+            },
             release_gate: ReleaseGate {
                 applied: mode == "release",
                 passed: if mode == "release" { Some(true) } else { None },
                 issues: vec![],
             },
             hard_failures: 0,
-            checks: vec![CheckEntry { id: "I1".into(), name: "test".into(), result: "PASS".into(), severity: "hard".into(), detail: String::new() }],
+            checks: vec![CheckEntry {
+                id: "I1".into(),
+                name: "test".into(),
+                result: "PASS".into(),
+                severity: "hard".into(),
+                detail: String::new(),
+            }],
         }
     }
 
