@@ -20,6 +20,7 @@ python3 ../arkhe/tools/scripts/ptbr_guard.py \
   --repo-root . \
   --glossary ../arkhe/governance/ptbr-glossary.v1.json \
   --baseline .github/ptbr-baseline.json \
+  --exclude-paths "docs/en" \
   --report-out ptbr-audit-report.json
 ```
 
@@ -32,5 +33,6 @@ python3 ../arkhe/tools/scripts/ptbr_guard.py \
   --repo-root . \
   --glossary ../arkhe/governance/ptbr-glossary.v1.json \
   --baseline .github/ptbr-baseline.json \
+  --exclude-paths "docs/en" \
   --update-baseline
 ```
