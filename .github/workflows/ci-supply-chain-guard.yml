@@ -24,4 +24,5 @@ jobs:
     name: CI Supply Chain Audit
     uses: rafael-arkhe/arkhe/.github/workflows/reusable-ci-supply-chain-guard.yml@7128bd67a85e844e8cd36fea0856cec52ad9043e # supply-chain-guard-v1.0.0
     with:
+      guard_ref: 7128bd67a85e844e8cd36fea0856cec52ad9043e
       artifact_name: ci-supply-chain-report-arkhe-solana
