@@ -1,0 +1,9 @@
+{
+  "schema_version": 1,
+  "repository": "rafael-arkhe/arkhe-solana",
+  "updated_at": "2026-12-12T14:51:36.777633+00:00",
+  "entries": [
+    ".github/workflows/audit.yml|actionlint:action|the runner of \"actions/checkout@v3\" action is too old to run on GitHub Actions. update the action's version to fix this issue",
+    ".github/workflows/release.yml|actionlint:action|the runner of \"actions/checkout@v3\" action is too old to run on GitHub Actions. update the action's version to fix this issue"
+  ]
+}
