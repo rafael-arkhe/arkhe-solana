@@ -2,7 +2,9 @@
 resolver = "2"
 members = [
     "crates/arkhe-core",
+    "crates/arkhe-mmr",
     "crates/arkhe-provenance-mcp",
-    "crates/arkhe-attestation"
-, "crates/arkhe-finance",
-    "crates/arkhe-boot"]
+    "crates/arkhe-attestation",
+    "crates/arkhe-finance",
+    "crates/arkhe-boot",
+]

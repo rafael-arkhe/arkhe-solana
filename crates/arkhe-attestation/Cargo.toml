@@ -15,9 +15,11 @@ path = "src/main.rs"
 
 [dependencies]
 anyhow = "1"
+arkhe-mmr = { path = "../arkhe-mmr" }
 blake3 = "1.5"
 chrono = "0.4.45"
 clap = { version = "4", features = ["derive"] }
+fips204 = { version = "=0.4.6", default-features = false, features = ["ml-dsa-65"] }
 hex = "0.4"
 quick-xml = "0.42"
 serde = { version = "1", features = ["derive"] }
