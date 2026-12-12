@@ -1,9 +1,14 @@
-use postgresql_embedded::PostgreSQL;
+use postgresql_embedded::{PostgreSQL, Settings};
 use sqlx::PgPool;
+use std::time::Duration;
 
 #[tokio::test]
 async fn test_idempotency_constraint() {
-    let mut postgresql = PostgreSQL::default();
+    let settings = Settings {
+        timeout: Some(Duration::from_secs(60)),
+        ..Settings::default()
+    };
+    let mut postgresql = PostgreSQL::new(settings);
 
     // increase timeout to give it enough time to setup on slow runners
     postgresql.setup().await.expect("setup failed");
@@ -85,7 +90,11 @@ async fn test_idempotency_constraint() {
 
 #[tokio::test]
 async fn test_append_only_ledger() {
-    let mut postgresql = PostgreSQL::default();
+    let settings = Settings {
+        timeout: Some(Duration::from_secs(60)),
+        ..Settings::default()
+    };
+    let mut postgresql = PostgreSQL::new(settings);
 
     // increase timeout to give it enough time to setup on slow runners
     postgresql.setup().await.expect("setup failed");

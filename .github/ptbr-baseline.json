@@ -2,12 +2,6 @@
   "schemaVersion": "1.0.0",
   "glossaryVersion": "1.0.0",
   "entries": [
-    "docs-language:docs/en/ARCHITECTURE.md",
-    "docs-language:docs/en/README.md",
-    "docs-language:docs/en/compliance/berne-convention.md",
-    "docs-language:docs/en/compliance/c2pa-iso-22144.md",
-    "docs-language:docs/en/compliance/eu-ai-act-article-50.md",
-    "html-lang:arkhe-preflight-verifier/src/app/app.html",
     "html-lang:frontend/prototipo/registrar.html"
   ]
 }
