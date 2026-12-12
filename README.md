@@ -7,7 +7,7 @@ Arkhe é uma arquitetura blockchain híbrida para proveniência de IA e micropag
 ## Os Três Pilares do Arkhe
 
 1. **Padrões Internacionais (C2PA e Convenção de Berna)**
-   O Arkhe posiciona-se como uma camada de conformidade e liquidação sobre frameworks consolidados. Utilizando C2PA (ISO 22144), trata a proveniência legível por máquina. Por meio do crate `arkhe-eu-ai-act`, atende aos requisitos do Artigo 50 do EU AI Act, gerando Relatórios de Conformidade auditáveis ancorados on-chain.
+   O Arkhe posiciona-se como uma camada de conformidade e liquidação sobre frameworks consolidados. Utilizando C2PA (ISO 22144), trata a proveniência legível por máquina. Para atender aos requisitos do Artigo 50 do EU AI Act com Relatórios de Conformidade auditáveis ancorados on-chain, o roadmap prevê o crate planejado (`planned`) `arkhe-eu-ai-act` (consulte [`docs/ROADMAP_COMPONENTS.md`](docs/ROADMAP_COMPONENTS.md)).
 
 2. **Infraestrutura de Micropagamentos (Solana)**
    Utilizando a Solana para transações sub-segundo e taxas de frações de centavo, o Arkhe integra-se aos protocolos Pay.sh (Google Cloud), x402 e MPP. Os royalties são liquidados atomicamente somente se uma prova de inclusão válida for verificada on-chain via WormGraph. O ambiente principal de liquidação usa o contrato `arkhe-verify` (Anchor) para validar essas provas.
@@ -19,7 +19,7 @@ Arkhe é uma arquitetura blockchain híbrida para proveniência de IA e micropag
 
 O repositório Arkhe é estruturado como um workspace Cargo Rust contendo múltiplos crates, contratos inteligentes Solana construídos com o framework Anchor e uma aplicação web frontend.
 
-*   **`crates/`**: Contém diversos crates Rust, como `arkhe-core`, `arkhe-eu-ai-act` e `arkhe-c2pa-bridge`.
+*   **`crates/` (membros ativos do workspace em `Cargo.toml`)**: `arkhe-core`, `arkhe-provenance-mcp`, `arkhe-attestation`, `arkhe-finance` e `arkhe-boot`. Além deles, `arkhe-c2pa-bridge` reside em `crates/arkhe-c2pa-bridge` como crate isolado fora dos membros padrão do workspace. Crates ainda não implementados (`arkhe-eu-ai-act`, `arkhe-watermark-llm`, `arkhe-provenance-llm`, `arkhe-royalty-verify`, `arkhe-light-shed-detect` e a família `akg-*`) estão catalogados como `planned` em [`docs/ROADMAP_COMPONENTS.md`](docs/ROADMAP_COMPONENTS.md).
 *   **`programs/`**: Contém os contratos inteligentes Solana baseados em Anchor (por exemplo, `arkhe-verify`).
 *   **`frontend/`**: Uma aplicação web Vite + React + TypeScript, utilizando `vitest` para testes.
     *   **Arquitetura**: O frontend utiliza WebGPU para aceleração, com fallback para WebAssembly (por exemplo, usando `blake3-wasm-rs` ou `hash-wasm`) para operações criptográficas como hash BLAKE3 quando WebGPU não está disponível.
