@@ -21,7 +21,11 @@ pub struct KernelVersion {
 
 impl KernelVersion {
     pub const fn new(major: u32, minor: u32, patch: u32) -> Self {
-        Self { major, minor, patch }
+        Self {
+            major,
+            minor,
+            patch,
+        }
     }
 
     /// Lê a versão do kernel em execução via `uname -r`.
@@ -33,14 +37,21 @@ impl KernelVersion {
 
     /// Parse de "7.0.1-arch1-1" → KernelVersion { 7, 0, 1 }.
     pub fn parse(raw: &str) -> Result<Self, BootError> {
-        let base = raw.split('-').next().ok_or(BootError::InvalidKernelVersion)?;
+        let base = raw
+            .split('-')
+            .next()
+            .ok_or(BootError::InvalidKernelVersion)?;
         let parts: Vec<&str> = base.split('.').collect();
         if parts.len() < 2 {
             return Err(BootError::InvalidKernelVersion);
         }
         Ok(Self {
-            major: parts[0].parse().map_err(|_| BootError::InvalidKernelVersion)?,
-            minor: parts[1].parse().map_err(|_| BootError::InvalidKernelVersion)?,
+            major: parts[0]
+                .parse()
+                .map_err(|_| BootError::InvalidKernelVersion)?,
+            minor: parts[1]
+                .parse()
+                .map_err(|_| BootError::InvalidKernelVersion)?,
             patch: parts.get(2).and_then(|p| p.parse().ok()).unwrap_or(0),
         })
     }
