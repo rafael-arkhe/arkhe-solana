@@ -6,5 +6,6 @@ O código-fonte canônico do **Arkhe Preflight** (incluindo `solana-transaction.
 - **Caminho canônico:** `apps/preflight`
 - **Pacote canônico:** `@arkhe/preflight-ui`
 - **Catálogo de i18n (`pt-BR`):** `@arkhe/i18n-pt-br/catalogs/preflight`
+- **Pacote de acessibilidade (WCAG 2.2):** `@arkhe/preflight-a11y`
 
 A cópia duplicada anteriormente mantida neste diretório foi removida para eliminar divergências de código, testes e localização.

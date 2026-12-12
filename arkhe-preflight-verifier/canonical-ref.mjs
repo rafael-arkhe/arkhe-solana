@@ -7,6 +7,7 @@ export const CANONICAL_APP = {
   canonicalRepo: 'rafael-arkhe/arkhe-chain',
   canonicalPath: 'apps/preflight',
   i18nDomain: 'preflight',
+  a11yPackage: '@arkhe/preflight-a11y',
 };
 
 const i18n = createAngularI18n(preflightCatalog);
