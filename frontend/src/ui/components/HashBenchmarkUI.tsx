@@ -1,8 +1,10 @@
-import { useState } from 'react';
+import { useId, useState } from 'react';
 import { computeHash } from '../../gpu/hash';
 
 export default function HashBenchmarkUI() {
+  const dataSizeId = useId();
   const [dataSize, setDataSize] = useState<number>(1024 * 1024 * 10); // 10MB default
+  const dataSizeMb = Math.round(dataSize / 1024 / 1024);
   const [results, setResults] = useState<{ backend: string; timeMs: number; hashHex: string }[]>([]);
   const [isHashing, setIsHashing] = useState(false);
 
@@ -46,21 +48,24 @@ export default function HashBenchmarkUI() {
       <h2 className="text-2xl font-bold mb-4">Hash BLAKE3 em WebGPU (Fase 0 POC)</h2>
 
       <div className="mb-4">
-        <label className="block text-sm font-medium text-gray-700 mb-1">
-          Tamanho dos Dados: {Math.round(dataSize / 1024 / 1024)} MB
+        <label htmlFor={dataSizeId} className="block text-sm font-medium text-gray-700 mb-1">
+          Tamanho dos Dados: {dataSizeMb} MB
         </label>
         <input
+          id={dataSizeId}
           type="range"
           min={1024 * 1024}
           max={1024 * 1024 * 100}
           step={1024 * 1024}
           value={dataSize}
-          onChange={e => setDataSize(parseInt(e.target.value))}
+          aria-valuetext={`${dataSizeMb} MB`}
+          onChange={e => setDataSize(parseInt(e.target.value, 10))}
           className="w-full"
         />
       </div>
 
       <button
+        type="button"
         onClick={runBenchmark}
         disabled={isHashing}
         className="px-4 py-2 bg-blue-600 text-white rounded hover:bg-blue-700 disabled:opacity-50"
