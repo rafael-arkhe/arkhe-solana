@@ -28,6 +28,6 @@ jobs:
             echo "rsa is in the dependency tree. Verify it's only a transitive non-compiled dependency."
           fi
       - name: Install cargo-audit
-        uses: taiki-e/install-action@601dfdc8a3067a4944500f0d2be77f6a362bd059 # cargo-audit
+        uses: taiki-e/install-action@6ee898e1c11a020f0f76fd2e5d76568a20635c03 # cargo-audit
       - name: Run cargo audit
         run: cargo audit

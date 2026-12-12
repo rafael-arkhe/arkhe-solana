@@ -1,7 +1,7 @@
-import { describe, it, expect, vi, beforeEach, beforeAll, afterAll } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach, beforeAll, afterAll } from 'vitest';
 import { hash as blake3WasmHash } from 'blake3-wasm-rs';
 import { resetBackendCache } from './backend';
-import { computeHash } from './hash';
+import { computeHash, disposeWebGPUHasher } from './hash';
 
 interface MockGPUBuffer {
   size: number;
@@ -191,11 +191,16 @@ describe('computeHash (WebGPU caching, readback, and cleanup)', () => {
   });
 
   beforeEach(() => {
+    disposeWebGPUHasher();
     resetBackendCache();
     vi.restoreAllMocks();
   });
 
-  it('compiles blake3WGSL once across two sequential calls, copies 32 bytes, and destroys all buffers', async () => {
+  afterEach(() => {
+    disposeWebGPUHasher();
+  });
+
+  it('compiles blake3WGSL once across two sequential calls, copies 32 bytes, and reuses pooled buffers until dispose', async () => {
     const expectedHash = Uint8Array.from({ length: 32 }, (_, i) => (i * 7) & 0xff);
     const harness = createMockWebGPUHarness({ expectedHash });
     const payload = new Uint8Array(64 * 1024); // 64 KB (1024 blocks)
@@ -224,22 +229,22 @@ describe('computeHash (WebGPU caching, readback, and cleanup)', () => {
       expect(copy.size).toBe(32);
     }
 
-    // 3 buffers per call (input, output, staging) -> 6 total, all destroyed
-    expect(harness.createdBuffers).toHaveLength(6);
+    // 4 pooled buffers (input, output, params, staging) reused across both calls
+    expect(harness.createdBuffers).toHaveLength(4);
     const stagingBuffers = harness.createdBuffers.filter(
       (b) => (b.usage & GPUBufferUsage.MAP_READ) !== 0
     );
-    expect(stagingBuffers).toHaveLength(2);
-    for (const staging of stagingBuffers) {
-      expect(staging.size).toBe(32);
-      expect(staging.unmap).toHaveBeenCalledTimes(1);
-    }
+    expect(stagingBuffers).toHaveLength(1);
+    expect(stagingBuffers[0].size).toBe(32);
+    expect(stagingBuffers[0].unmap).toHaveBeenCalledTimes(2);
+
+    disposeWebGPUHasher();
     for (const buffer of harness.createdBuffers) {
       expect(buffer.destroy).toHaveBeenCalledTimes(1);
     }
   });
 
-  it('destroys all allocated buffers and falls back to WASM when stagingBuffer.mapAsync rejects', async () => {
+  it('falls back to WASM when stagingBuffer.mapAsync rejects and destroys pooled buffers on dispose', async () => {
     const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
     const harness = createMockWebGPUHarness({
       mapAsyncError: new Error('Device lost during mapAsync'),
@@ -254,17 +259,19 @@ describe('computeHash (WebGPU caching, readback, and cleanup)', () => {
     expect(result.hash).toEqual(expectedWasmHash);
     expect(warnSpy).toHaveBeenCalled();
 
-    expect(harness.createdBuffers).toHaveLength(3);
+    expect(harness.createdBuffers).toHaveLength(4);
     const staging = harness.createdBuffers.find(
       (b) => (b.usage & GPUBufferUsage.MAP_READ) !== 0
     );
     expect(staging?.unmap).not.toHaveBeenCalled();
+
+    disposeWebGPUHasher();
     for (const buffer of harness.createdBuffers) {
       expect(buffer.destroy).toHaveBeenCalledTimes(1);
     }
   });
 
-  it('unmaps stagingBuffer, destroys all buffers, and falls back to WASM when getMappedRange throws', async () => {
+  it('unmaps stagingBuffer, falls back to WASM when getMappedRange throws, and destroys pooled buffers on dispose', async () => {
     const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
     const harness = createMockWebGPUHarness({
       getMappedRangeError: new Error('Failed to read mapped range'),
@@ -278,17 +285,19 @@ describe('computeHash (WebGPU caching, readback, and cleanup)', () => {
     expect(result.hash).toEqual(expectedWasmHash);
     expect(warnSpy).toHaveBeenCalled();
 
-    expect(harness.createdBuffers).toHaveLength(3);
+    expect(harness.createdBuffers).toHaveLength(4);
     const staging = harness.createdBuffers.find(
       (b) => (b.usage & GPUBufferUsage.MAP_READ) !== 0
     );
     expect(staging?.unmap).toHaveBeenCalledTimes(1);
+
+    disposeWebGPUHasher();
     for (const buffer of harness.createdBuffers) {
       expect(buffer.destroy).toHaveBeenCalledTimes(1);
     }
   });
 
-  it('regression: never copies more than 32 bytes or skips destroy across large and concurrent runs', async () => {
+  it('regression: never copies more than 32 bytes or leaks pooled buffers across large and concurrent runs', async () => {
     const harness = createMockWebGPUHarness();
     const largePayload = new Uint8Array(2 * 1024 * 1024); // 2 MB
 
@@ -311,8 +320,9 @@ describe('computeHash (WebGPU caching, readback, and cleanup)', () => {
       expect(copy.size).toBe(32);
     }
 
-    // 3 isolated buffers per concurrent call = 9 total, none leaked
-    expect(harness.createdBuffers).toHaveLength(9);
+    // 4 pooled buffers shared across all concurrent runs, all destroyed on dispose
+    expect(harness.createdBuffers).toHaveLength(4);
+    disposeWebGPUHasher();
     const leakedBuffers = harness.createdBuffers.filter(
       (b) => b.destroy.mock.calls.length === 0
     );
