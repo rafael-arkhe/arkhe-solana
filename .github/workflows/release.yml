@@ -76,7 +76,7 @@ jobs:
         run: |
           set -euo pipefail
           cd dist
-          sha256sum *.tar.gz > SHA256SUMS
+          sha256sum -- *.tar.gz > SHA256SUMS
           sha256sum --check --strict SHA256SUMS
           cat SHA256SUMS
       - name: Attest SLSA build provenance
