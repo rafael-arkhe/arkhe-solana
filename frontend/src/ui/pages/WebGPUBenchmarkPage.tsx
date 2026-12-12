@@ -1,40 +1,67 @@
 import { useEffect, useState } from 'react';
+import { Link } from 'react-router-dom';
+import { Cpu, CheckCircle2, AlertTriangle, ArrowLeft } from 'lucide-react';
 import HashBenchmarkUI from '../components/HashBenchmarkUI';
 import { detectBackend } from '../../gpu/backend';
-import { Link } from "react-router-dom";
 
 export default function WebGPUBenchmarkPage() {
   const [backend, setBackend] = useState<string>('detectando...');
 
   useEffect(() => {
-    detectBackend().then(setBackend);
+    void detectBackend().then(setBackend);
   }, []);
 
   return (
-    <div className="min-h-screen bg-gray-50 text-gray-900 font-sans p-8">
-      <div className="max-w-4xl mx-auto">
-        <header className="mb-8 flex justify-between items-center">
-          <div>
-            <h1 className="text-4xl font-extrabold tracking-tight">Arkhe WebGPU WebApp</h1>
-            <p className="text-xl text-gray-600 mt-2">Fase 0: Prova de Conceito de Hash BLAKE3</p>
-          </div>
-          <Link to="/" className="text-blue-600 hover:underline">Voltar ao Painel</Link>
-        </header>
+    <div className="max-w-4xl mx-auto space-y-5">
+      <div className="bg-surface-container-low border border-outline-variant rounded-xl p-5 sm:p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+        <div>
+          <h1 className="font-headline-md text-2xl font-semibold text-on-surface tracking-tight">
+            Benchmark BLAKE3 (WebGPU / WASM)
+          </h1>
+          <p className="text-xs sm:text-sm text-on-surface-variant mt-1">
+            Avaliação local de vazão criptográfica para geração de resumos determinísticos no
+            navegador.
+          </p>
+        </div>
+        <Link
+          to="/creator"
+          className="px-3.5 py-2 rounded-lg bg-surface-container border border-outline-variant hover:border-outline text-on-surface text-xs font-medium transition-colors inline-flex items-center gap-1.5 self-start sm:self-center"
+        >
+          <ArrowLeft className="w-4 h-4 text-tertiary" />
+          <span>Voltar ao Painel</span>
+        </Link>
+      </div>
 
-        <div className="mb-6 p-4 rounded bg-blue-50 text-blue-800 border border-blue-200">
-          <h2 className="font-semibold text-lg">Status do Sistema</h2>
-          <p>Capacidade de Backend Detectada: <strong>{backend}</strong></p>
+      <div className="bg-surface-container-low border border-outline-variant rounded-xl p-5 flex items-start gap-3.5">
+        <div className="w-10 h-10 rounded-lg bg-surface-container border border-outline-variant flex items-center justify-center text-tertiary shrink-0">
+          <Cpu className="w-5 h-5" />
+        </div>
+        <div className="space-y-1">
+          <h2 className="font-headline-sm text-base font-semibold text-on-surface">
+            Status do Acelerador Local
+          </h2>
+          <p className="text-sm text-on-surface-variant">
+            Backend detectado:{' '}
+            <strong className="font-code-sm text-tertiary uppercase">{backend}</strong>
+          </p>
           {backend === 'webgpu' ? (
-            <p className="text-sm mt-1">✓ WebGPU totalmente suportado neste dispositivo.</p>
+            <p className="text-xs text-secondary-fixed flex items-center gap-1.5 pt-0.5">
+              <CheckCircle2 className="w-4 h-4 shrink-0" />
+              <span>WebGPU totalmente suportado neste dispositivo.</span>
+            </p>
           ) : (
-            <p className="text-sm mt-1">
-              ⚠️ WebGPU não detectado. Usando fallback para {backend === 'wasm' ? 'WebAssembly' : 'JavaScript'}.
+            <p className="text-xs text-on-surface-variant flex items-center gap-1.5 pt-0.5">
+              <AlertTriangle className="w-4 h-4 text-primary shrink-0" />
+              <span>
+                WebGPU indisponível neste ambiente. Utilizando fallback via{' '}
+                {backend === 'wasm' ? 'WebAssembly (blake3-wasm-rs)' : 'JavaScript'}.
+              </span>
             </p>
           )}
         </div>
-
-        <HashBenchmarkUI />
       </div>
+
+      <HashBenchmarkUI />
     </div>
   );
 }
