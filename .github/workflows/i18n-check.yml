@@ -9,6 +9,9 @@ on:
       - ".npmrc"
       - ".github/workflows/i18n-check.yml"
 
+permissions:
+  contents: read
+
 jobs:
   verify-frontend-and-consumer:
     name: Build pt-BR Frontend & Verify Preflight Consumer
