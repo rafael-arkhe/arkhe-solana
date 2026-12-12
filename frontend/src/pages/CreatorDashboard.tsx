@@ -9,6 +9,8 @@ import {
   PlusCircle,
   Zap,
 } from 'lucide-react';
+import { createReactI18n } from '@arkhe/i18n-pt-br/react';
+import solanaCatalog from '@arkhe/i18n-pt-br/catalogs/solana';
 import { useArkheWorkspace } from '../context/useArkheWorkspace';
 import {
   buildWorkJsonLd,
@@ -17,6 +19,8 @@ import {
   formatUsdc,
   type C2paFilter,
 } from '../context/workspaceTypes';
+
+const { t } = createReactI18n(solanaCatalog);
 
 const DEMO_AGENTS = [
   'agent-gpt4o-indexer',
@@ -217,7 +221,7 @@ export default function CreatorDashboard() {
                 className="px-3.5 py-2 rounded-lg bg-primary-container text-on-primary-container text-xs font-medium hover:bg-inverse-primary inline-flex items-center gap-1.5"
               >
                 <PlusCircle className="w-3.5 h-3.5" />
-                <span>Registrar Nova Obra</span>
+                <span>{t('header.registerWork')}</span>
               </Link>
             </div>
           </div>
@@ -246,7 +250,7 @@ export default function CreatorDashboard() {
                       </p>
                     </div>
                     <span className="px-2.5 py-0.5 rounded-full bg-secondary/10 border border-secondary/30 text-secondary text-xs font-medium shrink-0">
-                      {work.c2paStatus === 'valid' ? 'C2PA Válido' : 'Pendente'}
+                      {work.c2paStatus === 'valid' ? 'C2PA Válido' : t('registry.statusPending')}
                     </span>
                   </div>
 

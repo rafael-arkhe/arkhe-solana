@@ -61,7 +61,10 @@ impl ActionProof {
             return Err(ActionProofError::OperationIdMismatch);
         }
 
-        if !self.mandate.contains_scope(&self.execution.parameters_digest) {
+        if !self
+            .mandate
+            .contains_scope(&self.execution.parameters_digest)
+        {
             return Err(ActionProofError::ScopeNotContained);
         }
 
