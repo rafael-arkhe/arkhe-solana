@@ -26,11 +26,7 @@
     "docs-language:docs/guides/pay-sh-integration.md",
     "docs-language:docs/guides/quickstart.md",
     "docs-language:docs/security/RUSTSEC-2023-0071.md",
-    "html-lang:arkhe-preflight-verifier/src/app/app.html",
-    "html-lang:arkhe-preflight-verifier/src/index.html",
     "html-lang:frontend/index.html",
-    "html-lang:frontend/prototipo/registrar.html",
-    "pt-pt-term:arkhe-preflight-verifier/src/app/app.html:artefacto",
-    "pt-pt-term:arkhe-preflight-verifier/src/app/app.html:registado"
+    "html-lang:frontend/prototipo/registrar.html"
   ]
 }
