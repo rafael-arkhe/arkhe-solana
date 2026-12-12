@@ -29,8 +29,8 @@ COMPILED_RULES: tuple[tuple[re.Pattern[str], str], ...] = tuple(
 STRING_LITERAL_RE = re.compile(r'"([^"\\]*(?:\\.[^"\\]*)*)"')
 
 DEFAULT_TARGETS: tuple[str, ...] = (
-    "arkhe-agi-p2p/packages/mcp-server/src",
-    "arkhe-agi-p2p/crates",
+    "quadratic-agi/arkhe-agi-p2p/packages/mcp-server/src",
+    "quadratic-agi/arkhe-agi-p2p/crates",
 )
 
 
