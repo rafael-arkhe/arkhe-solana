@@ -4,8 +4,16 @@
 // and Merkle tree block chaining logic (e.g. for a 1MB file, tree structure reductions).
 // For a production system like Arkhe Verify, this would leverage `TypeGPU` typed WGSL generation.
 
+struct HashParams {
+    active_blocks : u32,
+    input_u32_count : u32,
+    _pad0 : u32,
+    _pad1 : u32,
+};
+
 @group(0) @binding(0) var<storage, read> input_data : array<u32>;
 @group(0) @binding(1) var<storage, read_write> output_hash : array<u32>;
+@group(0) @binding(2) var<uniform> params : HashParams;
 
 const IV: array<u32, 8> = array<u32, 8>(
     0x6A09E667u, 0xBB67AE85u, 0x3C6EF372u, 0xA54FF53Au,
@@ -31,16 +39,18 @@ fn g(state: ptr<function, array<u32, 16>>, a: u32, b: u32, c: u32, d: u32, x: u3
 fn main(@builtin(global_invocation_id) global_id : vec3<u32>) {
     let index = global_id.x;
 
-    // Bounds check
-    if (index >= arrayLength(&output_hash) / 8u) {
+    // Bounds check against active chunk blocks and pooled output buffer capacity
+    let max_blocks = min(params.active_blocks, arrayLength(&output_hash) / 8u);
+    if (index >= max_blocks) {
         return;
     }
 
-    // Read 64 bytes (16 u32s) of input data
+    // Read 64 bytes (16 u32s) of input data bounded by active chunk length
     let data_idx = index * 16u;
+    let input_limit = min(params.input_u32_count, arrayLength(&input_data));
     var m: array<u32, 16>;
     for (var i = 0u; i < 16u; i++) {
-        if (data_idx + i < arrayLength(&input_data)) {
+        if (data_idx + i < input_limit) {
             m[i] = input_data[data_idx + i];
         } else {
             m[i] = 0u; // Pad with zeroes if out of bounds
