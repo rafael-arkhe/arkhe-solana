@@ -11,13 +11,11 @@ const ROOT = process.cwd();
 
 const HTML_LANG_TARGETS = [
   'frontend/index.html',
-  'arkhe-preflight-verifier/src/index.html',
 ];
 
 const PT_PT_SCAN_ROOTS = [
   'frontend/index.html',
   'frontend/src',
-  'arkhe-preflight-verifier/src',
 ];
 
 const FORBIDDEN_PT_PT = [

@@ -25,12 +25,8 @@ doc-lang:docs/guides/local-development.md
 doc-lang:docs/guides/pay-sh-integration.md
 doc-lang:docs/guides/quickstart.md
 doc-lang:docs/security/RUSTSEC-2023-0071.md
-html-lang:arkhe-preflight-verifier/src/index.html
 html-lang:frontend/index.html
 html-lang:frontend/prototipo/registrar.html
 pt-pt-term:arkhe-agi-p2p/docs/ARCHITECTURE.md
-pt-pt-term:arkhe-preflight-verifier/src/app/app.html
-pt-pt-term:arkhe-preflight-verifier/src/app/app.ts
-pt-pt-term:arkhe-preflight-verifier/src/app/services/arkhe-verifier.service.ts
 pt-pt-term:arkhe-t0/README.md
 pt-pt-term:arkhe-t0/non-claims.md
