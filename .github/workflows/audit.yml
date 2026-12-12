@@ -29,5 +29,7 @@ jobs:
           fi
       - name: Install cargo-audit
         uses: taiki-e/install-action@6ee898e1c11a020f0f76fd2e5d76568a20635c03 # cargo-audit
+        with:
+          tool: cargo-audit
       - name: Run cargo audit
         run: cargo audit
