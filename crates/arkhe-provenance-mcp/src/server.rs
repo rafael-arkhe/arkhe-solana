@@ -1,4 +1,3 @@
-use std::sync::Arc;
 use crate::{
     metering::UsageLedger,
     preflight::{PreflightClient, VerifyProvenanceArgs},
@@ -7,6 +6,7 @@ use crate::{
 };
 use rmcp::{handler::server::wrapper::Parameters, tool, tool_router};
 use sqlx::PgPool;
+use std::sync::Arc;
 
 #[derive(Debug, Clone)]
 pub struct ArkheMcpConfig {
@@ -43,11 +43,8 @@ impl ArkheMcp {
         let usage = UsageLedger::new(pool.clone(), price_book_version);
         let preflight = PreflightClient::new(preflight_base_url)?;
 
-        let provenance_service = ProvenanceService::new(
-            Arc::new(usage.clone()),
-            Arc::new(preflight),
-            config.clone(),
-        );
+        let provenance_service =
+            ProvenanceService::new(Arc::new(usage.clone()), Arc::new(preflight), config.clone());
 
         Ok(Self {
             royalties: RoyaltyStore::new(pool),
@@ -60,7 +57,9 @@ impl ArkheMcp {
 
 #[tool_router(server_handler)]
 impl ArkheMcp {
-    #[tool(description = "Verify an Arkhe provenance report using the hardened internal preflight verifier. This tool verifies only; it does not anchor or settle anything.")]
+    #[tool(
+        description = "Verify an Arkhe provenance report using the hardened internal preflight verifier. This tool verifies only; it does not anchor or settle anything."
+    )]
     async fn verify_provenance(
         &self,
         params: Parameters<VerifyProvenanceArgs>,
@@ -68,7 +67,9 @@ impl ArkheMcp {
         self.verify_provenance_impl(params).await
     }
 
-    #[tool(description = "Read the current royalty status for an Arkhe work by UUID or BLAKE3 hash. This is a read-only lookup and does not settle royalties.")]
+    #[tool(
+        description = "Read the current royalty status for an Arkhe work by UUID or BLAKE3 hash. This is a read-only lookup and does not settle royalties."
+    )]
     async fn get_royalty_status(
         &self,
         params: Parameters<RoyaltyStatusArgs>,
