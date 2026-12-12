@@ -11,17 +11,16 @@ Arkhe is a hybrid blockchain architecture for AI provenance and royalty micropay
    Arkhe positions itself as a compliance and settlement layer on top of established frameworks. Using C2PA (ISO 22144), it handles machine-readable provenance. To address the requirements of Article 50 of the EU AI Act with auditable Compliance Reports anchored on-chain, the roadmap defines the `planned` crate `arkhe-eu-ai-act` (see [`docs/ROADMAP_COMPONENTS.md`](../ROADMAP_COMPONENTS.md)).
 
 2. **Micropayments Infrastructure (Solana)**
-   Utilizing Solana for sub-second transactions and fraction-of-a-cent fees, Arkhe integrates with Pay.sh (Google Cloud), x402, and MPP protocols. Royalties are settled atomically only if a valid inclusion proof is verified on-chain via the WormGraph. The main settlement environment uses the `arkhe-verify` (Anchor) contract to validate these proofs.
+   Utilizing Solana for sub-second transactions and fraction-of-a-cent fees, Arkhe integrates with Pay.sh (Google Cloud), x402, and MPP protocols. Royalties are settled atomically only if a valid inclusion proof is verified via the WormGraph.
 
 3. **Interoperability (Chain-Agnostic Provenance)**
    Instead of replacing national registries, Arkhe connects to them. The `arkhe-c2pa-bridge` anchors C2PA manifests on Solana (WormGraph) and Ethereum (EAS), enabling cross-chain liquidity while maintaining efficient settlement.
 
 ## Project Structure
 
-The Arkhe repository is structured as a Rust Cargo workspace containing multiple crates, Solana smart contracts built with the Anchor framework, and a frontend web application.
+The Arkhe repository is structured as a Rust Cargo workspace containing multiple crates and a frontend web application.
 
 *   **`crates/` (active workspace members in `Cargo.toml`)**: `arkhe-core`, `arkhe-provenance-mcp`, `arkhe-attestation`, `arkhe-finance`, and `arkhe-boot`. In addition, `arkhe-c2pa-bridge` lives under `crates/arkhe-c2pa-bridge` as a standalone crate outside the default workspace members. Unimplemented crates (`arkhe-eu-ai-act`, `arkhe-watermark-llm`, `arkhe-provenance-llm`, `arkhe-royalty-verify`, `arkhe-light-shed-detect`, and the `akg-*` family) are cataloged as `planned` in [`docs/ROADMAP_COMPONENTS.md`](../ROADMAP_COMPONENTS.md).
-*   **`programs/`**: Contains the Anchor-based Solana smart contracts (e.g., `arkhe-verify`).
 *   **`frontend/`**: A Vite + React + TypeScript web application, using `vitest` for testing.
     *   **Architecture**: The frontend utilizes WebGPU for acceleration, with a fallback to WebAssembly (e.g., using `blake3-wasm-rs` or `hash-wasm`) for cryptographic operations like BLAKE3 hashing when WebGPU is unavailable.
     *   **Deployment**: The frontend is deployed to Vercel as a Single Page Application (SPA). It requires a `vercel.json` file in the `frontend/` directory configured with route rewrites to `index.html` for client-side routing, and COOP/COEP headers (`Cross-Origin-Opener-Policy: same-origin`, `Cross-Origin-Embedder-Policy: require-corp`) for WASM SharedArrayBuffer support.
@@ -30,9 +29,8 @@ The Arkhe repository is structured as a Rust Cargo workspace containing multiple
 
 To set up the project workspace locally:
 
-1.  **Prerequisites**: Install Rust, Solana CLI, and Anchor.
+1.  **Prerequisites**: Install Rust and Solana CLI.
 2.  **Compile Rust Crates**: Run `cargo build` to compile the Rust crates.
-3.  **Compile Smart Contracts**: Run `anchor build` to compile the Solana smart contracts.
 
 ### Local Development Environment
 
