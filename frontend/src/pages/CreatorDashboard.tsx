@@ -4,6 +4,10 @@
 import { useState, useEffect } from 'react';
 import FilterTriggerButton from '../ui/components/FilterTriggerButton';
 import { useAppShell } from '../ui/layout/appShellContext';
+import { createReactI18n } from '@arkhe/i18n-pt-br/react';
+import solanaCatalog from '@arkhe/i18n-pt-br/catalogs/solana';
+
+const { t } = createReactI18n(solanaCatalog);
 
 const mockDashboardData = {
   user: {
@@ -135,15 +139,15 @@ export default function CreatorDashboard() {
 <div>
 <div className="flex items-center gap-3">
 <span className="px-2 py-0.5 rounded bg-primary-container/20 border border-primary/30 text-primary text-label-sm font-label-sm uppercase tracking-wider">
-              MATRIZ DE AUTORIDADE // NEXT.JS 15 (AUTH)
+              {t('header.authorityMatrix')}
             </span>
 <span className="text-code-sm font-code-sm text-on-surface-variant">PDA: ark7..90Xw</span>
 </div>
 <h1 className="text-headline-lg font-headline-lg text-on-surface mt-1 tracking-tight flex items-center gap-3">
-            Motor de Atestação e Royalties para Criadores
+            {t('header.title')}
             <span className="px-2.5 py-0.5 rounded-full bg-secondary/10 border border-secondary/30 text-secondary text-label-sm font-label-sm tracking-wider uppercase flex items-center gap-1.5">
 <span className="w-1.5 h-1.5 rounded-full bg-secondary"></span>
-              Ingestão Geyser ao Vivo
+              {t('header.liveIngestion')}
             </span>
 </h1>
 </div>
@@ -151,11 +155,11 @@ export default function CreatorDashboard() {
 <div className="flex flex-wrap items-center gap-2.5">
 <button type="button" className="px-3.5 py-2 rounded bg-surface-container-high border border-outline-variant/40 hover:border-tertiary text-on-surface text-label-md font-label-md uppercase tracking-wider flex items-center gap-2 transition-all duration-150">
 <span className="material-symbols-outlined text-tertiary text-base" aria-hidden="true" data-icon="electric_bolt">electric_bolt</span>
-<span>Criar Blink de Royalty</span>
+<span>{t('header.createBlink')}</span>
 </button>
 <button type="button" className="px-4 py-2 rounded bg-primary-container text-on-primary-container font-medium text-label-md font-label-md uppercase tracking-wider flex items-center gap-2 shadow-[0_0_20px_-2px_rgba(153,69,255,0.45)] hover:border-tertiary hover:brightness-110 active:scale-[0.98] transition-all duration-150">
 <span className="material-symbols-outlined text-base" aria-hidden="true" data-icon="add_circle">add_circle</span>
-<span>Registrar Nova Obra</span>
+<span>{t('header.registerWork')}</span>
 </button>
 </div>
 </section>
@@ -164,23 +168,23 @@ export default function CreatorDashboard() {
 {/* Metric 1: Obras Atestadas */}
 <div className="bg-surface-container-low/85 backdrop-blur-xl border border-outline-variant/30 rounded p-4 relative overflow-hidden shadow-[0_0_20px_-4px_rgba(0,0,0,0.4)]">
 <div className="flex justify-between items-start">
-<span className="text-label-sm font-label-sm text-on-surface-variant tracking-wider uppercase">Obras Registradas &amp; Hash C2PA</span>
+<span className="text-label-sm font-label-sm text-on-surface-variant tracking-wider uppercase">{t('kpi.worksTitle')}</span>
 <span className="material-symbols-outlined text-primary text-xl" aria-hidden="true" data-icon="verified_user">verified_user</span>
 </div>
 <div className="mt-3 flex items-baseline gap-3">
-<span className="text-display-lg font-display-lg text-on-surface tracking-tight">1,482</span>
-<span className="text-label-sm font-label-sm text-secondary font-medium">+14 este ciclo</span>
+<span className="text-display-lg font-display-lg text-on-surface tracking-tight">1.482</span>
+<span className="text-label-sm font-label-sm text-secondary font-medium">{t('kpi.worksDelta')}</span>
 </div>
 <div className="mt-3 flex items-center justify-between text-code-sm font-code-sm text-on-surface-variant border-t border-outline-variant/20 pt-2">
-<span>Manifestos WASM v2.1</span>
-<span className="text-on-surface-variant font-medium">100% C2PA Válido</span>
+<span>{t('kpi.worksSub')}</span>
+<span className="text-on-surface-variant font-medium">{t('kpi.worksStatus')}</span>
 </div>
 <div className="absolute -right-6 -bottom-6 w-24 h-24 bg-primary-container/10 rounded-full blur-2xl pointer-events-none"></div>
 </div>
 {/* Metric 2: Volume de Royalties USDC via Token-2022 Transfer Hooks */}
 <div className="bg-surface-container-low/85 backdrop-blur-xl border border-outline-variant/30 rounded p-4 relative overflow-hidden shadow-[0_0_20px_-4px_rgba(0,0,0,0.4)]">
 <div className="flex justify-between items-start">
-<span className="text-label-sm font-label-sm text-on-surface-variant tracking-wider uppercase">Royalties Token-2022 (USDC)</span>
+<span className="text-label-sm font-label-sm text-on-surface-variant tracking-wider uppercase">{t('kpi.royaltiesTitle')}</span>
 <span className="material-symbols-outlined text-secondary text-xl" aria-hidden="true" data-icon="currency_exchange">currency_exchange</span>
 </div>
 <div className="mt-3 flex items-baseline gap-2">
@@ -188,34 +192,34 @@ export default function CreatorDashboard() {
 <span className="text-code-sm font-code-sm text-on-surface-variant">USDC</span>
 </div>
 <div className="mt-3 flex items-center justify-between text-code-sm font-code-sm text-on-surface-variant border-t border-outline-variant/20 pt-2">
-<span>Transfer Hook: <code className="text-primary">hook_91a0..</code></span>
-<span className="text-secondary font-medium">Liquidação Instantânea por Época</span>
+<span>{t('kpi.royaltiesHook')} <code className="text-primary">hook_91a0..</code></span>
+<span className="text-secondary font-medium">{t('kpi.royaltiesStatus')}</span>
 </div>
 <div className="absolute -right-6 -bottom-6 w-24 h-24 bg-secondary/10 rounded-full blur-2xl pointer-events-none"></div>
 </div>
 {/* Metric 3: Yellowstone Geyser Streams */}
 <div className="bg-surface-container-low/85 backdrop-blur-xl border border-outline-variant/30 rounded p-4 relative overflow-hidden shadow-[0_0_20px_-4px_rgba(0,0,0,0.4)]">
 <div className="flex justify-between items-start">
-<span className="text-label-sm font-label-sm text-on-surface-variant tracking-wider uppercase">Ingestão Yellowstone Geyser</span>
+<span className="text-label-sm font-label-sm text-on-surface-variant tracking-wider uppercase">{t('kpi.geyserTitle')}</span>
 <div className="flex items-center gap-1">
 <span className="w-2 h-2 rounded-full bg-secondary animate-pulse"></span>
 <span className="text-[10px] font-code-sm text-secondary uppercase">gRPC OK</span>
 </div>
 </div>
 <div className="mt-3 flex items-baseline gap-2">
-<span className="text-display-lg font-display-lg text-tertiary tracking-tight">4.2k</span>
-<span className="text-code-sm font-code-sm text-on-surface-variant">eventos/s</span>
+<span className="text-display-lg font-display-lg text-tertiary tracking-tight">4,2k</span>
+<span className="text-code-sm font-code-sm text-on-surface-variant">{t('kpi.geyserUnit')}</span>
 </div>
 <div className="mt-3 flex items-center justify-between text-code-sm font-code-sm text-on-surface-variant border-t border-outline-variant/20 pt-2">
-<span>Latência Sub-slot</span>
-<span className="text-tertiary font-code-sm">18,4ms média</span>
+<span>{t('kpi.geyserSub')}</span>
+<span className="text-tertiary font-code-sm">{t('kpi.geyserAvg')}</span>
 </div>
 <div className="absolute -right-6 -bottom-6 w-24 h-24 bg-tertiary/10 rounded-full blur-2xl pointer-events-none"></div>
 </div>
 {/* Metric 4: EAS Ethereum Dual-Attestations */}
 <div className="bg-surface-container-low/85 backdrop-blur-xl border border-outline-variant/30 rounded p-4 relative overflow-hidden shadow-[0_0_20px_-4px_rgba(0,0,0,0.4)]">
 <div className="flex justify-between items-start">
-<span className="text-label-sm font-label-sm text-on-surface-variant tracking-wider uppercase">Atestação Cross-Chain EAS</span>
+<span className="text-label-sm font-label-sm text-on-surface-variant tracking-wider uppercase">{t('kpi.easTitle')}</span>
 <span className="material-symbols-outlined text-on-surface-variant text-xl" aria-hidden="true" data-icon="link_2">stethoscope_arrow</span>
 </div>
 <div className="mt-3 flex items-baseline gap-2">
@@ -223,8 +227,8 @@ export default function CreatorDashboard() {
 <span className="text-code-sm font-code-sm text-on-surface-variant">schema UID</span>
 </div>
 <div className="mt-3 flex items-center justify-between text-code-sm font-code-sm text-on-surface-variant border-t border-outline-variant/20 pt-2">
-<span>Ethereum Sepolia / Base</span>
-<span className="text-secondary font-medium">Sincronia Dual-Merkle</span>
+<span>{t('kpi.easSub')}</span>
+<span className="text-secondary font-medium">{t('kpi.easStatus')}</span>
 </div>
 <div className="absolute -right-6 -bottom-6 w-24 h-24 bg-surface-container-highest/40 rounded-full blur-2xl pointer-events-none"></div>
 </div>
@@ -238,13 +242,13 @@ export default function CreatorDashboard() {
 <div>
 <h2 className="text-headline-md font-headline-md text-on-surface flex items-center gap-2">
 <span className="material-symbols-outlined text-tertiary text-lg" aria-hidden="true" data-icon="grid_view">grid_view</span>
-                  Registro de Obras C2PA &amp; Licenças On-Chain
+                  {t('registry.title')}
                 </h2>
-<p className="text-body-sm font-body-sm text-on-surface-variant">Manifestos criptográficos com BLAKE3 e ganchos de transferência Token-2022</p>
+<p className="text-body-sm font-body-sm text-on-surface-variant">{t('registry.subtitle')}</p>
 </div>
 <div className="flex flex-wrap items-center gap-2">
-<span className="text-code-sm font-code-sm text-on-surface-variant">Filtro:</span>
-<span className="px-2 py-0.5 rounded bg-surface-container-high border border-outline-variant/30 text-code-sm font-code-sm text-on-surface">Todos (1,482)</span>
+<span className="text-code-sm font-code-sm text-on-surface-variant">{t('registry.filter')}</span>
+<span className="px-2 py-0.5 rounded bg-surface-container-high border border-outline-variant/30 text-code-sm font-code-sm text-on-surface">{t('registry.filterAll')} (1.482)</span>
 <FilterTriggerButton />
 </div>
 </div>

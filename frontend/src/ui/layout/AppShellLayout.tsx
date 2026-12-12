@@ -1,17 +1,21 @@
 import { useMemo, useState } from 'react';
 import { Link, NavLink, Outlet } from 'react-router-dom';
+import { createReactI18n } from '@arkhe/i18n-pt-br/react';
+import solanaCatalog from '@arkhe/i18n-pt-br/catalogs/solana';
 import SearchField from '../components/SearchField';
 import {
   DEFAULT_OPERATOR_AVATAR_URL,
   type AppShellContextValue,
 } from './appShellContext';
 
+const { t } = createReactI18n(solanaCatalog);
+
 const TOP_NAV_ITEMS = [
-  { to: '/architecture', label: 'Arquitetura' },
-  { to: '/creator', label: 'Telemetria' },
-  { to: '/wormgraph', label: 'Inspetores' },
-  { to: '/royalties', label: 'Terminal' },
-  { to: '/registration', label: 'SDKs' },
+  { to: '/architecture', labelKey: 'nav.architecture' },
+  { to: '/creator', labelKey: 'nav.telemetry' },
+  { to: '/wormgraph', labelKey: 'nav.inspectors' },
+  { to: '/royalties', labelKey: 'nav.terminal' },
+  { to: '/registration', labelKey: 'nav.sdks' },
 ] as const;
 
 export default function AppShellLayout() {
@@ -49,7 +53,7 @@ export default function AppShellLayout() {
                   </span>
                 </div>
               </div>
-              <span>ARKHE // ARQUITETURA DO PROTOCOLO</span>
+              <span>{t('brand.title')}</span>
             </Link>
             {/* Desktop Navigation Clusters */}
             <nav
@@ -66,7 +70,7 @@ export default function AppShellLayout() {
                       : 'text-on-surface-variant hover:text-tertiary transition-colors duration-150 pb-1 hover:border-tertiary/50'
                   }
                 >
-                  {item.label}
+                  {t(item.labelKey)}
                 </NavLink>
               ))}
             </nav>
@@ -74,21 +78,21 @@ export default function AppShellLayout() {
           {/* Trailing Action Clustered Tools */}
           <div className="flex items-center gap-3">
             {/* Search bar on right */}
-            <SearchField />
+            <SearchField placeholder={t('search.placeholder')} />
             {/* Latency Pill */}
             <div className="hidden sm:flex items-center gap-1.5 px-2.5 py-1 rounded bg-surface-container border border-outline-variant/30 text-code-sm font-code-sm text-secondary">
               <span
                 className="w-1.5 h-1.5 rounded-full bg-secondary-fixed animate-ping"
                 aria-hidden="true"
               ></span>
-              <span>Devnet: 284ms</span>
+              <span>{t('status.devnetLatency', { ms: 284 })}</span>
             </div>
             {/* Trailing Action Icons */}
             <div className="flex items-center gap-1">
               <button
                 type="button"
-                aria-label="Terminal Integrado"
-                title="Terminal Integrado"
+                aria-label={t('actions.terminal')}
+                title={t('actions.terminal')}
                 className="p-1.5 rounded hover:bg-surface-container-highest text-on-surface-variant hover:text-on-surface transition-colors"
               >
                 <span
@@ -101,8 +105,8 @@ export default function AppShellLayout() {
               </button>
               <button
                 type="button"
-                aria-label="Yellowstone Hub"
-                title="Yellowstone Hub"
+                aria-label={t('actions.yellowstone')}
+                title={t('actions.yellowstone')}
                 className="p-1.5 rounded hover:bg-surface-container-highest text-on-surface-variant hover:text-on-surface transition-colors"
               >
                 <span
@@ -115,8 +119,8 @@ export default function AppShellLayout() {
               </button>
               <button
                 type="button"
-                aria-label="Configurações"
-                title="Configurações"
+                aria-label={t('actions.settings')}
+                title={t('actions.settings')}
                 className="p-1.5 rounded hover:bg-surface-container-highest text-on-surface-variant hover:text-on-surface transition-colors"
               >
                 <span
@@ -162,7 +166,7 @@ export default function AppShellLayout() {
             <div className="px-3 py-2 border-b border-outline-variant/20 mb-1">
               <div className="flex items-center justify-between">
                 <span className="text-label-md font-label-md tracking-wider text-on-surface-variant uppercase">
-                  RASTREADOR DE SUBSISTEMAS
+                  {t('sidebar.subsystemTracer')}
                 </span>
                 <span
                   className="material-symbols-outlined text-sm text-tertiary"
@@ -189,7 +193,7 @@ export default function AppShellLayout() {
                 >
                   account_tree
                 </span>
-                <span className="text-label-md font-label-md">Pipeline DAG</span>
+                <span className="text-label-md font-label-md">{t('sidebar.pipelineDag')}</span>
               </a>
               <a
                 className="flex items-center gap-3 px-3 py-2 rounded text-on-surface-variant hover:text-on-surface hover:bg-surface-container transition-colors"
@@ -202,7 +206,7 @@ export default function AppShellLayout() {
                 >
                   memory
                 </span>
-                <span className="text-label-md font-label-md">Kernel &amp; Solana</span>
+                <span className="text-label-md font-label-md">{t('sidebar.kernelSolana')}</span>
               </a>
               <a
                 className="flex items-center gap-3 px-3 py-2 rounded text-on-surface-variant hover:text-on-surface hover:bg-surface-container transition-colors"
@@ -215,7 +219,7 @@ export default function AppShellLayout() {
                 >
                   dataset
                 </span>
-                <span className="text-label-md font-label-md">Yellowstone Geyser</span>
+                <span className="text-label-md font-label-md">{t('sidebar.yellowstoneGeyser')}</span>
               </a>
               <a
                 className="flex items-center gap-3 px-3 py-2 rounded text-on-surface-variant hover:text-on-surface hover:bg-surface-container transition-colors"
@@ -228,7 +232,7 @@ export default function AppShellLayout() {
                 >
                   verified
                 </span>
-                <span className="text-label-md font-label-md">Motor WASM C2PA</span>
+                <span className="text-label-md font-label-md">{t('sidebar.c2paWasm')}</span>
               </a>
               <a
                 className="flex items-center gap-3 px-3 py-2 rounded text-on-surface-variant hover:text-on-surface hover:bg-surface-container transition-colors"
@@ -241,7 +245,7 @@ export default function AppShellLayout() {
                 >
                   link
                 </span>
-                <span className="text-label-md font-label-md">Atestações EAS</span>
+                <span className="text-label-md font-label-md">{t('sidebar.easAttestations')}</span>
               </a>
               <a
                 className="flex items-center gap-3 px-3 py-2 rounded text-on-surface-variant hover:text-on-surface hover:bg-surface-container transition-colors"
@@ -254,7 +258,7 @@ export default function AppShellLayout() {
                 >
                   payments
                 </span>
-                <span className="text-label-md font-label-md">Trilhos Pay.sh x402</span>
+                <span className="text-label-md font-label-md">{t('sidebar.payShRails')}</span>
               </a>
             </nav>
             {/* CTA Action in SideNav */}
@@ -270,7 +274,7 @@ export default function AppShellLayout() {
                 >
                   data_object
                 </span>
-                <span>Inspecionar Vetor de Estado</span>
+                <span>{t('sidebar.inspectStateVector')}</span>
               </button>
             </div>
             {/* Spacer */}
@@ -288,7 +292,7 @@ export default function AppShellLayout() {
                 >
                   menu_book
                 </span>
-                <span>Especificação</span>
+                <span>{t('sidebar.docsSpec')}</span>
               </a>
               <a
                 className="flex items-center gap-2.5 px-3 py-1.5 rounded text-code-sm font-code-sm text-on-surface-variant hover:text-on-surface transition-colors"
@@ -302,7 +306,7 @@ export default function AppShellLayout() {
                   sensors
                 </span>
                 <span className="flex items-center gap-2">
-                  Stream Geyser ao Vivo
+                  {t('sidebar.liveGeyserStream')}
                   <span className="w-1.5 h-1.5 rounded-full bg-secondary" aria-hidden="true"></span>
                 </span>
               </a>
