@@ -49,7 +49,10 @@ export interface MmrEdgeVisual {
   selector: 'app-root',
   imports: [CommonModule, MatIconModule],
   templateUrl: './app.html',
-  styleUrl: './app.css'
+  styleUrl: './app.css',
+  host: {
+    '(document:keydown.escape)': 'closeCheckModal()'
+  }
 })
 export class App {
   private verifier = inject(ArkheVerifierService);
@@ -104,6 +107,7 @@ export class App {
 
   // Verification results
   readonly verificationReport = signal<PreflightVerificationReport | null>(null);
+  readonly verificationError = signal<string | null>(null);
   readonly isVerifying = signal<boolean>(false);
   readonly goldenVectors = signal<GoldenVectorResult[]>(this.verifier.runGoldenVectors());
   readonly copyNotification = signal<string | null>(null);
@@ -380,8 +384,15 @@ export class App {
     this.executeVerification();
   }
 
+  closeCheckModal() {
+    if (this.selectedCheck()) {
+      this.selectedCheck.set(null);
+    }
+  }
+
   async executeVerification() {
     this.isVerifying.set(true);
+    this.verificationError.set(null);
     try {
       const selectedReq = this.requireTrustPolicy();
       const reqPolicy: TrustPolicy | null = selectedReq === 'none' ? null : selectedReq;
@@ -400,6 +411,8 @@ export class App {
       this.verificationReport.set(rep);
     } catch (e: unknown) {
       console.error('Verification failure:', e);
+      const msg = e instanceof Error ? e.message : 'Falha inesperada durante a verificação preflight.';
+      this.verificationError.set(msg);
     } finally {
       this.isVerifying.set(false);
     }
@@ -650,7 +663,7 @@ export class App {
 
     const lines: string[] = [];
     lines.push('═'.repeat(74));
-    lines.push(`ARKHE PREFLIGHT v21 — MODO ${rep.mode.toUpperCase()} (11 out 2026)`);
+    lines.push(`ARKHE PREFLIGHT v23 — MODO ${rep.mode.toUpperCase()} (11 out 2026)`);
     lines.push('═'.repeat(74));
     lines.push(`Online: ${this.online()} | RPC: ${this.solanaRpcUrl()}`);
     if (rep.requireTrustPolicy) {
@@ -716,7 +729,7 @@ export class App {
     const dataStr = 'data:text/json;charset=utf-8,' + encodeURIComponent(this.rawJsonString());
     const downloadAnchor = document.createElement('a');
     downloadAnchor.setAttribute('href', dataStr);
-    downloadAnchor.setAttribute('download', `arkhe_ledger_${this.currentLedger().target_a.title.slice(0, 10).toLowerCase().replace(/[^a-z0-9]/g, '_')}_v21.json`);
+    downloadAnchor.setAttribute('download', `arkhe_ledger_${this.currentLedger().target_a.title.slice(0, 10).toLowerCase().replace(/[^a-z0-9]/g, '_')}_v23.json`);
     document.body.appendChild(downloadAnchor);
     downloadAnchor.click();
     downloadAnchor.remove();
@@ -764,9 +777,13 @@ export class App {
     }
   }
 
-  generateEphemeralWallet() {
-    this.solanaService.generateNewEphemeralWallet();
-    this.showToast('Nova Carteira Efêmera Devnet gerada!');
+  async generateEphemeralWallet() {
+    try {
+      await this.solanaService.generateNewEphemeralWallet();
+      this.showToast('Carteira Ed25519 criada. Saldo consultado na rede.');
+    } catch (error: unknown) {
+      this.showToast(error instanceof Error ? error.message : 'Não foi possível criar a carteira.');
+    }
   }
 
   disconnectSolanaWallet() {

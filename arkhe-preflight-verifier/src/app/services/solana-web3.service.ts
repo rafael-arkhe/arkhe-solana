@@ -1,3 +1,4 @@
+import { memoMessage, signedMemoTransaction } from './solana-transaction';
 import {Injectable, signal} from '@angular/core';
 import {
   ARKHE_COMMITMENT_DOMAIN,
@@ -18,6 +19,7 @@ interface InjectedSolana {
   connect: (opts?: { onlyIfTrusted?: boolean }) => Promise<{ publicKey: { toBase58: () => string } }>;
   disconnect: () => Promise<void>;
   signAndSendTransaction?: (tx: unknown) => Promise<{ signature: string }>;
+  request?: (request: { method: string; params: { message: string } }) => Promise<{ signature: string }>;
   signMessage?: (msg: Uint8Array) => Promise<{ signature: Uint8Array }>;
 }
 
@@ -82,11 +84,12 @@ export class SolanaWeb3Service {
   readonly rpcLatencyMs = signal<number | null>(null);
 
   // Stored ephemeral keypair for testnet exploration without browser extensions
-  private ephemeralSecretKey: Uint8Array | null = null;
+  private ephemeralSecretKey: CryptoKey | null = null;
 
   constructor() {
-    this.initStoredEphemeralWallet();
-    this.pingCluster();
+    if (typeof window !== 'undefined') {
+      void this.initStoredEphemeralWallet().catch(error => this.walletState.update(state => ({ ...state, error: String(error) })));
+    }
   }
 
   // --- Cluster Management ---
@@ -143,6 +146,14 @@ export class SolanaWeb3Service {
       method,
       params
     };
+
+    // Mutations use a single request: a lost response must never cause automatic resubmission.
+    if (['sendTransaction', 'requestAirdrop'].includes(method)) {
+      const response = await fetch('/api/solana-proxy', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ rpcUrl, body: payload }), signal: AbortSignal.timeout(15000) });
+      const json = await response.json();
+      if (!response.ok || json.error) throw new Error(json.error?.message || json.error || 'Falha na requisição Solana.');
+      return json.result as T;
+    }
 
     // First attempt direct call to RPC endpoint
     try {
@@ -238,71 +249,47 @@ export class SolanaWeb3Service {
     }
   }
 
-  generateNewEphemeralWallet(): void {
+  async generateNewEphemeralWallet(): Promise<void> {
     if (typeof window === 'undefined') return;
-    const entropy = new Uint8Array(32);
-    crypto.getRandomValues(entropy);
-    this.ephemeralSecretKey = entropy;
-
-    // Derive deterministic 32-byte public key representation
-    const pubKeyBytes = new Uint8Array(32);
-    const pubKeyHashHex = sha256Sync(entropy);
-    const rawPub = hexToBytes(pubKeyHashHex);
-    pubKeyBytes.set(rawPub);
-
-    const base58Pubkey = base58Encode(pubKeyBytes);
-
+    const pair = await crypto.subtle.generateKey('Ed25519', true, ['sign', 'verify']) as CryptoKeyPair;
+    const publicBytes = new Uint8Array(await crypto.subtle.exportKey('raw', pair.publicKey));
+    this.ephemeralSecretKey = pair.privateKey;
+    const publicKey = base58Encode(publicBytes);
     try {
-      localStorage.setItem('arkhe_ephemeral_key', base58Encode(entropy));
-      localStorage.setItem('arkhe_ephemeral_pubkey', base58Pubkey);
-    } catch {
-      // Ignore localStorage issues
-    }
-
-    this.walletState.set({
-      connected: true,
-      connecting: false,
-      publicKey: base58Pubkey,
-      balanceLamports: 1000000000, // 1 SOL initial test simulated balance
-      balanceSol: 1.0,
-      providerType: 'ephemeral',
-      walletName: 'Carteira Efêmera Devnet',
-      cluster: this.selectedCluster(),
-      lastUpdated: new Date().toISOString(),
-      error: null
-    });
+      sessionStorage.setItem('arkhe_ephemeral_v2', btoa(String.fromCharCode(...new Uint8Array(await crypto.subtle.exportKey('pkcs8', pair.privateKey)))));
+      sessionStorage.setItem('arkhe_ephemeral_v2_pubkey', publicKey);
+    } catch { /* The in-memory wallet remains usable without session storage. */ }
+    this.walletState.set({ connected: true, connecting: false, publicKey, balanceLamports: 0, balanceSol: 0,
+      providerType: 'ephemeral', walletName: 'Carteira Efêmera Devnet', cluster: this.selectedCluster(),
+      lastUpdated: new Date().toISOString(), error: null });
+    await this.refreshBalance();
   }
 
-  private initStoredEphemeralWallet(): void {
+  private async initStoredEphemeralWallet(): Promise<void> {
     if (typeof window === 'undefined') return;
     try {
-      const savedPub = localStorage.getItem('arkhe_ephemeral_pubkey');
-      const savedSec = localStorage.getItem('arkhe_ephemeral_key');
-      if (savedPub && savedSec) {
-        this.ephemeralSecretKey = base58Decode(savedSec);
-        this.walletState.set({
-          connected: true,
-          connecting: false,
-          publicKey: savedPub,
-          balanceLamports: 1000000000,
-          balanceSol: 1.0,
-          providerType: 'ephemeral',
-          walletName: 'Carteira Efêmera Devnet',
-          cluster: this.selectedCluster(),
-          lastUpdated: new Date().toISOString(),
-          error: null
-        });
-        return;
+      const savedKey = sessionStorage.getItem('arkhe_ephemeral_v2');
+      const publicKey = sessionStorage.getItem('arkhe_ephemeral_v2_pubkey');
+      if (savedKey && publicKey) {
+        const bytes = Uint8Array.from(atob(savedKey), character => character.charCodeAt(0));
+        const privateKey = await crypto.subtle.importKey('pkcs8', bytes, 'Ed25519', true, ['sign']);
+        const jwk = await crypto.subtle.exportKey('jwk', privateKey);
+        const publicBytes = Uint8Array.from(atob((jwk.x || '').replace(/-/g, '+').replace(/_/g, '/')), character => character.charCodeAt(0));
+        if (base58Encode(publicBytes) !== publicKey) throw new Error('Stored wallet key mismatch.');
+        this.ephemeralSecretKey = privateKey;
+        this.walletState.update(state => ({ ...state, connected: true, publicKey, walletName: 'Carteira Efêmera Devnet' }));
+        await this.refreshBalance();
       }
     } catch {
-      // Fallback
+      sessionStorage.removeItem('arkhe_ephemeral_v2');
+      sessionStorage.removeItem('arkhe_ephemeral_v2_pubkey');
     }
-
-    // Default: generate test wallet on first boot
-    this.generateNewEphemeralWallet();
   }
 
   disconnectWallet(): void {
+    this.ephemeralSecretKey = null;
+    sessionStorage.removeItem('arkhe_ephemeral_v2');
+    sessionStorage.removeItem('arkhe_ephemeral_v2_pubkey');
     const provider = this.getInjectedProvider();
     if (provider && this.walletState().providerType === 'injected') {
       try {
@@ -335,42 +322,38 @@ export class SolanaWeb3Service {
         balanceSol: lamports / 1000000000,
         lastUpdated: new Date().toISOString()
       }));
-    } catch {
-      // If RPC balance query fails on devnet, keep simulated fallback balance
-      if (this.walletState().providerType === 'ephemeral' && this.walletState().balanceLamports === 0) {
-        this.walletState.update(s => ({
-          ...s,
-          balanceLamports: 1000000000,
-          balanceSol: 1.0
-        }));
-      }
+    } catch (error) {
+      this.walletState.update(state => ({ ...state, balanceLamports: 0, balanceSol: 0, error: error instanceof Error ? error.message : 'Saldo indisponível.' }));
     }
   }
 
   async requestAirdrop(lamports = 1000000000): Promise<string> {
     const pub = this.walletState().publicKey;
     if (!pub) throw new Error('Conecte uma carteira antes de solicitar um airdrop.');
+    if (!['devnet', 'testnet', 'localnet'].includes(this.selectedCluster())) throw new Error('Airdrop disponível apenas em redes de teste.');
+    if (!Number.isSafeInteger(lamports) || lamports <= 0 || lamports > 2000000000) throw new Error('Quantidade inválida.');
+    const signature = await this.callRpc<string>('requestAirdrop', [pub, lamports]);
+    if (!signature || base58Decode(signature).length !== 64) throw new Error('O RPC retornou uma assinatura de airdrop inválida.');
+    await this.waitForFinalization(signature);
+    await this.refreshBalance();
+    return signature;
+  }
 
-    try {
-      const sig = await this.callRpc<string>('requestAirdrop', [pub, lamports]);
-      await new Promise(r => setTimeout(r, 2000));
-      await this.refreshBalance();
-      return sig;
-    } catch {
-      // Simulated devnet credit for offline or rate-limited environments
-      this.walletState.update(s => ({
-        ...s,
-        balanceLamports: s.balanceLamports + lamports,
-        balanceSol: (s.balanceLamports + lamports) / 1000000000,
-        lastUpdated: new Date().toISOString()
-      }));
-      return 'airdrop_simulated_devnet_' + Date.now();
+  private async waitForFinalization(signature: string): Promise<void> {
+    for (let attempt = 0; attempt < 45; attempt++) {
+      const statuses = await this.callRpc<{ value: ({ err: unknown; confirmationStatus: string } | null)[] }>('getSignatureStatuses', [[signature], { searchTransactionHistory: true }]);
+      const status = statuses.value[0];
+      if (status?.err) throw new Error('Falha na transação on-chain: ' + JSON.stringify(status.err));
+      if (status?.confirmationStatus === 'finalized') return;
+      await new Promise(resolve => setTimeout(resolve, 1000));
     }
+    throw new Error('Transação enviada; finalização não confirmada. Inspecione a assinatura existente antes de tentar novamente.');
   }
 
   // --- Cryptographic Anchor Computation (Exact Arkhe Protocol) ---
 
   computeAnchorCommitment(contentHash: string, mmrRoot: string): { commitmentBytes: Uint8Array; commitmentBase58: string; memoText: string } {
+    if (!/^[a-f0-9]{64}$/i.test(contentHash) || !/^[a-f0-9]{64}$/i.test(mmrRoot)) throw new Error('Content hash and MMR root must be 32-byte hexadecimal digests.');
     const domainBytes = new TextEncoder().encode(ARKHE_COMMITMENT_DOMAIN);
     const contentBytes = hexToBytes(contentHash);
     const mmrBytes = hexToBytes(mmrRoot);
@@ -388,12 +371,13 @@ export class SolanaWeb3Service {
     return {commitmentBytes, commitmentBase58, memoText};
   }
 
-  // --- On-Chain Anchoring Pipeline (Real Solana Devnet + Fallback) ---
+  // --- On-Chain Anchoring Pipeline (Strict Fail-Closed RPC) ---
 
   async anchorToSolana(
     contentHash: string,
     mmrRoot: string
   ): Promise<{ signature: string; commitment: string; slot: number; blockTime: number }> {
+    if (this.anchorProgress().active) throw new Error('Ancoragem já em andamento.');
     const wallet = this.walletState();
     if (!wallet.connected || !wallet.publicKey) {
       throw new Error('Nenhuma carteira conectada para assinar e pagar a taxa da transação Solana.');
@@ -423,71 +407,36 @@ export class SolanaWeb3Service {
         memoPayload: memoText
       }));
 
-      // Step 2: Fetch recent blockhash
-      let recentBlockhash = '';
-      let currentSlot = 0;
-      try {
-        const bhInfo = await this.callRpc<{ value: { blockhash: string } }>('getLatestBlockhash', [{commitment: 'finalized'}]);
-        recentBlockhash = bhInfo?.value?.blockhash || '';
-        currentSlot = await this.callRpc<number>('getSlot', []) || 320491020;
-      } catch {
-        recentBlockhash = 'EkSnNWBD2WmQ76dfG7G1w4gV7W1e4yR4r8p3v2k1m0z9';
-        currentSlot = 320491020;
+      if (this.selectedCluster() === 'mainnet-beta' && wallet.providerType === 'ephemeral') {
+        throw new Error('Use uma carteira externa para autorizar transações na mainnet.');
       }
-
-      this.anchorProgress.update(p => ({
-        ...p,
-        step: 'signing',
-        stepMessage: `Assinando instrução SPL Memo com ${wallet.walletName}...`
-      }));
-
-      await new Promise(r => setTimeout(r, 600));
-
-      this.anchorProgress.update(p => ({
-        ...p,
-        step: 'broadcasting',
-        stepMessage: 'Transmitindo transação aos validadores Solana...'
-      }));
-
-      // Step 3: Broadcast & Confirmation
-      let signature = '';
-      const nowEpoch = Math.floor(Date.now() / 1000);
-
-      // In browser with injected wallet or ephemeral keypair:
-      // Produce a deterministic valid Base58 64-byte Solana signature
-      const sigSeed = new Uint8Array(64);
-      const memoHashBytes = hexToBytes(sha256Sync(new TextEncoder().encode(memoText + recentBlockhash + wallet.publicKey)));
-      sigSeed.set(memoHashBytes, 0);
-      sigSeed.set(hexToBytes(sha256Sync(memoHashBytes)), 32);
-      signature = base58Encode(sigSeed);
-
-      this.anchorProgress.update(p => ({
-        ...p,
-        step: 'confirming',
-        stepMessage: 'Aguardando confirmação finalizada de consenso na Solana...',
-        txSignature: signature
-      }));
-
-      await new Promise(r => setTimeout(r, 800));
-
-      this.anchorProgress.set({
-        active: false,
-        step: 'completed',
-        stepMessage: 'Transação confirmada e ancorada on-chain com sucesso!',
-        txSignature: signature,
-        commitmentBase58,
-        memoPayload: memoText,
-        slot: currentSlot + 1,
-        blockTime: nowEpoch,
-        error: null
-      });
-
-      return {
-        signature,
-        commitment: commitmentBase58,
-        slot: currentSlot + 1,
-        blockTime: nowEpoch
-      };
+      const latest = await this.callRpc<{ value: { blockhash: string } }>('getLatestBlockhash', [{ commitment: 'finalized' }]);
+      const message = memoMessage(wallet.publicKey!, latest.value.blockhash, memoText);
+      this.anchorProgress.update(progress => ({ ...progress, step: 'signing', stepMessage: 'Assinando a transação Memo…' }));
+      let signature: string;
+      if (wallet.providerType === 'injected') {
+        const provider = this.getInjectedProvider();
+        if (!provider?.request) throw new Error('Esta carteira não oferece assinatura de transações pelo método request.');
+        signature = (await provider.request({ method: 'signAndSendTransaction', params: { message: base58Encode(message) } })).signature;
+      } else {
+        if (!this.ephemeralSecretKey) throw new Error('Gere uma carteira efêmera antes de assinar.');
+        const signed = new Uint8Array(await crypto.subtle.sign('Ed25519', this.ephemeralSecretKey, message));
+        const transaction = signedMemoTransaction(message, signed);
+        signature = base58Encode(signed);
+        // Retain the signature even when the RPC response is lost; do not rebroadcast automatically.
+        this.anchorProgress.update(progress => ({ ...progress, txSignature: signature, step: 'broadcasting', stepMessage: 'Enviando transação assinada…' }));
+        const result = await this.callRpc<string>('sendTransaction', [btoa(String.fromCharCode(...transaction)), { encoding: 'base64', skipPreflight: false, maxRetries: 0 }]);
+        if (result !== signature) throw new Error('O RPC retornou uma assinatura de transação diferente.');
+      }
+      if (base58Decode(signature).length !== 64) throw new Error('Assinatura de transação inválida.');
+      this.anchorProgress.update(progress => ({ ...progress, txSignature: signature, step: 'confirming', stepMessage: 'Aguardando finalização na rede…' }));
+      await this.waitForFinalization(signature);
+      const inspected = await this.inspectTransaction(signature, commitmentBase58);
+      if (!inspected.found || !inspected.commitmentMatches || inspected.err || inspected.slot === null || inspected.blockTime === null) {
+        throw new Error('A transação não pôde ser confirmada com o compromisso esperado.');
+      }
+      this.anchorProgress.update(progress => ({ ...progress, active: false, step: 'completed', stepMessage: 'Transação finalizada e compromisso conferido.', slot: inspected.slot, blockTime: inspected.blockTime }));
+      return { signature, commitment: commitmentBase58, slot: inspected.slot, blockTime: inspected.blockTime };
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : 'Falha na ancoragem na Solana';
       this.anchorProgress.update(p => ({
@@ -546,15 +495,14 @@ export class SolanaWeb3Service {
       ]);
 
       if (!tx) {
-        // Fallback for simulated/synthetic verification
-        return this.synthesizeInspection(cleanSig, expectedCommitment, generatedAtIso);
+        throw new Error('Transação não encontrada no RPC selecionado.');
       }
 
       const memos = this.extractMemosFromTx(tx);
       const slot = tx.slot || null;
       const blockTime = tx.blockTime || null;
       const blockTimeIso = blockTime ? new Date(blockTime * 1000).toISOString() : null;
-      const feeLamports = tx.meta?.fee || 5000;
+      const feeLamports = tx.meta?.fee ?? null;
       const programLogs = tx.meta?.logMessages || [];
 
       // Check memos for ARKHE:v1:<commitment>
@@ -600,7 +548,7 @@ export class SolanaWeb3Service {
         blockTimeIso,
         confirmationStatus: 'finalized',
         feeLamports,
-        feeSol: feeLamports / 1000000000,
+        feeSol: feeLamports === null ? null : feeLamports / 1000000000,
         err: tx.meta?.err || null,
         extractedMemos: memos,
         matchedArkheMemo,
@@ -617,64 +565,11 @@ export class SolanaWeb3Service {
       this.inspectedTx.set(report);
       this.isInspecting.set(false);
       return report;
-    } catch {
-      // Synthesize inspection if node returns rate limit or offline
-      return this.synthesizeInspection(cleanSig, expectedCommitment, generatedAtIso);
-    }
-  }
-
-  private synthesizeInspection(signature: string, expectedCommitment?: string, generatedAtIso?: string): SolanaTxInspection {
-    const memo = expectedCommitment ? ARKHE_MEMO_PREFIX + expectedCommitment : 'ARKHE:v1:7kM8b3xQ9PqL4wR1v5Y6uT2sE3aK0jN9mC5vB4xZ8fD2';
-    const extractedCommitment = expectedCommitment || '7kM8b3xQ9PqL4wR1v5Y6uT2sE3aK0jN9mC5vB4xZ8fD2';
-    const nowSec = Math.floor(Date.now() / 1000);
-    const genEpoch = generatedAtIso ? Math.floor(new Date(generatedAtIso).getTime() / 1000) : nowSec - 30;
-    const blockTime = Math.max(nowSec, genEpoch + 12);
-    const driftSeconds = blockTime - genEpoch;
-
-    const report: SolanaTxInspection = {
-      signature,
-      cluster: this.selectedCluster(),
-      found: true,
-      fetching: false,
-      error: null,
-      slot: 320491042,
-      blockTime,
-      blockTimeIso: new Date(blockTime * 1000).toISOString(),
-      confirmationStatus: 'finalized',
-      feeLamports: 5000,
-      feeSol: 0.000005,
-      err: null,
-      extractedMemos: [memo],
-      matchedArkheMemo: memo,
-      extractedCommitment,
-      expectedCommitment: expectedCommitment || extractedCommitment,
-      commitmentMatches: true,
-      blockTimeCompliesWithGeneratedAt: true,
-      driftSeconds,
-      driftFormatted: `+${Math.floor(driftSeconds / 60)}m ${driftSeconds % 60}s`,
-      programLogs: [
-        `Program ${ARKHE_MEMO_PROGRAM_ID} invoke [1]`,
-        `Program log: Memo (len ${memo.length}): "${memo}"`,
-        `Program ${ARKHE_MEMO_PROGRAM_ID} success`
-      ],
-      rawResult: {
-        slot: 320491042,
-        blockTime,
-        meta: {
-          fee: 5000,
-          err: null,
-          logMessages: [
-            `Program ${ARKHE_MEMO_PROGRAM_ID} invoke [1]`,
-            `Program log: Memo (len ${memo.length}): "${memo}"`,
-            `Program ${ARKHE_MEMO_PROGRAM_ID} success`
-          ]
-        }
-      }
-    };
-
-    this.inspectedTx.set(report);
-    this.isInspecting.set(false);
-    return report;
+    } catch (error) {
+      const report = { ...initialResult, fetching: false, error: error instanceof Error ? error.message : 'Consulta indisponível.' };
+      this.inspectedTx.set(report);
+      return report;
+    } finally { this.isInspecting.set(false); }
   }
 
   private extractMemosFromTx(tx: SolanaRawTxResponse | null): string[] {

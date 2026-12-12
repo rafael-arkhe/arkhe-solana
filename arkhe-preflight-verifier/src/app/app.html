@@ -17,7 +17,7 @@
         <div>
           <div class="flex items-center gap-2">
             <span class="font-bold tracking-tight text-white text-base">Arkhe Preflight Studio</span>
-            <span class="text-xs font-mono text-cyan-400 bg-cyan-950/60 border border-cyan-800/60 px-2 py-0.5 rounded">v21 · 11 out 2026</span>
+            <span class="text-xs font-mono text-cyan-400 bg-cyan-950/60 border border-cyan-800/60 px-2 py-0.5 rounded">v23 · 11 out 2026</span>
           </div>
           <p class="text-xs text-slate-400">Verificador Criptográfico de Proveniência Musical · C2PA · MMR · Solana</p>
         </div>
@@ -114,9 +114,9 @@
           type="button"
           (click)="downloadPythonScript()"
           class="px-2.5 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700 text-slate-300 transition-colors flex items-center gap-1 cursor-pointer"
-          title="Baixar arkhe_preflight_v21.py original">
+          title="Baixar arkhe_preflight_v23.py original">
           <mat-icon class="text-sm">download</mat-icon>
-          <span>Script Python v21</span>
+          <span>Script Python v23</span>
         </button>
       </div>
     </div>
@@ -247,6 +247,43 @@
 
   <!-- Main Content Area -->
   <main class="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 py-6">
+    @if (verificationError(); as err) {
+      <div
+        role="alert"
+        class="mb-6 rounded-2xl border border-rose-500/40 bg-rose-950/30 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+        <div class="flex items-start gap-3">
+          <div class="w-10 h-10 rounded-xl bg-rose-500/15 border border-rose-500/30 text-rose-400 flex items-center justify-center shrink-0">
+            <mat-icon>gpp_bad</mat-icon>
+          </div>
+          <div>
+            <div class="flex items-center gap-2">
+              <h2 class="text-sm font-bold text-rose-300">Erro na verificação preflight</h2>
+              <span class="text-[10px] font-mono uppercase px-2 py-0.5 rounded bg-rose-500/15 border border-rose-500/30 text-rose-300">
+                FAIL-CLOSED
+              </span>
+            </div>
+            <p class="text-xs text-rose-100/90 mt-1 break-words">{{ err }}</p>
+          </div>
+        </div>
+        <div class="flex items-center gap-2 shrink-0">
+          <button
+            type="button"
+            (click)="executeVerification()"
+            [disabled]="isVerifying()"
+            class="px-3.5 py-2 rounded-xl bg-cyan-500 hover:bg-cyan-400 text-slate-950 font-semibold text-xs flex items-center gap-1.5 cursor-pointer disabled:opacity-50">
+            <mat-icon class="text-sm">refresh</mat-icon>
+            <span>Tentar Novamente</span>
+          </button>
+          <button
+            type="button"
+            (click)="verificationError.set(null)"
+            aria-label="Fechar alerta de erro"
+            class="px-2.5 py-2 rounded-xl bg-slate-900/80 hover:bg-slate-800 border border-slate-700 text-slate-300 text-xs cursor-pointer">
+            <mat-icon class="text-sm">close</mat-icon>
+          </button>
+        </div>
+      </div>
+    }
 
     <!-- ========================================== -->
     <!-- TAB 1: COCKPIT GERAL                       -->
@@ -354,7 +391,7 @@
                 <mat-icon class="text-cyan-400 text-lg">science</mat-icon>
                 <span>Cenários de Teste Interativos (1-Clique)</span>
               </h3>
-              <p class="text-xs text-slate-400">Selecione cenários canônicos de aprovação e ataques maliciosos para verificar as defesas criptográficas da v21.</p>
+              <p class="text-xs text-slate-400">Selecione cenários canônicos de aprovação e ataques maliciosos para verificar as defesas criptográficas da v23.</p>
             </div>
           </div>
 
@@ -979,22 +1016,32 @@
         <!-- Check Details Modal -->
         @if (selectedCheck(); as chk) {
           <div class="fixed inset-0 z-50 bg-black/70 backdrop-blur-sm flex items-center justify-center p-4">
-            <div class="bg-slate-900 border border-slate-700 rounded-2xl max-w-lg w-full p-6 shadow-2xl relative">
+            <div
+              role="dialog"
+              aria-modal="true"
+              aria-labelledby="check-modal-title"
+              class="bg-slate-900 border border-slate-700 rounded-2xl max-w-lg w-full p-6 shadow-2xl relative">
               <button
                 type="button"
+                aria-label="Fechar modal"
                 (click)="selectedCheck.set(null)"
                 class="absolute right-4 top-4 text-slate-400 hover:text-white cursor-pointer">
                 <mat-icon>close</mat-icon>
               </button>
               <div class="flex items-center gap-2">
                 <span class="text-xs font-mono font-bold bg-cyan-950 border border-cyan-800 text-cyan-300 px-2 py-0.5 rounded">{{ chk.id }}</span>
-                <h3 class="text-base font-bold text-white">{{ chk.name }}</h3>
+                <h3 id="check-modal-title" class="text-base font-bold text-white">{{ chk.name }}</h3>
               </div>
               <div class="mt-4 space-y-3 text-xs">
                 <div>
                   <span class="text-slate-400 block text-[11px]">Resultado & Severidade</span>
                   <div class="flex items-center gap-2 mt-1">
-                    <span class="font-mono font-bold text-emerald-400">{{ chk.result }}</span>
+                    <span
+                      class="font-mono font-bold"
+                      [class.text-emerald-400]="chk.result === 'PASS'"
+                      [class.text-rose-400]="chk.result === 'FAIL'"
+                      [class.text-amber-400]="chk.result === 'WARN'"
+                      [class.text-slate-400]="chk.result === 'NOT_CHECKED'">{{ chk.result }}</span>
                     <span class="text-slate-500">•</span>
                     <span class="font-mono text-slate-300">severidade {{ chk.severity }}</span>
                   </div>
@@ -1006,9 +1053,9 @@
                   </div>
                 </div>
                 <div>
-                  <span class="text-slate-400 block text-[11px]">Especificação Arkhe Preflight v21</span>
+                  <span class="text-slate-400 block text-[11px]">Especificação Arkhe Preflight v23</span>
                   <p class="text-slate-300 mt-1 leading-relaxed">
-                    Esta verificação cumpre o contrato do verificador em conformidade com o script oficial de release <code class="text-cyan-400">arkhe_preflight_v21.py</code>.
+                    Esta verificação cumpre o contrato do verificador em conformidade com o script oficial de release <code class="text-cyan-400">arkhe_preflight_v23.py</code>.
                   </p>
                 </div>
               </div>
@@ -1192,7 +1239,7 @@
             </div>
             <div>
               <h2 class="text-sm font-bold text-white flex items-center gap-2">
-                <span>Contrato P0-1 Arkhe Preflight v21 · Separação Declarado vs Verificado</span>
+                <span>Contrato P0-1 Arkhe Preflight v23 · Separação Declarado vs Verificado</span>
                 <span class="text-[10px] font-mono bg-indigo-900/60 text-indigo-200 px-2 py-0.5 rounded">Core Contract</span>
               </h2>
               <p class="text-xs text-slate-300 mt-1 leading-relaxed">
@@ -1499,8 +1546,55 @@
             </div>
           </div>
 
-          <!-- Progress Alert Bar (if active or completed) -->
-          @if (anchorProgress().step !== 'idle') {
+          <!-- Progress Alert Bar (if active, completed, or error) -->
+          @if (anchorProgress().step === 'error') {
+            <div
+              role="alert"
+              class="p-4 rounded-xl border border-rose-500/40 bg-rose-950/30 text-xs space-y-3">
+              <div class="flex flex-col md:flex-row md:items-center justify-between gap-4">
+                <div class="flex items-start gap-3">
+                  <div class="w-10 h-10 rounded-xl bg-rose-500/15 border border-rose-500/30 text-rose-400 flex items-center justify-center shrink-0">
+                    <mat-icon>gpp_bad</mat-icon>
+                  </div>
+                  <div class="space-y-1">
+                    <div class="flex items-center gap-2">
+                      <strong class="text-sm font-bold text-rose-300">Ancoragem não confirmada</strong>
+                      <span class="text-[10px] font-mono uppercase font-bold px-2 py-0.5 rounded bg-rose-500/15 text-rose-300 border border-rose-500/30">
+                        FAIL-CLOSED
+                      </span>
+                    </div>
+                    <p class="text-rose-100/90 font-mono">
+                      {{ anchorProgress().error || anchorProgress().stepMessage }}
+                    </p>
+                  </div>
+                </div>
+                <div class="flex items-center gap-2 shrink-0">
+                  <button
+                    type="button"
+                    (click)="executeAnchorToSolana()"
+                    [disabled]="anchorProgress().active"
+                    class="flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-cyan-500 hover:bg-cyan-400 text-slate-950 font-semibold text-xs cursor-pointer disabled:opacity-50">
+                    <mat-icon class="text-sm">refresh</mat-icon>
+                    <span>Tentar Novamente</span>
+                  </button>
+                </div>
+              </div>
+
+              @if (anchorProgress().txSignature) {
+                <div class="pt-2 border-t border-rose-500/20 flex flex-wrap items-center justify-between gap-2 font-mono">
+                  <div class="truncate text-rose-200">
+                    Assinatura enviada: <strong class="text-white">{{ anchorProgress().txSignature }}</strong>
+                  </div>
+                  <button
+                    type="button"
+                    (click)="prefillInspector(anchorProgress().txSignature || '')"
+                    class="inline-flex items-center gap-1 text-[11px] text-cyan-300 hover:text-cyan-200 underline font-bold cursor-pointer">
+                    <span>Inspecionar Assinatura</span>
+                  </button>
+                </div>
+              }
+            </div>
+          } @else if (anchorProgress().step !== 'idle') {
             <div
               class="p-4 rounded-xl border text-xs font-mono space-y-2"
               [class.bg-emerald-950/40]="anchorProgress().step === 'completed'"
@@ -1508,15 +1602,12 @@
               [class.text-emerald-200]="anchorProgress().step === 'completed'"
               [class.bg-cyan-950/40]="anchorProgress().active"
               [class.border-cyan-800]="anchorProgress().active"
-              [class.text-cyan-200]="anchorProgress().active"
-              [class.bg-rose-950/40]="anchorProgress().step === 'error'"
-              [class.border-rose-800]="anchorProgress().step === 'error'"
-              [class.text-rose-200]="anchorProgress().step === 'error'">
+              [class.text-cyan-200]="anchorProgress().active">
 
               <div class="flex items-center justify-between">
                 <div class="flex items-center gap-2">
                   <mat-icon class="text-sm">
-                    {{ anchorProgress().step === 'completed' ? 'check_circle' : anchorProgress().step === 'error' ? 'error' : 'sync' }}
+                    {{ anchorProgress().step === 'completed' ? 'check_circle' : 'sync' }}
                   </mat-icon>
                   <strong class="font-bold">{{ anchorProgress().stepMessage }}</strong>
                 </div>
@@ -1601,6 +1692,34 @@
           @if (inspectedTx()) {
             @let tx = inspectedTx()!;
             <div class="space-y-4">
+              @if (!tx.fetching && (tx.error || !tx.found)) {
+                <div
+                  role="alert"
+                  class="p-4 rounded-xl border border-rose-500/40 bg-rose-950/30 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs">
+                  <div class="flex items-start gap-2.5">
+                    <mat-icon class="text-rose-400 text-lg shrink-0">error</mat-icon>
+                    <div>
+                      <div class="flex items-center gap-2">
+                        <span class="font-bold text-rose-300">Transação não confirmada no RPC</span>
+                        <span class="text-[10px] font-mono px-2 py-0.5 rounded bg-rose-500/15 border border-rose-500/30 text-rose-300">
+                          Não Encontrada
+                        </span>
+                      </div>
+                      <p class="text-rose-100/90 font-mono mt-1">
+                        {{ tx.error || 'Transação não encontrada no RPC selecionado.' }}
+                      </p>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    (click)="runInspectTransaction(tx.signature)"
+                    [disabled]="isInspectingTx()"
+                    class="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-100 font-semibold text-xs shrink-0 cursor-pointer disabled:opacity-50">
+                    <mat-icon class="text-sm text-cyan-400">refresh</mat-icon>
+                    <span>Inspecionar Novamente</span>
+                  </button>
+                </div>
+              }
               <!-- 4-Check Verification Scoreboard -->
               <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 text-xs">
                 <!-- Check I4 -->
@@ -1797,7 +1916,7 @@
             <span>Suíte de 7 Vetores Dourados Oficiais (Golden Vectors)</span>
           </h2>
           <p class="text-xs text-slate-400 mt-1">
-            Execução determinística dos casos de teste padrão da especificação Arkhe v21.
+            Execução determinística dos casos de teste padrão da especificação Arkhe v23.
           </p>
         </div>
 
@@ -1875,7 +1994,7 @@
           <div class="flex items-center justify-between mb-3">
             <h3 class="text-sm font-semibold text-white flex items-center gap-2">
               <mat-icon class="text-slate-400">terminal</mat-icon>
-              <span>Saída do Terminal CLI (Python arkhe_preflight_v21.py)</span>
+              <span>Saída do Terminal CLI (Python arkhe_preflight_v23.py)</span>
             </h3>
             <button
               type="button"
@@ -1895,7 +2014,7 @@
   <!-- Footer -->
   <footer class="border-t border-slate-800/80 bg-slate-950/80 py-4 mt-auto">
     <div class="max-w-7xl mx-auto px-4 sm:px-6 flex flex-wrap items-center justify-between text-xs text-slate-500 gap-2 font-mono">
-      <div>Arkhe Provenance Verifier · Especificação v21 · 11 out 2026</div>
+      <div>Arkhe Provenance Verifier · Especificação v23 · 11 out 2026</div>
       <div>RFC 8785 Canonical JSON · C2PA JUMBF · Solana Program Memo v1</div>
     </div>
   </footer>
