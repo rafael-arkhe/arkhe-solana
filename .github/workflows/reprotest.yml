@@ -70,7 +70,7 @@ jobs:
         run: |
           EPOCH=$(git log -1 --format=%ct)
           podman build \
-            --build-arg SOURCE_DATE_EPOCH=$EPOCH \
+            --build-arg SOURCE_DATE_EPOCH="$EPOCH" \
             --build-arg DEBIAN_SNAPSHOT=${{ env.DEBIAN_SNAPSHOT }} \
             --tag ${{ env.IMAGE_NAME }}:ci-${{ github.sha }} \
             --file Containerfile \
@@ -174,3 +174,6 @@ jobs:
         with:
           name: boot-log
           path: /tmp/boot.log
+
+  # Nota: o job de matriz `reprotest` por pacote foi removido até que o
+  # diretório `packages/` exista neste repositório.
