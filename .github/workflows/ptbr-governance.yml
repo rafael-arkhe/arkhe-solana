@@ -24,4 +24,3 @@ jobs:
       glossary_ref: 15c22909d72066a02d4ef12afbb8ce75691df87f
       exclude_paths: docs/en
       artifact_name: ptbr-governance-report-arkhe-solana
-      exclude_paths: "docs/en"

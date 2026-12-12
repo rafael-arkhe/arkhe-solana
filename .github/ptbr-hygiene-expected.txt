@@ -6,6 +6,5 @@
 # remova a linha correspondente deste baseline para manter o CI verde.
 
 html-lang:frontend/prototipo/registrar.html
-pt-pt-term:arkhe-agi-p2p/docs/ARCHITECTURE.md
 pt-pt-term:arkhe-t0/README.md
 pt-pt-term:arkhe-t0/non-claims.md

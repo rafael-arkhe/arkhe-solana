@@ -1,0 +1,7 @@
+# Explicit allowlist for rafael-arkhe/arkhe-solana repository hygiene guard.
+# Format:
+#   zero-byte:<relative-path>
+#   forbidden-dir:<relative-path>
+
+# Vendored @arkhe/i18n-pt-br tarball consumed by frontend and i18n-check.yml
+forbidden-dir:vendor/arkhe-i18n-pt-br-0.1.0.tgz
