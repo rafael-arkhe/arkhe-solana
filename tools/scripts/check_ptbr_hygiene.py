@@ -50,9 +50,9 @@ SELF_EXEMPT_SUFFIXES = (
     "docs/i18n/ptbr-glossary.json",
     "tools/scripts/check_ptbr_hygiene.py",
     "scripts/check_ptbr_localization.mjs",
-    "scripts/ci/check_ptbr_localization.mjs",
     "scripts/check-pt-br-localization.mjs",
     "scripts/check_i18n_catalogs.mjs",
+    "scripts/ci/check_ptbr_localization.mjs",
 )
 
 SELF_EXEMPT_BASENAMES = {
