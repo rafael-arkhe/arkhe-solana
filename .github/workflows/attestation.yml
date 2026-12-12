@@ -2,20 +2,26 @@ name: Attestation
 
 on: [push, pull_request]
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   attest:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
+      - name: Setup Rust CI (toolchain + prebuilt cargo-nextest + cache + sccache)
+        uses: rafael-arkhe/arkhe/.github/actions/setup-rust-ci@3f62b0117b6b49a1c4d04c5c69ba609c08a6a4df
+        with:
+          toolchain: stable
+          tools: cargo-nextest
+          enable-sccache: "true"
 
       - name: Run tests (nextest)
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          cargo install cargo-nextest --locked
-          cargo nextest run --workspace --profile ci
+        run: cargo nextest run --workspace --profile ci
 
       - name: Build ledger from JUnit
         run: |

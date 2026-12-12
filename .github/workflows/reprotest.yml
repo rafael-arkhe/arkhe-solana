@@ -8,6 +8,10 @@ on:
   pull_request:
     branches: [main]
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 env:
   # SOURCE_DATE_EPOCH é derivado do commit (reprodutibilidade)
   SOURCE_DATE_EPOCH: ${{ github.event.repository.pushed_at || github.event.pull_request.updated_at }}
@@ -180,6 +184,7 @@ jobs:
   reprotest:
     runs-on: ubuntu-24.04
     strategy:
+      fail-fast: false
       matrix:
         package: [arkhe-pix, arkhe-gguf, arkhe-kya, arkhe-jobs]
     steps:

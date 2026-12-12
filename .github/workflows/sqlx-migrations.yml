@@ -13,6 +13,10 @@ on:
       - 'crates/**/migrations/**'
       - 'crates/**/src/**/*.rs'
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   sqlx-check:
     name: Validate SQLx Migrations
@@ -41,13 +45,13 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
+      - name: Setup Rust CI (toolchain + prebuilt sqlx-cli + cache + sccache)
+        uses: rafael-arkhe/arkhe/.github/actions/setup-rust-ci@3f62b0117b6b49a1c4d04c5c69ba609c08a6a4df
         with:
+          toolchain: stable
           components: rustfmt, clippy
-
-      - name: Install sqlx-cli
-        run: cargo install sqlx-cli --no-default-features --features postgres,rustls --version 0.7.4
+          tools: sqlx-cli@0.7.4
+          enable-sccache: "true"
 
       - name: Run migrations
         run: |
