@@ -42,8 +42,7 @@ impl Fips204Context {
     pub fn is_registered(ctx: &[u8]) -> bool {
         matches!(
             ctx,
-            b""
-                | b"arkhe-wormgraph-v1"
+            b"" | b"arkhe-wormgraph-v1"
                 | b"arkhe-evidential-v2"
                 | b"arkhe-afir-v2"
                 | b"arkhe-rfc0002-v1"

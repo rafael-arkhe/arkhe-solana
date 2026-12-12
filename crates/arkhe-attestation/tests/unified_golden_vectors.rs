@@ -87,8 +87,20 @@ fn unified_golden_vectors_mldsa65_mmr_v2_cbor_v1_and_legacy_rejection() {
     let first_ctx = hex::decode(first["context_hex"].as_str().unwrap()).unwrap();
     let first_msg = hex::decode(first["message_hex"].as_str().unwrap()).unwrap();
     let first_sig = hex::decode(first["signature_hex"].as_str().unwrap()).unwrap();
-    assert!(verify_attestation_pqc(&pk, &first_msg, &first_sig, &first_ctx, &leaf, &proof, &expected_root).is_ok());
-    assert!(verify_attestation_pqc(&pk, &first_msg, &first_sig, &first_ctx, &leaf, &proof, &bad_root).is_err());
+    assert!(verify_attestation_pqc(
+        &pk,
+        &first_msg,
+        &first_sig,
+        &first_ctx,
+        &leaf,
+        &proof,
+        &expected_root
+    )
+    .is_ok());
+    assert!(verify_attestation_pqc(
+        &pk, &first_msg, &first_sig, &first_ctx, &leaf, &proof, &bad_root
+    )
+    .is_err());
 
     // 4. AKG-CBOR-v1 + BLAKE3 + rejeição de floats.
     let cbor_vec = &doc["akg_cbor_v1"];
