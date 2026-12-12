@@ -1,5 +1,5 @@
 [package]
-name = "arkhe-core"
+name = "arkhe-solana-billing"
 version = "0.1.0"
 edition = "2021"
 
