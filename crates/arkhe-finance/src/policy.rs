@@ -13,7 +13,9 @@ pub enum ContainmentError {
 
 impl ContainmentGate {
     pub fn execute(binding: &PolicyBinding) -> Result<(), ContainmentError> {
-        if binding.compliance_proof.is_none() || binding.compliance_proof.as_ref().unwrap().is_empty() {
+        if binding.compliance_proof.is_none()
+            || binding.compliance_proof.as_ref().unwrap().is_empty()
+        {
             return Err(ContainmentError::ComplianceProofAbsent);
         }
         Ok(())
@@ -39,9 +41,15 @@ mod tests {
             policy_id: "policy-abc".to_string(),
             compliance_proof: None,
         };
-        assert_eq!(ContainmentGate::execute(&binding), Err(ContainmentError::ComplianceProofAbsent));
+        assert_eq!(
+            ContainmentGate::execute(&binding),
+            Err(ContainmentError::ComplianceProofAbsent)
+        );
 
         binding.compliance_proof = Some(vec![]);
-        assert_eq!(ContainmentGate::execute(&binding), Err(ContainmentError::ComplianceProofAbsent));
+        assert_eq!(
+            ContainmentGate::execute(&binding),
+            Err(ContainmentError::ComplianceProofAbsent)
+        );
     }
 }

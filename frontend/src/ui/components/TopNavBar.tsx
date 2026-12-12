@@ -1,5 +1,9 @@
 import { useId } from 'react';
+import { createReactI18n } from '@arkhe/i18n-pt-br/react';
+import solanaCatalog from '@arkhe/i18n-pt-br/catalogs/solana';
 import IconActionButton from './IconActionButton';
+
+const { t } = createReactI18n(solanaCatalog);
 
 export interface TopNavBarProps {
   avatarSrc: string;
@@ -29,7 +33,7 @@ export default function TopNavBar({ avatarSrc, avatarAlt }: TopNavBarProps) {
                 </span>
               </div>
             </div>
-            <span>ARKHE // ARQUITETURA DO PROTOCOLO</span>
+            <span>{t('brand.title')}</span>
           </a>
           {/* Desktop Navigation Clusters */}
           <nav className="hidden md:flex items-center gap-5 ml-4 font-headline-sm text-headline-sm">
@@ -37,31 +41,31 @@ export default function TopNavBar({ avatarSrc, avatarAlt }: TopNavBarProps) {
               className="text-on-surface-variant hover:text-on-surface transition-colors pb-1 hover:border-tertiary/50 hover:text-tertiary transition-colors duration-150"
               href="#architecture"
             >
-              Arquitetura
+              {t('nav.architecture')}
             </a>
             <a
               className="text-tertiary border-b-2 border-tertiary font-semibold pb-1"
               href="#telemetry"
             >
-              Telemetria
+              {t('nav.telemetry')}
             </a>
             <a
               className="text-on-surface-variant hover:text-on-surface transition-colors pb-1 hover:border-tertiary/50 hover:text-tertiary transition-colors duration-150"
               href="#inspectors"
             >
-              Inspetores
+              {t('nav.inspectors')}
             </a>
             <a
               className="text-on-surface-variant hover:text-on-surface transition-colors pb-1 hover:border-tertiary/50 hover:text-tertiary transition-colors duration-150"
               href="#terminal"
             >
-              Terminal
+              {t('nav.terminal')}
             </a>
             <a
               className="text-on-surface-variant hover:text-on-surface transition-colors pb-1 hover:border-tertiary/50 hover:text-tertiary transition-colors duration-150"
               href="#sdks"
             >
-              SDKs
+              {t('nav.sdks')}
             </a>
           </nav>
         </div>
@@ -84,7 +88,7 @@ export default function TopNavBar({ avatarSrc, avatarAlt }: TopNavBarProps) {
             <input
               id={searchInputId}
               className="w-full bg-surface-container-lowest border border-outline-variant/40 rounded-lg pl-8 pr-10 py-1 text-code-sm font-code-sm text-on-surface placeholder:text-outline/70 focus:outline-none focus:border-tertiary focus:ring-1 focus:ring-tertiary transition-all"
-              placeholder="Buscar BLAKE3 / Mint / PDA..."
+              placeholder={t('search.placeholder')}
               type="text"
             />
             <span
@@ -97,13 +101,13 @@ export default function TopNavBar({ avatarSrc, avatarAlt }: TopNavBarProps) {
           {/* Latency Pill */}
           <div className="hidden sm:flex items-center gap-1.5 px-2.5 py-1 rounded bg-surface-container border border-outline-variant/30 text-code-sm font-code-sm text-secondary">
             <span className="w-1.5 h-1.5 rounded-full bg-secondary-fixed animate-ping"></span>
-            <span>Devnet: 284ms</span>
+            <span>{t('status.devnetLatency', { ms: 284 })}</span>
           </div>
           {/* Trailing Action Icons */}
           <div className="flex items-center gap-1">
-            <IconActionButton icon="terminal" ariaLabel="Terminal Integrado" />
-            <IconActionButton icon="hub" ariaLabel="Yellowstone Hub" />
-            <IconActionButton icon="settings" ariaLabel="Configurações" />
+            <IconActionButton icon="terminal" ariaLabel={t('actions.terminal')} />
+            <IconActionButton icon="hub" ariaLabel={t('actions.yellowstone')} />
+            <IconActionButton icon="settings" ariaLabel={t('actions.settings')} />
           </div>
           {/* Solana Wallet Adapter Indicator Button (Phantom / Solflare Connected) */}
           <div className="flex items-center gap-2 pl-2 border-l border-outline-variant/40">
