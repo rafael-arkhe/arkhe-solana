@@ -12,11 +12,11 @@
     <div class="max-w-7xl mx-auto px-4 sm:px-6 py-3 flex flex-wrap items-center justify-between gap-4">
       <div class="flex items-center gap-3">
         <div class="w-10 h-10 rounded-xl bg-gradient-to-br from-cyan-500/20 via-slate-800 to-indigo-500/20 border border-cyan-500/30 flex items-center justify-center text-cyan-400 shadow-inner">
-          <mat-icon class="text-2xl">verified_user</mat-icon>
+          <mat-icon class="text-2xl" aria-hidden="true">verified_user</mat-icon>
         </div>
         <div>
           <div class="flex items-center gap-2">
-            <span class="font-bold tracking-tight text-white text-base">Arkhe Preflight Studio</span>
+            <h1 class="font-bold tracking-tight text-white text-base">Arkhe Preflight Studio</h1>
             <span class="text-xs font-mono text-cyan-400 bg-cyan-950/60 border border-cyan-800/60 px-2 py-0.5 rounded">v21 · 11 out 2026</span>
           </div>
           <p class="text-xs text-slate-400">Verificador Criptográfico de Proveniência Musical · C2PA · MMR · Solana</p>
@@ -670,13 +670,13 @@
               </div>
 
               <div class="flex items-center gap-2">
-                <label
-                  class="px-3 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-medium flex items-center gap-1 cursor-pointer"
-                  title="Substituir por arquivo local">
-                  <mat-icon class="text-sm">upload_file</mat-icon>
-                  <span>Carregar</span>
-                  <input type="file" class="hidden" accept="audio/*" (change)="handleAudioFileUpload('A', $event)">
-                </label>
+                <app-accessible-file-upload
+                  inputId="audio-a-upload-input"
+                  label="Carregar"
+                  srLabelSuffix="arquivo de áudio para Deck A"
+                  tooltip="Substituir por arquivo local"
+                  accept="audio/*"
+                  (fileSelected)="handleAudioFileUpload('A', $event)" />
                 <button
                   type="button"
                   (click)="tamperAudio('A')"
@@ -781,13 +781,13 @@
               </div>
 
               <div class="flex items-center gap-2">
-                <label
-                  class="px-3 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-medium flex items-center gap-1 cursor-pointer"
-                  title="Substituir por arquivo local">
-                  <mat-icon class="text-sm">upload_file</mat-icon>
-                  <span>Carregar</span>
-                  <input type="file" class="hidden" accept="audio/*" (change)="handleAudioFileUpload('B', $event)">
-                </label>
+                <app-accessible-file-upload
+                  inputId="audio-b-upload-input"
+                  label="Carregar"
+                  srLabelSuffix="arquivo de áudio para Deck B"
+                  tooltip="Substituir por arquivo local"
+                  accept="audio/*"
+                  (fileSelected)="handleAudioFileUpload('B', $event)" />
                 <button
                   type="button"
                   (click)="tamperAudio('B')"
@@ -893,13 +893,15 @@
 
           <!-- Search input -->
           <div class="relative w-64">
-            <mat-icon class="absolute left-2.5 top-2 text-slate-500 text-sm">search</mat-icon>
+            <label for="matrix-search-input" class="sr-only">Buscar verificação</label>
+            <mat-icon class="absolute left-2.5 top-2 text-slate-500 text-sm" aria-hidden="true">search</mat-icon>
             <input
+              id="matrix-search-input"
               type="text"
               placeholder="Buscar verificação..."
               [value]="matrixSearchQuery()"
               (input)="matrixSearchQuery.set($any($event.target).value)"
-              class="w-full bg-slate-950 border border-slate-800 rounded-xl pl-8 pr-3 py-1.5 text-xs text-slate-200 placeholder-slate-500 focus:outline-none focus:border-cyan-500">
+              class="w-full bg-slate-950 border border-slate-800 rounded-xl pl-8 pr-3 py-1.5 text-xs text-slate-200 placeholder-slate-400 focus:border-cyan-500">
           </div>
         </div>
 
@@ -978,50 +980,43 @@
 
         <!-- Check Details Modal -->
         @if (selectedCheck(); as chk) {
-          <div class="fixed inset-0 z-50 bg-black/70 backdrop-blur-sm flex items-center justify-center p-4">
-            <div class="bg-slate-900 border border-slate-700 rounded-2xl max-w-lg w-full p-6 shadow-2xl relative">
+          <app-accessible-dialog
+            [badge]="chk.id"
+            [dialogTitle]="chk.name"
+            titleId="check-details-dialog-title"
+            closeLabel="Fechar detalhes da verificação"
+            (closed)="selectedCheck.set(null)">
+            <div class="mt-4 space-y-3 text-xs">
+              <div>
+                <span class="text-slate-400 block text-[11px]">Resultado & Severidade</span>
+                <div class="flex items-center gap-2 mt-1">
+                  <span class="font-mono font-bold text-emerald-400">{{ chk.result }}</span>
+                  <span class="text-slate-500">•</span>
+                  <span class="font-mono text-slate-300">severidade {{ chk.severity }}</span>
+                </div>
+              </div>
+              <div>
+                <span class="text-slate-400 block text-[11px]">Detalhe Criptográfico Executado</span>
+                <div class="p-3 bg-slate-950 rounded-xl border border-slate-800 font-mono text-[11px] text-slate-200 break-all mt-1">
+                  {{ chk.detail }}
+                </div>
+              </div>
+              <div>
+                <span class="text-slate-400 block text-[11px]">Especificação Arkhe Preflight v21</span>
+                <p class="text-slate-300 mt-1 leading-relaxed">
+                  Esta verificação cumpre o contrato do verificador em conformidade com o script oficial de release <code class="text-cyan-400">arkhe_preflight_v21.py</code>.
+                </p>
+              </div>
+            </div>
+            <div class="mt-6 flex justify-end">
               <button
                 type="button"
                 (click)="selectedCheck.set(null)"
-                class="absolute right-4 top-4 text-slate-400 hover:text-white cursor-pointer">
-                <mat-icon>close</mat-icon>
+                class="px-4 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-white text-xs font-medium cursor-pointer">
+                Fechar
               </button>
-              <div class="flex items-center gap-2">
-                <span class="text-xs font-mono font-bold bg-cyan-950 border border-cyan-800 text-cyan-300 px-2 py-0.5 rounded">{{ chk.id }}</span>
-                <h3 class="text-base font-bold text-white">{{ chk.name }}</h3>
-              </div>
-              <div class="mt-4 space-y-3 text-xs">
-                <div>
-                  <span class="text-slate-400 block text-[11px]">Resultado & Severidade</span>
-                  <div class="flex items-center gap-2 mt-1">
-                    <span class="font-mono font-bold text-emerald-400">{{ chk.result }}</span>
-                    <span class="text-slate-500">•</span>
-                    <span class="font-mono text-slate-300">severidade {{ chk.severity }}</span>
-                  </div>
-                </div>
-                <div>
-                  <span class="text-slate-400 block text-[11px]">Detalhe Criptográfico Executado</span>
-                  <div class="p-3 bg-slate-950 rounded-xl border border-slate-800 font-mono text-[11px] text-slate-200 break-all mt-1">
-                    {{ chk.detail }}
-                  </div>
-                </div>
-                <div>
-                  <span class="text-slate-400 block text-[11px]">Especificação Arkhe Preflight v21</span>
-                  <p class="text-slate-300 mt-1 leading-relaxed">
-                    Esta verificação cumpre o contrato do verificador em conformidade com o script oficial de release <code class="text-cyan-400">arkhe_preflight_v21.py</code>.
-                  </p>
-                </div>
-              </div>
-              <div class="mt-6 flex justify-end">
-                <button
-                  type="button"
-                  (click)="selectedCheck.set(null)"
-                  class="px-4 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-white text-xs font-medium cursor-pointer">
-                  Fechar
-                </button>
-              </div>
             </div>
-          </div>
+          </app-accessible-dialog>
         }
       </div>
     }
@@ -1107,9 +1102,12 @@
 
           <div class="overflow-x-auto bg-slate-950 rounded-xl p-4 border border-slate-800">
             <svg
+              role="img"
+              aria-labelledby="mmr-tree-svg-title"
               [attr.width]="mmrSvgVisual().width"
               [attr.height]="mmrSvgVisual().height"
               class="mx-auto block">
+              <title id="mmr-tree-svg-title">Visualização da Merkle Mountain Range com {{ calcLeafCount() }} folhas e folha alvo {{ calcLeafIndex() }}</title>
               <!-- Render edges -->
               @for (edge of mmrSvgVisual().edges; track $index) {
                 <line
@@ -1578,14 +1576,16 @@
           <!-- Search Input Box -->
           <div class="flex items-center gap-2">
             <div class="relative flex-1">
-              <mat-icon class="absolute left-3 top-2.5 text-slate-500 text-sm">search</mat-icon>
+              <label for="solana-tx-signature-input" class="sr-only">Assinatura base58 da transação Solana</label>
+              <mat-icon class="absolute left-3 top-2.5 text-slate-500 text-sm" aria-hidden="true">search</mat-icon>
               <input
+                id="solana-tx-signature-input"
                 type="text"
                 placeholder="Insira a assinatura base58 da transação Solana (64 bytes)..."
                 [value]="inspectSearchSignature()"
                 (input)="inspectSearchSignature.set($any($event.target).value)"
                 (keyup.enter)="runInspectTransaction()"
-                class="w-full bg-slate-950 border border-slate-800 rounded-xl pl-9 pr-3 py-2 text-xs text-slate-100 font-mono placeholder-slate-600 focus:outline-none focus:border-cyan-500">
+                class="w-full bg-slate-950 border border-slate-800 rounded-xl pl-9 pr-3 py-2 text-xs text-slate-100 font-mono placeholder-slate-400 focus:border-cyan-500">
             </div>
             <button
               type="button"
@@ -1862,11 +1862,13 @@
             </div>
           </div>
 
+          <label for="ledger-json-editor" class="sr-only">Editor do Ledger JSON v1.1</label>
           <textarea
+            id="ledger-json-editor"
             rows="16"
             [value]="rawJsonString()"
             (input)="onJsonEditorChange($any($event.target).value)"
-            class="w-full bg-slate-950 border border-slate-800 rounded-xl p-4 font-mono text-xs text-cyan-200 leading-relaxed focus:outline-none focus:border-cyan-500 selection:bg-cyan-500/30">
+            class="w-full bg-slate-950 border border-slate-800 rounded-xl p-4 font-mono text-xs text-cyan-200 leading-relaxed focus:border-cyan-500 selection:bg-cyan-500/30">
           </textarea>
         </div>
 
