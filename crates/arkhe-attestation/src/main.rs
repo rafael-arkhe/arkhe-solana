@@ -59,18 +59,13 @@ fn main() -> Result<()> {
             out,
             strict,
         } => {
-            #[derive(serde::Deserialize)]
-            struct LedgerWrapper {
-                claims: BTreeMap<String, Claim>,
-            }
-
             let raw = std::fs::read_to_string(&ledger)
                 .with_context(|| format!("ledger não encontrado: {}", ledger.display()))?;
             let ledger_data: arkhe_attestation::types::Ledger =
                 serde_json::from_str(&raw).context("ledger JSON inválido")?;
             let claims = ledger_data.claims;
 
-            let graph = build_graph(&wrapper.claims);
+            let graph = build_graph(&claims);
             if let Some(parent) = out.parent() {
                 std::fs::create_dir_all(parent).ok();
             }

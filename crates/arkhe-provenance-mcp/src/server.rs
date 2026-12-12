@@ -44,7 +44,7 @@ impl ArkheMcp {
         let preflight = HttpPreflightClient::new(preflight_base_url)?;
 
         let provenance_service =
-            ProvenanceService::new(Arc::new(usage.clone()), Arc::new(preflight), config.clone());
+            ProvenanceService::new(Arc::new(usage.clone()), Arc::new(preflight));
 
         Ok(Self {
             royalties: RoyaltyStore::new(pool),
@@ -64,9 +64,12 @@ impl ArkheMcp {
         &self,
         Parameters(req): Parameters<VerifyProvenanceRequest>,
     ) -> Result<rmcp::model::CallToolResult, rmcp::ErrorData> {
-        let response = self.provenance_service.verify(req).await.map_err(|e| rmcp::ErrorData::new(rmcp::model::ErrorCode(0), e.to_string(), None))?;
+        let response =
+            self.provenance_service.verify(req).await.map_err(|e| {
+                rmcp::ErrorData::new(rmcp::model::ErrorCode(0), e.to_string(), None)
+            })?;
         Ok(rmcp::model::CallToolResult::success(vec![
-            rmcp::model::ContentBlock::text(serde_json::to_string(&response).unwrap())
+            rmcp::model::ContentBlock::text(serde_json::to_string(&response).unwrap()),
         ]))
     }
 
@@ -77,9 +80,12 @@ impl ArkheMcp {
         &self,
         Parameters(req): Parameters<RoyaltyStatusArgs>,
     ) -> Result<rmcp::model::CallToolResult, rmcp::ErrorData> {
-        let response = self.royalties.get(&req.work_id).await.map_err(|e| rmcp::ErrorData::new(rmcp::model::ErrorCode(0), e.to_string(), None))?;
+        let response =
+            self.royalties.get(&req.work_id).await.map_err(|e| {
+                rmcp::ErrorData::new(rmcp::model::ErrorCode(0), e.to_string(), None)
+            })?;
         Ok(rmcp::model::CallToolResult::success(vec![
-            rmcp::model::ContentBlock::text(serde_json::to_string(&response).unwrap())
+            rmcp::model::ContentBlock::text(serde_json::to_string(&response).unwrap()),
         ]))
     }
 }
