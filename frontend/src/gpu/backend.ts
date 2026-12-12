@@ -16,6 +16,8 @@ export function resetBackendCache(): void {
   initPromise = null;
 }
 
+export const resetWebGPUCache = resetBackendCache;
+
 async function getAdapter(): Promise<GPUAdapter | null> {
   if (cachedAdapter) {
     return cachedAdapter;
