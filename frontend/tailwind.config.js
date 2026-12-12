@@ -48,7 +48,7 @@ export default {
         "secondary": "#a0ffc3",
         "on-primary-container": "#ffffff",
         "inverse-on-surface": "#293041",
-        "outline": "#978da1",
+        "outline": "#aba1b6",
         "surface-variant": "#2e3446",
         "on-secondary-fixed": "#002110",
         "on-tertiary": "#00363a",
