@@ -17,11 +17,17 @@ The provenance layer operates off-chain and is chain-agnostic. It verifies AI or
 
 The `arkhe-c2pa-bridge` manages C2PA (ISO 22144) manifests by parsing signatures and anchoring the hash (RecordHash) on Solana (via WormGraph) or on Ethereum (via Ethereum Attestation Service - EAS).
 
-### Core Modules:
-* **arkhe-watermark-llm:** Handles the detection and embedding of SynthID-Text watermarks.
-* **arkhe-provenance-llm:** Generates Canonical JSON (RFC 8785) provenance envelopes.
-* **arkhe-eu-ai-act:** Validates whether an output meets the EU AI Act Article 50(2) requirements (C2PA + Watermark).
-* **arkhe-light-shed-detect:** Spectral detection of adversarial perturbations (Glaze/Nightshade Bypass).
+### Active Workspace Members (`Cargo.toml`):
+* **`arkhe-core`**, **`arkhe-provenance-mcp`**, **`arkhe-attestation`**, **`arkhe-finance`**, and **`arkhe-boot`** are the 5 compiled members of the current Rust workspace.
+* **`arkhe-c2pa-bridge`** is maintained under `crates/arkhe-c2pa-bridge` as a standalone crate outside the root workspace.
+
+### Planned Modules (`planned` — not yet implemented):
+The modules below represent roadmap components that are not compiled workspace members (see [`docs/ROADMAP_COMPONENTS.md`](../ROADMAP_COMPONENTS.md)):
+* **`arkhe-watermark-llm`** (`planned`): Detection and embedding of SynthID-Text watermarks.
+* **`arkhe-provenance-llm`** (`planned`): Generation of Canonical JSON (RFC 8785) provenance envelopes.
+* **`arkhe-eu-ai-act`** (`planned`): Validation of EU AI Act Article 50(2) requirements (C2PA + Watermark).
+* **`arkhe-light-shed-detect`** (`planned`): Spectral detection of adversarial perturbations (Glaze/Nightshade Bypass).
+* **`arkhe-royalty-verify`** (`planned`): WormGraph inclusion verification and atomic royalty settlement.
 
 ## Bridge Layer
 

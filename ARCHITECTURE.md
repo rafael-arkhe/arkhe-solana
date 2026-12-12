@@ -16,11 +16,17 @@ A camada de proveniência opera off-chain e é agnóstica de blockchain. Ela ver
 
 A crate `arkhe-c2pa-bridge` gerencia manifestos C2PA (ISO 22144), analisando assinaturas e ancorando o hash (`RecordHash`) na Solana (via `WormGraph`) ou no Ethereum (via Ethereum Attestation Service - EAS).
 
-### Módulos Principais:
-* **`arkhe-watermark-llm`:** Responsável pela detecção e incorporação de marcas d'água SynthID-Text.
-* **`arkhe-provenance-llm`:** Gera envelopes de proveniência em JSON Canônico (RFC 8785).
-* **`arkhe-eu-ai-act`:** Valida se uma saída atende aos requisitos do Artigo 50(2) do EU AI Act (C2PA + marca d'água).
-* **`arkhe-light-shed-detect`:** Detecção espectral de perturbações adversariais (contorno de Glaze/Nightshade).
+### Membros Ativos do Workspace (`Cargo.toml`):
+* **`arkhe-core`**, **`arkhe-provenance-mcp`**, **`arkhe-attestation`**, **`arkhe-finance`** e **`arkhe-boot`** compõem os 5 membros compilados do workspace Rust atual.
+* **`arkhe-c2pa-bridge`** é mantida em `crates/arkhe-c2pa-bridge` como crate independente fora do workspace raiz.
+
+### Módulos Planejados (`planned` — ainda não implementados):
+Os módulos abaixo representam componentes planejados no roadmap (sem implementação compilada no workspace; veja [`docs/ROADMAP_COMPONENTS.md`](docs/ROADMAP_COMPONENTS.md)):
+* **`arkhe-watermark-llm`** (`planned`): Responsável pela detecção e incorporação de marcas d'água SynthID-Text.
+* **`arkhe-provenance-llm`** (`planned`): Gera envelopes de proveniência em JSON Canônico (RFC 8785).
+* **`arkhe-eu-ai-act`** (`planned`): Valida se uma saída atende aos requisitos do Artigo 50(2) do EU AI Act (C2PA + marca d'água).
+* **`arkhe-light-shed-detect`** (`planned`): Detecção espectral de perturbações adversariais (contorno de Glaze/Nightshade).
+* **`arkhe-royalty-verify`** (`planned`): Verificação de inclusão no `WormGraph` e liquidação atômica de royalties.
 
 ## Camada de Ponte (Bridge)
 
