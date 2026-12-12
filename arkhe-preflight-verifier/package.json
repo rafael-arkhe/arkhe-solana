@@ -1,12 +1,16 @@
 {
-  "name": "arkhe-preflight-verifier-deprecated",
-  "version": "0.0.0",
+  "name": "@arkhe/preflight-verifier-consumer",
+  "version": "0.1.0",
   "private": true,
-  "description": "Descontinuado: utilize rafael-arkhe/arkhe-chain/apps/preflight.",
+  "type": "module",
+  "description": "Referência canônica de consumo do Arkhe Preflight (mantido em rafael-arkhe/arkhe-chain/apps/preflight).",
   "scripts": {
-    "start": "node -e \"console.error('Descontinuado: utilize rafael-arkhe/arkhe-chain/apps/preflight (pnpm dev:preflight).'); process.exit(1);\"",
-    "dev": "node -e \"console.error('Descontinuado: utilize rafael-arkhe/arkhe-chain/apps/preflight (pnpm dev:preflight).'); process.exit(1);\"",
-    "build": "node -e \"console.error('Descontinuado: utilize rafael-arkhe/arkhe-chain/apps/preflight.'); process.exit(1);\"",
-    "test": "node -e \"console.error('Descontinuado: execute os testes em rafael-arkhe/arkhe-chain/apps/preflight.'); process.exit(1);\""
+    "build": "node canonical-ref.mjs --check",
+    "test": "node canonical-ref.mjs --check",
+    "lint": "node canonical-ref.mjs --check",
+    "dev": "node canonical-ref.mjs --info"
+  },
+  "dependencies": {
+    "@arkhe/i18n-pt-br": "file:../vendor/arkhe-i18n-pt-br-0.1.0.tgz"
   }
 }

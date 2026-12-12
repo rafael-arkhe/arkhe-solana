@@ -1,13 +1,17 @@
-# Descontinuado: `arkhe-preflight-verifier`
+# `arkhe-preflight-verifier` (Descontinuado — Consumidor Canônico)
 
-Esta cópia legada do verificador Arkhe Preflight em `rafael-arkhe/arkhe-solana` foi **descontinuada** e removida para eliminar divergência entre repositórios e garantir verificação estritamente *fail-closed* (sem assinaturas Solana fabricadas ou aprovações sintéticas).
+Esta cópia legada do verificador **Arkhe Preflight** em `rafael-arkhe/arkhe-solana` foi **descontinuada** e removida para eliminar divergências de código, testes e localização, garantindo verificação estritamente *fail-closed* (sem assinaturas Solana fabricadas ou aprovações sintéticas).
 
 ## Verificador Canônico
 
-O verificador oficial Arkhe Preflight v23 foi consolidado em **`rafael-arkhe/arkhe-chain`**:
+O código-fonte oficial do **Arkhe Preflight v23** (incluindo `solana-transaction.ts`, `solana-web3.service.spec.ts`, `solana-api.ts` e os scripts Python `arkhe_preflight_v21.py` / `arkhe_preflight_v23.py`) foi consolidado em:
 
-- **Diretório canônico:** [`apps/preflight`](https://github.com/rafael-arkhe/arkhe-chain/tree/main/apps/preflight)
-- **Execução local (a partir da raiz do repositório `arkhe-chain`):**
+- **Repositório canônico:** `rafael-arkhe/arkhe-chain`
+- **Caminho canônico:** [`apps/preflight`](https://github.com/rafael-arkhe/arkhe-chain/tree/main/apps/preflight)
+- **Pacote canônico:** `@arkhe/preflight-ui`
+- **Catálogo de i18n (`pt-BR`):** `@arkhe/i18n-pt-br/catalogs/preflight`
+
+### Execução local (a partir da raiz de `rafael-arkhe/arkhe-chain`)
 
 ```bash
 pnpm --filter @arkhe/preflight-ui... install
