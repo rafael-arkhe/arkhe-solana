@@ -10,6 +10,10 @@ on:
   schedule:
     - cron: '0 0 * * 0' # run every sunday
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   audit:
     runs-on: ubuntu-latest
