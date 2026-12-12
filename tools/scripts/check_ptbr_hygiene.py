@@ -667,10 +667,11 @@ def collect_violations(root: Path, files: list[str]) -> list[Violation]:
             )
 
         suffix = Path(rel).suffix.lower()
+        is_english_mirror = rel.startswith("docs/en/")
         is_html = suffix in HTML_EXTENSIONS
-        is_term_target = suffix in TEXT_TERM_EXTENSIONS
+        is_term_target = suffix in TEXT_TERM_EXTENSIONS and not is_english_mirror
         is_doc_target = rel == "README.md" or (
-            rel.startswith("docs/") and not rel.startswith("docs/en/") and suffix == ".md"
+            rel.startswith("docs/") and not is_english_mirror and suffix == ".md"
         )
 
         if not (is_html or is_term_target or is_doc_target):
