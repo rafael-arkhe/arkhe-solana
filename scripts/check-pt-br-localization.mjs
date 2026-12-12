@@ -16,6 +16,7 @@ const HTML_LANG_TARGETS = [
 const PT_PT_SCAN_ROOTS = [
   'frontend/index.html',
   'frontend/src',
+  'arkhe-preflight-verifier',
 ];
 
 const FORBIDDEN_PT_PT = [
