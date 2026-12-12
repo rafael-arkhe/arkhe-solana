@@ -1,0 +1,86 @@
+import { PublicKey } from '@solana/web3.js';
+
+export type SolanaNetworkId = 'devnet' | 'localnet';
+
+export interface NetworkOption {
+  id: SolanaNetworkId;
+  label: string;
+  shortLabel: string;
+  endpoint: string;
+  explorerClusterParam: string;
+}
+
+const DEFAULT_DEVNET_RPC = 'https://api.devnet.solana.com';
+const DEFAULT_LOCALNET_RPC = 'http://127.0.0.1:8899';
+
+/**
+ * Valid base58 default program ID matching `programs/arkhe-verify/src/lib.rs` (`declare_id!`).
+ * Override via `VITE_ARKHE_PROGRAM_ID` in deployment environments.
+ */
+export const DEFAULT_ARKHE_PROGRAM_ID = 'ArkheVerify11111111111111111111111111111111';
+
+export function getConfiguredDevnetRpc(): string {
+  const fromEnv = import.meta.env.VITE_SOLANA_RPC_URL?.trim();
+  return fromEnv && fromEnv.length > 0 ? fromEnv : DEFAULT_DEVNET_RPC;
+}
+
+export function getNetworkOptions(): Record<SolanaNetworkId, NetworkOption> {
+  return {
+    devnet: {
+      id: 'devnet',
+      label: 'Solana Devnet',
+      shortLabel: 'Devnet',
+      endpoint: getConfiguredDevnetRpc(),
+      explorerClusterParam: '?cluster=devnet',
+    },
+    localnet: {
+      id: 'localnet',
+      label: 'Solana Localnet',
+      shortLabel: 'Localnet',
+      endpoint: DEFAULT_LOCALNET_RPC,
+      explorerClusterParam: '?cluster=custom&customUrl=http%3A%2F%2F127.0.0.1%3A8899',
+    },
+  };
+}
+
+export function getArkheProgramId(): PublicKey {
+  const raw = import.meta.env.VITE_ARKHE_PROGRAM_ID?.trim() || DEFAULT_ARKHE_PROGRAM_ID;
+  try {
+    return new PublicKey(raw);
+  } catch {
+    return new PublicKey(DEFAULT_ARKHE_PROGRAM_ID);
+  }
+}
+
+export function getSolanaExplorerUrl(
+  kind: 'tx' | 'address',
+  value: string,
+  network: SolanaNetworkId
+): string {
+  const options = getNetworkOptions();
+  const suffix = options[network].explorerClusterParam;
+  return `https://explorer.solana.com/${kind}/${value}${suffix}`;
+}
+
+export function truncateAddress(value: string, start = 4, end = 4): string {
+  if (value.length <= start + end + 3) return value;
+  return `${value.slice(0, start)}...${value.slice(-end)}`;
+}
+
+export function bytesToHex(bytes: Uint8Array): string {
+  return Array.from(bytes)
+    .map((b) => b.toString(16).padStart(2, '0'))
+    .join('');
+}
+
+export function hexToBytes(hex: string): Uint8Array {
+  const cleaned = hex.trim().replace(/^0x/i, '');
+  if (cleaned.length === 0 || cleaned.length % 2 !== 0 || !/^[0-9a-fA-F]+$/.test(cleaned)) {
+    throw new Error('Hash hexadecimal inválido. Informe um valor par em formato hexadecimal (ex.: 64 caracteres para BLAKE3).');
+  }
+  const out = new Uint8Array(cleaned.length / 2);
+  for (let i = 0; i < out.length; i++) {
+    out[i] = parseInt(cleaned.slice(i * 2, i * 2 + 2), 16);
+  }
+  return out;
+}

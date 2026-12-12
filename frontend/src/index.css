@@ -2,23 +2,82 @@
 @tailwind components;
 @tailwind utilities;
 
+@layer base {
+  html,
+  body {
+    background-color: #0c1323;
+    color: #dce2f9;
+    font-family: 'Inter', system-ui, -apple-system, sans-serif;
+  }
+}
+
 @layer utilities {
-    .dot-matrix {
-      background-image: radial-gradient(rgba(255, 255, 255, 0.05) 1px, transparent 1px);
-      background-size: 24px 24px;
-    }
-    .custom-scrollbar::-webkit-scrollbar {
-      width: 4px;
-      height: 4px;
-    }
-    .custom-scrollbar::-webkit-scrollbar-track {
-      background: rgba(7, 14, 30, 0.6);
-    }
-    .custom-scrollbar::-webkit-scrollbar-thumb {
-      background: rgba(153, 69, 255, 0.3);
-      border-radius: 2px;
-    }
-    .custom-scrollbar::-webkit-scrollbar-thumb:hover {
-      background: rgba(0, 240, 255, 0.5);
-    }
+  .dot-matrix {
+    background-color: #0c1323;
+    background-image: radial-gradient(rgba(151, 141, 161, 0.14) 1px, transparent 1px);
+    background-size: 16px 16px;
+  }
+
+  .custom-scrollbar::-webkit-scrollbar {
+    width: 4px;
+    height: 4px;
+  }
+
+  .custom-scrollbar::-webkit-scrollbar-track {
+    background: rgba(7, 14, 30, 0.6);
+  }
+
+  .custom-scrollbar::-webkit-scrollbar-thumb {
+    background: rgba(153, 69, 255, 0.35);
+    border-radius: 2px;
+  }
+
+  .custom-scrollbar::-webkit-scrollbar-thumb:hover {
+    background: rgba(0, 219, 233, 0.55);
+  }
+}
+
+/* Solana Wallet Adapter button & modal dark theme overrides */
+.arkhe-wallet-btn.wallet-adapter-button-trigger,
+.wallet-adapter-button.wallet-adapter-button-trigger {
+  background-color: #7c3aed !important;
+  color: #ede0ff !important;
+  border-radius: 0.5rem !important;
+  height: 36px !important;
+  padding: 0 14px !important;
+  font-family: 'JetBrains Mono', monospace !important;
+  font-size: 12px !important;
+  font-weight: 500 !important;
+  line-height: 16px !important;
+  border: 1px solid rgba(216, 185, 255, 0.25) !important;
+  transition: background-color 150ms ease, border-color 150ms ease !important;
+}
+
+.arkhe-wallet-btn.wallet-adapter-button-trigger:hover,
+.wallet-adapter-button.wallet-adapter-button-trigger:not([disabled]):hover {
+  background-color: #6d28d9 !important;
+  border-color: rgba(216, 185, 255, 0.45) !important;
+}
+
+.wallet-adapter-modal-wrapper {
+  background-color: #141b2c !important;
+  border: 1px solid #4c4355 !important;
+  color: #dce2f9 !important;
+  border-radius: 0.75rem !important;
+}
+
+.wallet-adapter-modal-title {
+  font-family: 'Space Grotesk', sans-serif !important;
+  color: #dce2f9 !important;
+}
+
+.wallet-adapter-modal-list .wallet-adapter-button {
+  background-color: #181f30 !important;
+  border: 1px solid #4c4355 !important;
+  border-radius: 0.5rem !important;
+  margin-bottom: 0.5rem !important;
+}
+
+.wallet-adapter-modal-list .wallet-adapter-button:hover {
+  background-color: #232a3b !important;
 }

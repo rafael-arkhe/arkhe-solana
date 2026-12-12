@@ -1,654 +1,319 @@
-
-
-
-import { useState, useEffect } from 'react';
-
-const mockRegistrationData = {
-  user: {
-    avatarUrl: 'https://i.pravatar.cc/150?u=alice'
-  },
-  claims: [
-    { label: "Creator (Owner)", value: "0xAlice.sol (ed25519)", valid: true },
-    { label: "Created Date", value: "2024-10-24T18:42:09Z", valid: true },
-    { label: "Software Agent", value: "Arkhe Provenance Engine v2", valid: true },
-    { label: "AI Model Used", value: "Anthropic Claude 3.5 Sonnet", valid: true },
-    { label: "Generative Action", value: "Text-to-Image / Prompt", valid: true },
-    { label: "Licensing", value: "CC-BY-NC 4.0 / Arkhe Web3", valid: true }
-  ],
-  models: [
-    { id: "gpt4", name: "OpenAI GPT-4o", type: "LLM / Text", active: false },
-    { id: "claude3", name: "Anthropic Claude 3.5 Sonnet", type: "LLM / Text", active: true },
-    { id: "midjourney", name: "Midjourney v6", type: "Diffusion / Image", active: false },
-    { id: "sora", name: "OpenAI Sora", type: "Diffusion / Video", active: false }
-  ]
-};
+import { useMemo, useState, type ChangeEvent, type FormEvent } from 'react';
+import { useWallet } from '@solana/wallet-adapter-react';
+import {
+  Upload,
+  Cpu,
+  ShieldCheck,
+  FileCode2,
+  Loader2,
+  AlertCircle,
+  CheckCircle2,
+  Send,
+} from 'lucide-react';
+import { computeHash } from '../gpu/hash';
+import { buildAnchorRecordTx, deriveWorkPda } from '../anchor/client';
+import { bytesToHex, getArkheProgramId } from '../solana/config';
+import { useSolanaWorkspace } from '../solana/SolanaWorkspaceContext';
+import { ActivityFeedPanel } from '../components/ActivityFeedPanel';
+import { ConnectWalletBanner } from '../components/WalletPromptBanner';
 
 export default function WorkRegistrationC2Pa() {
-  const [data, setData] = useState<typeof mockRegistrationData | null>(null);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
+  const { connected, publicKey } = useWallet();
+  const { executeAnchorTransaction } = useSolanaWorkspace();
 
-  useEffect(() => {
-    const fetchData = async () => {
-      try {
-        setLoading(true);
-        await new Promise(resolve => setTimeout(resolve, 1000));
-        setData(mockRegistrationData);
-      } catch (err) {
-        setError('Falha ao carregar os dados do painel');
-      } finally {
-        setLoading(false);
+  const [selectedFileName, setSelectedFileName] = useState<string | null>(null);
+  const [selectedFileSize, setSelectedFileSize] = useState<number | null>(null);
+  const [textPayload, setTextPayload] = useState('');
+  const [isHashing, setIsHashing] = useState(false);
+  const [hashBytes, setHashBytes] = useState<Uint8Array | null>(null);
+  const [hashBackend, setHashBackend] = useState<string | null>(null);
+  const [hashTimeMs, setHashTimeMs] = useState<number | null>(null);
+  const [hashError, setHashError] = useState<string | null>(null);
+
+  const [metadataUri, setMetadataUri] = useState('');
+  const [submitError, setSubmitError] = useState<string | null>(null);
+  const [isSubmitting, setIsSubmitting] = useState(false);
+  const [lastSignature, setLastSignature] = useState<string | null>(null);
+
+  const hashHex = useMemo(() => (hashBytes ? bytesToHex(hashBytes) : ''), [hashBytes]);
+
+  const derivedPda = useMemo(() => {
+    if (!hashBytes) return null;
+    try {
+      const [pda, bump] = deriveWorkPda(hashBytes, getArkheProgramId());
+      return { address: pda.toBase58(), bump };
+    } catch {
+      return null;
+    }
+  }, [hashBytes]);
+
+  const runHash = async (bytes: Uint8Array, label: string) => {
+    setIsHashing(true);
+    setHashError(null);
+    setSubmitError(null);
+    try {
+      const result = await computeHash(bytes);
+      setHashBytes(result.hash);
+      setHashBackend(result.backend);
+      setHashTimeMs(result.timeMs);
+      setSelectedFileName(label);
+      setSelectedFileSize(bytes.byteLength);
+    } catch (err) {
+      setHashError(
+        err instanceof Error ? err.message : 'Falha ao calcular resumo BLAKE3 no navegador.'
+      );
+    } finally {
+      setIsHashing(false);
+    }
+  };
+
+  const handleFileChange = async (event: ChangeEvent<HTMLInputElement>) => {
+    const file = event.target.files?.[0];
+    if (!file) return;
+    const buffer = await file.arrayBuffer();
+    await runHash(new Uint8Array(buffer), file.name);
+  };
+
+  const handleHashText = async () => {
+    if (!textPayload.trim()) {
+      setHashError('Informe um conteúdo de texto ou selecione um arquivo para gerar o hash BLAKE3.');
+      return;
+    }
+    const bytes = new TextEncoder().encode(textPayload);
+    await runHash(bytes, 'Payload textual (UTF-8)');
+  };
+
+  const handleSubmit = async (event: FormEvent) => {
+    event.preventDefault();
+    setSubmitError(null);
+    setLastSignature(null);
+
+    if (!connected || !publicKey) {
+      setSubmitError('Conecte sua carteira Solana antes de assinar a transação anchorRecord.');
+      return;
+    }
+    if (!hashBytes) {
+      setSubmitError('Selecione um arquivo ou calcule o resumo BLAKE3 antes de ancorar.');
+      return;
+    }
+    const trimmedUri = metadataUri.trim();
+    if (!trimmedUri) {
+      setSubmitError('Informe uma URI de metadados C2PA válida (ex.: ipfs://... ou https://...).');
+      return;
+    }
+
+    setIsSubmitting(true);
+    try {
+      const result = await executeAnchorTransaction({
+        instruction: 'anchorRecord',
+        summary: `Ancoragem BLAKE3 0x${hashHex.slice(0, 10)}... · ${trimmedUri}`,
+        buildTransaction: async () => {
+          const { transaction } = await buildAnchorRecordTx({
+            authority: publicKey,
+            recordHash: hashBytes,
+            metadataUri: trimmedUri,
+          });
+          return transaction;
+        },
+        onConfirmed: (sig) => {
+          setLastSignature(sig);
+        },
+      });
+      if (!result) {
+        setSubmitError(
+          'A transação não foi confirmada. Consulte o painel Atividade Anchor & RPC ao lado para detalhes ou tentar novamente.'
+        );
       }
-    };
-    fetchData();
-  }, []);
-
-  if (loading) {
-    return (
-      <div className="flex h-screen items-center justify-center bg-surface text-on-surface">
-        <div className="animate-spin rounded-full h-32 w-32 border-t-2 border-b-2 border-primary"></div>
-      </div>
-    );
-  }
-
-  if (error) {
-    return (
-      <div className="flex h-screen items-center justify-center bg-surface text-error">
-        <p className="text-xl font-bold">{error}</p>
-      </div>
-    );
-  }
-
-  if (!data) return null;
+    } finally {
+      setIsSubmitting(false);
+    }
+  };
 
   return (
+    <div className="flex flex-col lg:flex-row gap-5 items-start">
+      {/* Left Column (65%): BLAKE3 Hashing + Anchor Record Form */}
+      <section className="w-full lg:w-[65%] flex flex-col gap-4 min-w-0">
+        <div className="bg-surface-container-low border border-outline-variant rounded-xl p-5 sm:p-6">
+          <h1 className="font-headline-md text-2xl font-semibold text-on-surface tracking-tight">
+            Registrar Obra e Ancorar Proveniência
+          </h1>
+          <p className="text-xs sm:text-sm text-on-surface-variant mt-1">
+            Calcule o resumo criptográfico BLAKE3 localmente (WebGPU / WASM) e registre o PDA
+            determinístico no programa <code className="font-code-sm text-primary">arkhe_verify</code>{' '}
+            via <code className="font-code-sm text-tertiary">anchorRecord</code>.
+          </p>
+        </div>
 
-    <div className="bg-surface text-on-surface antialiased dot-matrix min-h-screen selection:bg-primary-container selection:text-on-primary-container font-body-md overflow-x-hidden">
-{/* TOP APP BAR (Shared Component: TopNavBar) */}
-<header className="bg-surface-container-lowest/80 backdrop-blur-md dark:bg-surface-container-lowest/80 text-primary dark:text-primary docked full-width top-0 z-50 sticky border-b border-outline-variant/30 shadow-[0_0_24px_-4px_rgba(153,69,255,0.15)]">
-<div className="w-full px-6 flex justify-between items-center h-14 border-b border-outline-variant/20">
-{/* Brand & Protocol Architecture Logo */}
-<div className="flex items-center gap-6">
-<a className="text-headline-sm font-headline-sm font-bold tracking-tight text-on-surface dark:text-on-surface flex items-center gap-2 group" href="#dashboard">
-<div className="w-7 h-7 rounded-sm bg-gradient-to-br from-primary-container via-surface-container-high to-tertiary flex items-center justify-center p-[1px] shadow-[0_0_12px_rgba(153,69,255,0.4)]">
-<div className="w-full h-full bg-surface-container-lowest flex items-center justify-center">
-<span className="material-symbols-outlined text-tertiary text-lg" data-icon="deployed_code">deployed_code</span>
-</div>
-</div>
-<span>ARKHE // ARQUITETURA DO PROTOCOLO</span>
-</a>
-{/* Desktop Navigation Clusters */}
-<nav className="hidden md:flex items-center gap-5 ml-4 font-headline-sm text-headline-sm">
-<a className="text-on-surface-variant hover:text-on-surface transition-colors pb-1 hover:border-tertiary/50 hover:text-tertiary transition-colors duration-150" href="#architecture">Arquitetura</a>
-<a className="text-tertiary border-b-2 border-tertiary font-semibold pb-1" href="#telemetry">Telemetria</a>
-<a className="text-on-surface-variant hover:text-on-surface transition-colors pb-1 hover:border-tertiary/50 hover:text-tertiary transition-colors duration-150" href="#inspectors">Inspetores</a>
-<a className="text-on-surface-variant hover:text-on-surface transition-colors pb-1 hover:border-tertiary/50 hover:text-tertiary transition-colors duration-150" href="#terminal">Terminal</a>
-<a className="text-on-surface-variant hover:text-on-surface transition-colors pb-1 hover:border-tertiary/50 hover:text-tertiary transition-colors duration-150" href="#sdks">SDKs</a>
-</nav>
-</div>
-{/* Trailing Action Clustered Tools */}
-<div className="flex items-center gap-3">
-{/* Search bar on right */}
-<div className="relative hidden lg:block w-64">
-<div className="absolute inset-y-0 left-0 pl-2.5 flex items-center pointer-events-none text-outline">
-<span className="material-symbols-outlined text-sm" data-icon="search">search</span>
-</div>
-<input className="w-full bg-surface-container-lowest border border-outline-variant/40 rounded-lg pl-8 pr-10 py-1 text-code-sm font-code-sm text-on-surface placeholder:text-outline/70 focus:outline-none focus:border-tertiary focus:ring-1 focus:ring-tertiary transition-all" placeholder="Buscar BLAKE3 / Mint / PDA..." type="text"/>
-<span className="absolute right-2 top-1.5 px-1 py-0.5 rounded border border-outline-variant/50 text-[10px] font-code-sm text-outline">⌘K</span>
-</div>
-{/* Latency Pill */}
-<div className="hidden sm:flex items-center gap-1.5 px-2.5 py-1 rounded bg-surface-container border border-outline-variant/30 text-code-sm font-code-sm text-secondary">
-<span className="w-1.5 h-1.5 rounded-full bg-secondary-fixed animate-ping"></span>
-<span>Devnet: 284ms</span>
-</div>
-{/* Trailing Action Icons */}
-<div className="flex items-center gap-1">
-<button className="p-1.5 rounded hover:bg-surface-container-highest text-on-surface-variant hover:text-on-surface transition-colors" title="Terminal Integrado">
-<span className="material-symbols-outlined text-lg" data-icon="terminal">terminal</span>
-</button>
-<button className="p-1.5 rounded hover:bg-surface-container-highest text-on-surface-variant hover:text-on-surface transition-colors" title="Yellowstone Hub">
-<span className="material-symbols-outlined text-lg" data-icon="hub">hub</span>
-</button>
-<button className="p-1.5 rounded hover:bg-surface-container-highest text-on-surface-variant hover:text-on-surface transition-colors" title="Configurações">
-<span className="material-symbols-outlined text-lg" data-icon="settings">settings</span>
-</button>
-</div>
-{/* Solana Wallet Adapter Indicator Button (Phantom / Solflare Connected) */}
-<div className="flex items-center gap-2 pl-2 border-l border-outline-variant/40">
-<div className="flex items-center gap-2 px-3 py-1 rounded bg-surface-container-high border border-primary/30 shadow-[0_0_16px_-4px_rgba(153,69,255,0.3)]">
-<div className="relative flex items-center justify-center">
-<span className="w-2 h-2 rounded-full bg-secondary-fixed"></span>
-<span className="absolute w-2 h-2 rounded-full bg-secondary-fixed animate-ping opacity-75"></span>
-</div>
-<span className="text-code-sm font-code-sm text-on-surface font-medium tracking-tight">4xNm...89Kz</span>
-<span className="px-1 py-0.5 rounded bg-primary-container/20 text-primary text-[10px] font-label-sm uppercase">SOL</span>
-</div>
-{/* Operator Avatar */}
-<img className="w-7 h-7 rounded border border-outline-variant/50 object-cover" data-alt="Technical avatar portrait of a Solana validator operator and systems architect with dark carbon cybernetic visor and subtle electric purple rim lighting reflecting on obsidian glass backdrop." src={data.user.avatarUrl}/>
-</div>
-</div>
-</div>
-</header>
-{/* APP WORKSPACE BODY */}
-<div className="flex">
-{/* COMPACT SIDE NAV BAR (Shared Component: SideNavBar) */}
-<aside className="bg-surface-container-low/90 backdrop-blur-xl dark:bg-surface-container-low/90 text-primary dark:text-primary fixed top-14 left-0 h-[calc(100vh-3.5rem)] w-64 z-40 flex flex-col justify-between border-r border-outline-variant/30 shadow-[4px_0_24px_-4px_rgba(0,0,0,0.5)]">
-<div className="flex flex-col h-full p-3 gap-2">
-{/* Header Subsystem Section */}
-<div className="px-3 py-2 border-b border-outline-variant/20 mb-1">
-<div className="flex items-center justify-between">
-<span className="text-label-md font-label-md tracking-wider text-outline uppercase">RASTREADOR DE SUBSISTEMAS</span>
-<span className="material-symbols-outlined text-sm text-tertiary" data-icon="shield">shield</span>
-</div>
-<p className="text-code-sm font-code-sm text-on-surface-variant/80 mt-0.5">v0.9.4-rc3 // MAINNET-BETA</p>
-</div>
-{/* Navigation Tabs Hierarchy */}
-<nav className="flex flex-col gap-1">
-{/* Active: Pipeline DAG (Dashboard intent mapping directly to system pipeline) */}
-<a className="flex items-center gap-3 px-3 py-2 rounded bg-surface-container-highest text-secondary border-l-2 border-secondary font-medium shadow-[0_0_12px_-2px_rgba(0,236,145,0.2)]" href="#pipeline">
-<span className="material-symbols-outlined text-lg" data-icon="account_tree">account_tree</span>
-<span className="text-label-md font-label-md">Pipeline DAG</span>
-</a>
-<a className="flex items-center gap-3 px-3 py-2 rounded text-on-surface-variant hover:text-on-surface hover:bg-surface-container transition-colors" href="#kernel">
-<span className="material-symbols-outlined text-lg" data-icon="memory">memory</span>
-<span className="text-label-md font-label-md">Kernel &amp; Solana</span>
-</a>
-<a className="flex items-center gap-3 px-3 py-2 rounded text-on-surface-variant hover:text-on-surface hover:bg-surface-container transition-colors" href="#geyser">
-<span className="material-symbols-outlined text-lg" data-icon="dataset">dataset</span>
-<span className="text-label-md font-label-md">Yellowstone Geyser</span>
-</a>
-<a className="flex items-center gap-3 px-3 py-2 rounded text-on-surface-variant hover:text-on-surface hover:bg-surface-container transition-colors" href="#c2pa">
-<span className="material-symbols-outlined text-lg" data-icon="verified">verified</span>
-<span className="text-label-md font-label-md">Motor WASM C2PA</span>
-</a>
-<a className="flex items-center gap-3 px-3 py-2 rounded text-on-surface-variant hover:text-on-surface hover:bg-surface-container transition-colors" href="#eas">
-<span className="material-symbols-outlined text-lg" data-icon="link">link</span>
-<span className="text-label-md font-label-md">Atestações EAS</span>
-</a>
-<a className="flex items-center gap-3 px-3 py-2 rounded text-on-surface-variant hover:text-on-surface hover:bg-surface-container transition-colors" href="#pay-sh">
-<span className="material-symbols-outlined text-lg" data-icon="payments">payments</span>
-<span className="text-label-md font-label-md">Trilhos Pay.sh x402</span>
-</a>
-</nav>
-{/* CTA Action in SideNav */}
-<div className="mt-4 px-2">
-<button className="w-full py-2 px-3 rounded bg-primary-container text-on-primary-container text-label-md font-label-md uppercase tracking-wider flex items-center justify-center gap-2 shadow-[0_0_16px_rgba(153,69,255,0.35)] hover:border-tertiary/50 hover:text-tertiary transition-colors duration-150 active:scale-[0.99]">
-<span className="material-symbols-outlined text-sm" data-icon="data_object">data_object</span>
-<span>Inspecionar Vetor de Estado</span>
-</button>
-</div>
-{/* Spacer */}
-<div className="flex-1"></div>
-{/* Footer Secondary Spec Links in SideBar */}
-<div className="pt-3 border-t border-outline-variant/20 flex flex-col gap-1">
-<a className="flex items-center gap-2.5 px-3 py-1.5 rounded text-code-sm font-code-sm text-outline hover:text-on-surface transition-colors" href="#docs">
-<span className="material-symbols-outlined text-base" data-icon="menu_book">menu_book</span>
-<span>Especificação</span>
-</a>
-<a className="flex items-center gap-2.5 px-3 py-1.5 rounded text-code-sm font-code-sm text-outline hover:text-on-surface transition-colors" href="#geyser-stream">
-<span className="material-symbols-outlined text-base text-secondary" data-icon="sensors">sensors</span>
-<span className="flex items-center gap-2">
-              Stream Geyser ao Vivo
-              <span className="w-1.5 h-1.5 rounded-full bg-secondary"></span>
-</span>
-</a>
-</div>
-</div>
-</aside>
-{/* MAIN ENGINE CANVAS (High Precision Creator Dashboard) */}
-<main className="ml-64 flex-1 pb-16 pt-5 px-6 lg:px-8 max-w-[1780px]">
-{/* SUB-HEADER / ACTIONS MATRIX */}
-<section className="mb-6 flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4 pb-4 border-b border-outline-variant/20">
-<div>
-<div className="flex items-center gap-3">
-<span className="px-2 py-0.5 rounded bg-primary-container/20 border border-primary/30 text-primary text-label-sm font-label-sm uppercase tracking-wider">
-              MATRIZ DE AUTORIDADE // NEXT.JS 15 (AUTH)
-            </span>
-<span className="text-code-sm font-code-sm text-outline">PDA: ark7..90Xw</span>
-</div>
-<h1 className="text-headline-lg font-headline-lg text-on-surface mt-1 tracking-tight flex items-center gap-3">
-            Motor de Atestação e Royalties para Criadores
-            <span className="px-2.5 py-0.5 rounded-full bg-secondary/10 border border-secondary/30 text-secondary text-label-sm font-label-sm tracking-wider uppercase flex items-center gap-1.5">
-<span className="w-1.5 h-1.5 rounded-full bg-secondary"></span>
-              Ingestão Geyser ao Vivo
-            </span>
-</h1>
-</div>
-{/* Quick Primary Action Triggers */}
-<div className="flex flex-wrap items-center gap-2.5">
-<button className="px-3.5 py-2 rounded bg-surface-container-high border border-outline-variant/40 hover:border-tertiary text-on-surface text-label-md font-label-md uppercase tracking-wider flex items-center gap-2 transition-all duration-150">
-<span className="material-symbols-outlined text-tertiary text-base" data-icon="electric_bolt">electric_bolt</span>
-<span>Criar Blink de Royalty</span>
-</button>
-<button className="px-4 py-2 rounded bg-primary-container text-on-primary-container font-medium text-label-md font-label-md uppercase tracking-wider flex items-center gap-2 shadow-[0_0_20px_-2px_rgba(153,69,255,0.45)] hover:border-tertiary hover:brightness-110 active:scale-[0.98] transition-all duration-150">
-<span className="material-symbols-outlined text-base" data-icon="add_circle">add_circle</span>
-<span>Registrar Nova Obra</span>
-</button>
-</div>
-</section>
-{/* TOP METRIC CARDS (Bento Grid 4 Columns) */}
-<section className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 mb-6">
-{/* Metric 1: Obras Atestadas */}
-<div className="bg-surface-container-low/85 backdrop-blur-xl border border-outline-variant/30 rounded p-4 relative overflow-hidden shadow-[0_0_20px_-4px_rgba(0,0,0,0.4)]">
-<div className="flex justify-between items-start">
-<span className="text-label-sm font-label-sm text-outline tracking-wider uppercase">Obras Registradas &amp; Hash C2PA</span>
-<span className="material-symbols-outlined text-primary text-xl" data-icon="verified_user">verified_user</span>
-</div>
-<div className="mt-3 flex items-baseline gap-3">
-<span className="text-display-lg font-display-lg text-on-surface tracking-tight">1,482</span>
-<span className="text-label-sm font-label-sm text-secondary font-medium">+14 este ciclo</span>
-</div>
-<div className="mt-3 flex items-center justify-between text-code-sm font-code-sm text-outline border-t border-outline-variant/20 pt-2">
-<span>Manifestos WASM v2.1</span>
-<span className="text-on-surface-variant font-medium">100% C2PA Válido</span>
-</div>
-<div className="absolute -right-6 -bottom-6 w-24 h-24 bg-primary-container/10 rounded-full blur-2xl pointer-events-none"></div>
-</div>
-{/* Metric 2: Volume de Royalties USDC via Token-2022 Transfer Hooks */}
-<div className="bg-surface-container-low/85 backdrop-blur-xl border border-outline-variant/30 rounded p-4 relative overflow-hidden shadow-[0_0_20px_-4px_rgba(0,0,0,0.4)]">
-<div className="flex justify-between items-start">
-<span className="text-label-sm font-label-sm text-outline tracking-wider uppercase">Royalties Token-2022 (USDC)</span>
-<span className="material-symbols-outlined text-secondary text-xl" data-icon="currency_exchange">currency_exchange</span>
-</div>
-<div className="mt-3 flex items-baseline gap-2">
-<span className="text-display-lg font-display-lg text-secondary tracking-tight">$84,290.40</span>
-<span className="text-code-sm font-code-sm text-outline">USDC</span>
-</div>
-<div className="mt-3 flex items-center justify-between text-code-sm font-code-sm text-outline border-t border-outline-variant/20 pt-2">
-<span>Transfer Hook: <code className="text-primary">hook_91a0..</code></span>
-<span className="text-secondary font-medium">Liquidação Instantânea por Época</span>
-</div>
-<div className="absolute -right-6 -bottom-6 w-24 h-24 bg-secondary/10 rounded-full blur-2xl pointer-events-none"></div>
-</div>
-{/* Metric 3: Yellowstone Geyser Streams */}
-<div className="bg-surface-container-low/85 backdrop-blur-xl border border-outline-variant/30 rounded p-4 relative overflow-hidden shadow-[0_0_20px_-4px_rgba(0,0,0,0.4)]">
-<div className="flex justify-between items-start">
-<span className="text-label-sm font-label-sm text-outline tracking-wider uppercase">Ingestão Yellowstone Geyser</span>
-<div className="flex items-center gap-1">
-<span className="w-2 h-2 rounded-full bg-secondary animate-pulse"></span>
-<span className="text-[10px] font-code-sm text-secondary uppercase">gRPC OK</span>
-</div>
-</div>
-<div className="mt-3 flex items-baseline gap-2">
-<span className="text-display-lg font-display-lg text-tertiary tracking-tight">4.2k</span>
-<span className="text-code-sm font-code-sm text-outline">eventos/s</span>
-</div>
-<div className="mt-3 flex items-center justify-between text-code-sm font-code-sm text-outline border-t border-outline-variant/20 pt-2">
-<span>Latência Sub-slot</span>
-<span className="text-tertiary font-code-sm">18,4ms média</span>
-</div>
-<div className="absolute -right-6 -bottom-6 w-24 h-24 bg-tertiary/10 rounded-full blur-2xl pointer-events-none"></div>
-</div>
-{/* Metric 4: EAS Ethereum Dual-Attestations */}
-<div className="bg-surface-container-low/85 backdrop-blur-xl border border-outline-variant/30 rounded p-4 relative overflow-hidden shadow-[0_0_20px_-4px_rgba(0,0,0,0.4)]">
-<div className="flex justify-between items-start">
-<span className="text-label-sm font-label-sm text-outline tracking-wider uppercase">Atestação Cross-Chain EAS</span>
-<span className="material-symbols-outlined text-outline text-xl" data-icon="link_2">stethoscope_arrow</span>
-</div>
-<div className="mt-3 flex items-baseline gap-2">
-<span className="text-display-lg font-display-lg text-on-surface tracking-tight">892</span>
-<span className="text-code-sm font-code-sm text-outline">schema UID</span>
-</div>
-<div className="mt-3 flex items-center justify-between text-code-sm font-code-sm text-outline border-t border-outline-variant/20 pt-2">
-<span>Ethereum Sepolia / Base</span>
-<span className="text-secondary font-medium">Sincronia Dual-Merkle</span>
-</div>
-<div className="absolute -right-6 -bottom-6 w-24 h-24 bg-surface-container-highest/40 rounded-full blur-2xl pointer-events-none"></div>
-</div>
-</section>
-{/* DUAL COLUMN WORKSPACE: RECENT WORKS & MMR GRAPH */}
-<div className="grid grid-cols-1 xl:grid-cols-12 gap-6 mb-6">
-{/* LEFT 8 COLS: Recent Works with C2PA Badges & BLAKE3 Hashes */}
-<div className="xl:col-span-8 bg-surface-container-low/90 backdrop-blur-xl border border-outline-variant/30 rounded p-5 flex flex-col justify-between">
-<div>
-<div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3 border-b border-outline-variant/20 mb-4">
-<div>
-<h2 className="text-headline-md font-headline-md text-on-surface flex items-center gap-2">
-<span className="material-symbols-outlined text-tertiary text-lg" data-icon="grid_view">grid_view</span>
-                  Registro de Obras C2PA &amp; Licenças On-Chain
-                </h2>
-<p className="text-body-sm font-body-sm text-on-surface-variant">Manifestos criptográficos com BLAKE3 e ganchos de transferência Token-2022</p>
-</div>
-<div className="flex items-center gap-2">
-<span className="text-code-sm font-code-sm text-outline">Filtro:</span>
-<span className="px-2 py-0.5 rounded bg-surface-container-high border border-outline-variant/30 text-code-sm font-code-sm text-on-surface">Todos (1,482)</span>
-<button className="p-1 rounded bg-surface-container hover:bg-surface-container-highest text-outline hover:text-on-surface">
-<span className="material-symbols-outlined text-sm" data-icon="filter_list">filter_list</span>
-</button>
-</div>
-</div>
-{/* Bento Mini Grid of Works */}
-<div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
-{/* Work Card 1 */}
-<div className="p-3.5 rounded bg-surface-container/70 border border-outline-variant/25 hover:border-tertiary/40 transition-all group">
-<div className="flex items-start justify-between gap-2 mb-2">
-<div className="flex items-center gap-2">
-<span className="w-2 h-2 rounded-full bg-secondary-fixed"></span>
-<h3 className="text-headline-sm font-headline-sm text-on-surface group-hover:text-tertiary transition-colors">Neural Latent Topography #042</h3>
-</div>
-<span className="px-1.5 py-0.5 rounded bg-secondary/10 border border-secondary/30 text-secondary text-label-sm font-label-sm uppercase">C2PA VÁLIDO</span>
-</div>
-<p className="text-code-sm font-code-sm text-outline truncate mb-2.5">
-                  BLAKE3: <span className="text-on-surface-variant">e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855</span>
-</p>
-<div className="grid grid-cols-2 gap-2 text-code-sm font-code-sm bg-surface-container-lowest/80 p-2 rounded border border-outline-variant/20 mb-3">
-<div>
-<span className="text-outline block text-[10px]">SPL TOKEN-2022 MINT</span>
-<span className="text-primary font-medium">9g8P...21Wa</span>
-</div>
-<div>
-<span className="text-outline block text-[10px]">HOOK FEE LIQUIDADA</span>
-<span className="text-secondary font-medium">4.20% ($124.80)</span>
-</div>
-</div>
-<div className="flex items-center justify-between pt-2 border-t border-outline-variant/15 text-code-sm font-code-sm">
-<span className="text-outline">WormGraph MMR: #40,192</span>
-<div className="flex items-center gap-2">
-<a className="text-tertiary hover:underline flex items-center gap-0.5" href="#view">
-<span>Inspecionar</span>
-<span className="material-symbols-outlined text-xs" data-icon="arrow_outward">arrow_outward</span>
-</a>
-</div>
-</div>
-</div>
-{/* Work Card 2 */}
-<div className="p-3.5 rounded bg-surface-container/70 border border-outline-variant/25 hover:border-tertiary/40 transition-all group">
-<div className="flex items-start justify-between gap-2 mb-2">
-<div className="flex items-center gap-2">
-<span className="w-2 h-2 rounded-full bg-secondary-fixed"></span>
-<h3 className="text-headline-sm font-headline-sm text-on-surface group-hover:text-tertiary transition-colors">Quantum Entropy Soundscapes</h3>
-</div>
-<span className="px-1.5 py-0.5 rounded bg-secondary/10 border border-secondary/30 text-secondary text-label-sm font-label-sm uppercase">C2PA VÁLIDO</span>
-</div>
-<p className="text-code-sm font-code-sm text-outline truncate mb-2.5">
-                  BLAKE3: <span className="text-on-surface-variant">5d41402abc4b2a76b9719d911017c592b04f7b4e99f018e69888ff5cb86b7bf4</span>
-</p>
-<div className="grid grid-cols-2 gap-2 text-code-sm font-code-sm bg-surface-container-lowest/80 p-2 rounded border border-outline-variant/20 mb-3">
-<div>
-<span className="text-outline block text-[10px]">SPL TOKEN-2022 MINT</span>
-<span className="text-primary font-medium">B3v1...78Kc</span>
-</div>
-<div>
-<span className="text-outline block text-[10px]">HOOK FEE LIQUIDADA</span>
-<span className="text-secondary font-medium">5.00% ($310.50)</span>
-</div>
-</div>
-<div className="flex items-center justify-between pt-2 border-t border-outline-variant/15 text-code-sm font-code-sm">
-<span className="text-outline">WormGraph MMR: #40,191</span>
-<div className="flex items-center gap-2">
-<a className="text-tertiary hover:underline flex items-center gap-0.5" href="#view">
-<span>Inspecionar</span>
-<span className="material-symbols-outlined text-xs" data-icon="arrow_outward">arrow_outward</span>
-</a>
-</div>
-</div>
-</div>
-{/* Work Card 3 */}
-<div className="p-3.5 rounded bg-surface-container/70 border border-outline-variant/25 hover:border-tertiary/40 transition-all group">
-<div className="flex items-start justify-between gap-2 mb-2">
-<div className="flex items-center gap-2">
-<span className="w-2 h-2 rounded-full bg-secondary-fixed"></span>
-<h3 className="text-headline-sm font-headline-sm text-on-surface group-hover:text-tertiary transition-colors">Autonomous Agent Prompt Trace</h3>
-</div>
-<span className="px-1.5 py-0.5 rounded bg-secondary/10 border border-secondary/30 text-secondary text-label-sm font-label-sm uppercase">C2PA VÁLIDO</span>
-</div>
-<p className="text-code-sm font-code-sm text-outline truncate mb-2.5">
-                  BLAKE3: <span className="text-on-surface-variant">7f83b1657ff1fc53b92dc18148a1d65dfc2d4b1fa3d677284addd200126d9069</span>
-</p>
-<div className="grid grid-cols-2 gap-2 text-code-sm font-code-sm bg-surface-container-lowest/80 p-2 rounded border border-outline-variant/20 mb-3">
-<div>
-<span className="text-outline block text-[10px]">SPL TOKEN-2022 MINT</span>
-<span className="text-primary font-medium">4mKp...99Zp</span>
-</div>
-<div>
-<span className="text-outline block text-[10px]">HOOK FEE LIQUIDADA</span>
-<span className="text-secondary font-medium">3.50% ($88.20)</span>
-</div>
-</div>
-<div className="flex items-center justify-between pt-2 border-t border-outline-variant/15 text-code-sm font-code-sm">
-<span className="text-outline">WormGraph MMR: #40,188</span>
-<div className="flex items-center gap-2">
-<a className="text-tertiary hover:underline flex items-center gap-0.5" href="#view">
-<span>Inspecionar</span>
-<span className="material-symbols-outlined text-xs" data-icon="arrow_outward">arrow_outward</span>
-</a>
-</div>
-</div>
-</div>
-{/* Work Card 4 */}
-<div className="p-3.5 rounded bg-surface-container/70 border border-outline-variant/25 hover:border-tertiary/40 transition-all group">
-<div className="flex items-start justify-between gap-2 mb-2">
-<div className="flex items-center gap-2">
-<span className="w-2 h-2 rounded-full bg-secondary-fixed"></span>
-<h3 className="text-headline-sm font-headline-sm text-on-surface group-hover:text-tertiary transition-colors">DeFi Protocol Whitepaper Infographic</h3>
-</div>
-<span className="px-1.5 py-0.5 rounded bg-secondary/10 border border-secondary/30 text-secondary text-label-sm font-label-sm uppercase">C2PA VÁLIDO</span>
-</div>
-<p className="text-code-sm font-code-sm text-outline truncate mb-2.5">
-                  BLAKE3: <span className="text-on-surface-variant">ca978112ca1bbdcafac231b39a23dc4da786eff8147c4e72b9807785afee48bb</span>
-</p>
-<div className="grid grid-cols-2 gap-2 text-code-sm font-code-sm bg-surface-container-lowest/80 p-2 rounded border border-outline-variant/20 mb-3">
-<div>
-<span className="text-outline block text-[10px]">SPL TOKEN-2022 MINT</span>
-<span className="text-primary font-medium">89aT...12Bx</span>
-</div>
-<div>
-<span className="text-outline block text-[10px]">HOOK FEE LIQUIDADA</span>
-<span className="text-secondary font-medium">5.00% ($42.00)</span>
-</div>
-</div>
-<div className="flex items-center justify-between pt-2 border-t border-outline-variant/15 text-code-sm font-code-sm">
-<span className="text-outline">WormGraph MMR: #40,185</span>
-<div className="flex items-center gap-2">
-<a className="text-tertiary hover:underline flex items-center gap-0.5" href="#view">
-<span>Inspecionar</span>
-<span className="material-symbols-outlined text-xs" data-icon="arrow_outward">arrow_outward</span>
-</a>
-</div>
-</div>
-</div>
-</div>
-</div>
-{/* Bottom Micro-Bar for Works */}
-<div className="mt-4 pt-3 border-t border-outline-variant/20 flex flex-col sm:flex-row sm:items-center justify-between text-code-sm font-code-sm text-outline gap-2">
-<span>Mostrando 4 de 1,482 manifestos indexados via WASM Kernel</span>
-<div className="flex items-center gap-3">
-<button className="text-primary hover:underline flex items-center gap-1">
-<span>Baixar Relatório de Proveniência (JSON-LD)</span>
-<span className="material-symbols-outlined text-xs" data-icon="download">download</span>
-</button>
-</div>
-</div>
-</div>
-{/* RIGHT 4 COLS: WormGraph MMR (Merkle Mountain Range) Root Visualizer */}
-<div className="xl:col-span-4 bg-surface-container-low/90 backdrop-blur-xl border border-outline-variant/30 rounded p-5 flex flex-col justify-between">
-<div>
-<div className="flex items-center justify-between pb-3 border-b border-outline-variant/20 mb-4">
-<div>
-<h2 className="text-headline-md font-headline-md text-on-surface flex items-center gap-2">
-<span className="material-symbols-outlined text-secondary text-lg" data-icon="device_hub">device_hub</span>
-                  Raízes MMR WormGraph
-                </h2>
-<p className="text-body-sm font-body-sm text-on-surface-variant">Atestação cumulativa Solana &lt;&gt; Ethereum</p>
-</div>
-<span className="px-2 py-0.5 rounded bg-surface-container-high text-tertiary text-code-sm font-code-sm">PEAK #3</span>
-</div>
-{/* Visual Graph Tree Simulation */}
-<div className="bg-surface-container-lowest p-3.5 rounded border border-outline-variant/30 mb-4 font-code-sm text-code-sm">
-<div className="flex items-center justify-between mb-2">
-<span className="text-outline uppercase text-[10px]">RAIZ CANÔNICA MMR ATUAL</span>
-<span className="text-secondary font-medium">SLOT 294,029,103</span>
-</div>
-<div className="bg-surface-container-high p-2 rounded border border-tertiary/30 text-tertiary break-all select-all font-mono text-xs shadow-[0_0_12px_rgba(0,219,233,0.15)]">
-                0x7391a82f3c09b0bda7e8d7cf32918bb81734af8903c7320b9e83ca910901e8a9
+        {!connected && (
+          <ConnectWalletBanner actionLabel="assinar e enviar transações anchorRecord na Solana" />
+        )}
+
+        {/* Step 1: Local BLAKE3 Hash Computation */}
+        <div className="bg-surface-container-low border border-outline-variant rounded-xl p-5 sm:p-6 space-y-4">
+          <div className="flex items-center gap-2">
+            <Cpu className="w-4 h-4 text-tertiary" />
+            <h2 className="font-headline-sm text-base font-semibold text-on-surface">
+              1. Cálculo Local do Resumo BLAKE3
+            </h2>
+          </div>
+
+          <label className="block border border-dashed border-outline-variant hover:border-tertiary rounded-xl p-6 text-center cursor-pointer bg-surface-container/60 transition-colors">
+            <input type="file" onChange={handleFileChange} className="sr-only" />
+            <Upload className="w-6 h-6 text-tertiary mx-auto" />
+            <p className="text-sm font-medium text-on-surface mt-2">
+              {selectedFileName
+                ? `Selecionado: ${selectedFileName}`
+                : 'Clique para selecionar um arquivo (imagem, áudio, modelo ou documento)'}
+            </p>
+            <p className="text-xs text-on-surface-variant mt-1">
+              O arquivo não sai do seu dispositivo — apenas o resumo BLAKE3 de 32 bytes é enviado à
+              Solana.
+            </p>
+          </label>
+
+          <div className="space-y-2">
+            <label
+              htmlFor="payload-text"
+              className="block text-xs font-medium text-on-surface-variant"
+            >
+              Ou calcule o resumo diretamente a partir de texto / manifesto C2PA JSON:
+            </label>
+            <div className="flex flex-col sm:flex-row gap-2">
+              <input
+                id="payload-text"
+                type="text"
+                value={textPayload}
+                onChange={(e) => setTextPayload(e.target.value)}
+                placeholder="Ex.: urn:c2pa:claim:obra-042"
+                className="flex-1 bg-surface-container border border-outline-variant rounded-lg px-3.5 py-2 text-sm text-on-surface placeholder:text-outline focus:outline-none focus:border-tertiary"
+              />
+              <button
+                type="button"
+                onClick={() => void handleHashText()}
+                disabled={isHashing}
+                className="px-4 py-2 rounded-lg bg-surface-container-high border border-outline-variant hover:border-tertiary text-on-surface text-xs font-medium transition-colors inline-flex items-center justify-center gap-1.5 disabled:opacity-60"
+              >
+                {isHashing ? (
+                  <>
+                    <Loader2 className="w-4 h-4 animate-spin" />
+                    <span>Calculando...</span>
+                  </>
+                ) : (
+                  <>
+                    <FileCode2 className="w-4 h-4 text-tertiary" />
+                    <span>Calcular BLAKE3</span>
+                  </>
+                )}
+              </button>
+            </div>
+          </div>
+
+          {hashError && (
+            <div className="flex items-start gap-2 p-3 rounded-lg bg-error-container/25 border border-error/40 text-xs text-error">
+              <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+              <span>{hashError}</span>
+            </div>
+          )}
+
+          {hashBytes && (
+            <div className="p-4 rounded-xl bg-surface-container border border-secondary-fixed/30 space-y-2">
+              <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                <span className="inline-flex items-center gap-1.5 text-secondary-fixed font-medium">
+                  <CheckCircle2 className="w-4 h-4" />
+                  <span>BLAKE3 calculado ({hashBackend?.toUpperCase()})</span>
+                </span>
+                <span className="font-code-sm text-on-surface-variant tabular-nums">
+                  {hashTimeMs !== null ? `${hashTimeMs.toFixed(2)} ms` : ''}{' '}
+                  {selectedFileSize !== null
+                    ? `· ${selectedFileSize.toLocaleString('pt-BR')} bytes`
+                    : ''}
+                </span>
               </div>
-{/* Interactive Node DAG Visual Representation */}
-<div className="mt-4 pt-3 border-t border-outline-variant/20 space-y-2.5">
-<div className="flex items-center justify-between text-on-surface">
-<div className="flex items-center gap-2">
-<span className="w-2.5 h-2.5 rounded-full bg-primary-container"></span>
-<span className="font-medium">Folha #40192 (Atestação PDA)</span>
-</div>
-<span className="text-outline text-[11px]">Finalizada</span>
-</div>
-<div className="ml-3 pl-3 border-l border-primary/40 space-y-2 text-outline">
-<div className="flex items-center justify-between">
-<span>↳ Folha #40191 (Divisão Hook de Royalties)</span>
-<span className="text-secondary">OK</span>
-</div>
-<div className="flex items-center justify-between">
-<span>↳ Folha #40190 (Espelho EAS Sepolia)</span>
-<span className="text-secondary">OK</span>
-</div>
-</div>
-</div>
-</div>
-{/* EAS Cross-Chain Schema Proof Box */}
-<div className="p-3 rounded bg-surface-container-high/60 border border-outline-variant/30 text-code-sm font-code-sm">
-<div className="flex justify-between items-center text-outline mb-1">
-<span>UID DE ATESTAÇÃO EAS ETHEREUM</span>
-<span className="text-tertiary">Schema: 0x8a1...</span>
-</div>
-<p className="text-on-surface truncate">0xb8391740927eacdf9281726a8c7921bbcf1092a18274a98127391bfa982a</p>
-<div className="mt-2 flex items-center justify-between pt-2 border-t border-outline-variant/20 text-outline">
-<span>Sincronia Stream Geyser Solana:</span>
-<span className="text-secondary font-medium">Zero-Drift Verificado</span>
-</div>
-</div>
-</div>
-<div className="mt-4">
-<button className="w-full py-2 px-3 rounded bg-surface-container-high border border-outline-variant/40 hover:border-tertiary text-on-surface text-label-md font-label-md uppercase tracking-wider flex items-center justify-center gap-2 transition-all">
-<span className="material-symbols-outlined text-sm text-secondary" data-icon="commit">commit</span>
-<span>Forçar Snapshot Merkle na Epoch</span>
-</button>
-</div>
-</div>
-</div>
-{/* BOTTOM ROW: HISTÓRICO DE MICROPAGAMENTOS X402 (AGENTES IA) & TELEMETRIA TOKEN-2022 */}
-<section className="bg-surface-container-low/90 backdrop-blur-xl border border-outline-variant/30 rounded p-5 mb-6">
-<div className="flex flex-col sm:flex-row sm:items-center justify-between pb-3 border-b border-outline-variant/20 mb-4 gap-2">
-<div>
-<div className="flex items-center gap-2">
-<h2 className="text-headline-md font-headline-md text-on-surface flex items-center gap-2">
-<span className="material-symbols-outlined text-secondary text-lg" data-icon="payments">payments</span>
-                Histórico de Micropagamentos HTTP x402 de Agentes de IA (Pay.sh Rails)
-              </h2>
-<span className="px-2 py-0.5 rounded bg-primary-container/20 text-primary text-label-sm font-label-sm uppercase">TOKEN-2022 HOOK</span>
-</div>
-<p className="text-body-sm font-body-sm text-on-surface-variant">Cobrança e liquidação em milissegundos via streaming para inferência de modelos e uso de obras</p>
-</div>
-<div className="flex items-center gap-2">
-<button className="px-3 py-1 rounded bg-surface-container border border-outline-variant/30 text-code-sm font-code-sm text-on-surface hover:border-tertiary transition-colors flex items-center gap-1.5">
-<span className="material-symbols-outlined text-xs" data-icon="sync">sync</span>
-<span>Ingestão ao Vivo</span>
-</button>
-</div>
-</div>
-{/* Spec Data Table */}
-<div className="overflow-x-auto">
-<table className="w-full text-left font-code-sm text-code-sm">
-<thead>
-<tr className="border-b border-outline-variant/30 text-outline uppercase font-label-md text-label-md">
-<th className="py-2.5 px-3">Agente / Client ID</th>
-<th className="py-2.5 px-3">Obra Solicitada (BLAKE3 Digest)</th>
-<th className="py-2.5 px-3">Cabeçalho de Protocolo</th>
-<th className="py-2.5 px-3">Valor Liquidado</th>
-<th className="py-2.5 px-3">Assinatura Solana</th>
-<th className="py-2.5 px-3 text-right">Status</th>
-</tr>
-</thead>
-<tbody className="divide-y divide-outline-variant/15 text-on-surface">
-{/* Row 1 */}
-<tr className="hover:bg-surface-container transition-colors group">
-<td className="py-2.5 px-3 flex items-center gap-2">
-<span className="w-1.5 h-1.5 rounded-full bg-secondary"></span>
-<span className="font-medium text-tertiary">Agent-Anthropic-Claude-3.5-v2</span>
-</td>
-<td className="py-2.5 px-3 text-outline">e3b0c442... [Neural Latent #042]</td>
-<td className="py-2.5 px-3">
-<span className="px-1.5 py-0.5 rounded bg-surface-container-highest text-[10px] text-outline">HTTP 402 → Token-2022</span>
-</td>
-<td className="py-2.5 px-3 font-semibold text-secondary">0.024 USDC</td>
-<td className="py-2.5 px-3 text-primary truncate max-w-[140px]">5k1L...98Qw0p1x</td>
-<td className="py-2.5 px-3 text-right">
-<span className="px-2 py-0.5 rounded bg-secondary/15 text-secondary text-label-sm font-label-sm">CONFIRMADO</span>
-</td>
-</tr>
-{/* Row 2 */}
-<tr className="hover:bg-surface-container transition-colors group">
-<td className="py-2.5 px-3 flex items-center gap-2">
-<span className="w-1.5 h-1.5 rounded-full bg-secondary"></span>
-<span className="font-medium text-tertiary">Agent-OpenAI-GPT4o-Autonomous</span>
-</td>
-<td className="py-2.5 px-3 text-outline">5d41402a... [Quantum Soundscapes]</td>
-<td className="py-2.5 px-3">
-<span className="px-1.5 py-0.5 rounded bg-surface-container-highest text-[10px] text-outline">HTTP 402 → Pay.sh Hook</span>
-</td>
-<td className="py-2.5 px-3 font-semibold text-secondary">0.150 USDC</td>
-<td className="py-2.5 px-3 text-primary truncate max-w-[140px]">3vNp...44Rt77Za</td>
-<td className="py-2.5 px-3 text-right">
-<span className="px-2 py-0.5 rounded bg-secondary/15 text-secondary text-label-sm font-label-sm">CONFIRMADO</span>
-</td>
-</tr>
-{/* Row 3 */}
-<tr className="hover:bg-surface-container transition-colors group">
-<td className="py-2.5 px-3 flex items-center gap-2">
-<span className="w-1.5 h-1.5 rounded-full bg-secondary"></span>
-<span className="font-medium text-tertiary">Agent-Mistral-Large-Crawler</span>
-</td>
-<td className="py-2.5 px-3 text-outline">7f83b165... [Prompt Trace Engine]</td>
-<td className="py-2.5 px-3">
-<span className="px-1.5 py-0.5 rounded bg-surface-container-highest text-[10px] text-outline">HTTP 402 → Token-2022</span>
-</td>
-<td className="py-2.5 px-3 font-semibold text-secondary">0.008 USDC</td>
-<td className="py-2.5 px-3 text-primary truncate max-w-[140px]">8xPq...11Wz99Vb</td>
-<td className="py-2.5 px-3 text-right">
-<span className="px-2 py-0.5 rounded bg-secondary/15 text-secondary text-label-sm font-label-sm">CONFIRMADO</span>
-</td>
-</tr>
-{/* Row 4 */}
-<tr className="hover:bg-surface-container transition-colors group">
-<td className="py-2.5 px-3 flex items-center gap-2">
-<span className="w-1.5 h-1.5 rounded-full bg-secondary"></span>
-<span className="font-medium text-tertiary">Autonomous-Synthesizer-Bot-09</span>
-</td>
-<td className="py-2.5 px-3 text-outline">ca978112... [DeFi Infographic]</td>
-<td className="py-2.5 px-3">
-<span className="px-1.5 py-0.5 rounded bg-surface-container-highest text-[10px] text-outline">HTTP 402 → Pay.sh Hook</span>
-</td>
-<td className="py-2.5 px-3 font-semibold text-secondary">0.050 USDC</td>
-<td className="py-2.5 px-3 text-primary truncate max-w-[140px]">99Lk...00Kj11Mm</td>
-<td className="py-2.5 px-3 text-right">
-<span className="px-2 py-0.5 rounded bg-secondary/15 text-secondary text-label-sm font-label-sm">CONFIRMADO</span>
-</td>
-</tr>
-</tbody>
-</table>
-</div>
-</section>
-</main>
-</div>
-{/* FIXED TECHNICAL STATUS BAR (Shared Component: Footer) */}
-<footer className="bg-surface-container-lowest/95 backdrop-blur-md dark:bg-surface-container-lowest/95 text-tertiary dark:text-tertiary fixed bottom-0 left-0 w-full h-8 z-50 flex items-center border-t border-outline-variant/30 shadow-[0_-4px_16px_-2px_rgba(0,0,0,0.4)]">
-<div className="w-full px-4 flex justify-between items-center text-code-sm font-code-sm">
-{/* Left Copyright & Slot Identifier */}
-<div className="flex items-center gap-4">
-<span className="text-code-sm font-code-sm text-on-surface font-semibold">
-          FUNDAÇÃO ARKHE // KERNEL DE TELEMETRIA APACHE-2.0 // SLOT #294029103
-        </span>
-</div>
-{/* Right Telemetry Status Pills & Documentation Links */}
-<div className="flex items-center gap-5">
-<span className="text-secondary font-medium underline cursor-pointer active:opacity-75">Yellowstone gRPC [OK]</span>
-<span className="text-on-surface-variant hover:text-on-surface hover:text-secondary transition-colors duration-150 cursor-pointer active:opacity-75">WASM Runtime: 32MB</span>
-<span className="text-on-surface-variant hover:text-on-surface hover:text-secondary transition-colors duration-150 cursor-pointer active:opacity-75">TPS: 3,420</span>
-<span className="text-on-surface-variant hover:text-on-surface hover:text-secondary transition-colors duration-150 cursor-pointer active:opacity-75">Auditar Proveniência</span>
-<span className="text-on-surface-variant hover:text-on-surface hover:text-secondary transition-colors duration-150 cursor-pointer active:opacity-75">Especificações GitHub</span>
-</div>
-</div>
-</footer>
-{/* Inline Lightweight Micro-Interactions Script */}
+              <div className="font-code-sm text-xs text-tertiary break-all bg-surface-container-lowest/80 rounded-lg p-2.5 border border-outline-variant/40">
+                0x{hashHex}
+              </div>
+              {derivedPda && (
+                <div className="text-xs text-on-surface-variant flex flex-wrap items-center gap-x-2 gap-y-1">
+                  <span>PDA derivado (bump {derivedPda.bump}):</span>
+                  <code className="font-code-sm text-on-surface break-all">
+                    {derivedPda.address}
+                  </code>
+                </div>
+              )}
+            </div>
+          )}
+        </div>
 
+        {/* Step 2: Metadata URI & Submit anchorRecord */}
+        <form
+          onSubmit={handleSubmit}
+          className="bg-surface-container-low border border-outline-variant rounded-xl p-5 sm:p-6 space-y-4"
+        >
+          <div className="flex items-center gap-2">
+            <ShieldCheck className="w-4 h-4 text-primary" />
+            <h2 className="font-headline-sm text-base font-semibold text-on-surface">
+              2. Metadados C2PA e Assinatura On-Chain
+            </h2>
+          </div>
+
+          <div className="space-y-1.5">
+            <label
+              htmlFor="metadata-uri"
+              className="block text-xs font-medium text-on-surface-variant"
+            >
+              URI de Metadados (IPFS, Arweave ou HTTPS)
+            </label>
+            <input
+              id="metadata-uri"
+              type="text"
+              value={metadataUri}
+              onChange={(e) => setMetadataUri(e.target.value)}
+              placeholder="ipfs://bafybeigdyrzt5sfp7udm7hu76uh7y26nf3efuylqabf3oclgtqy55fbzdi"
+              className="w-full bg-surface-container border border-outline-variant rounded-lg px-3.5 py-2.5 text-sm font-code-sm text-on-surface placeholder:text-outline focus:outline-none focus:border-primary"
+            />
+          </div>
+
+          {submitError && (
+            <div className="flex items-start gap-2 p-3 rounded-lg bg-error-container/25 border border-error/40 text-xs text-error">
+              <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+              <span>{submitError}</span>
+            </div>
+          )}
+
+          {lastSignature && (
+            <div className="flex items-start gap-2 p-3 rounded-lg bg-secondary-fixed/10 border border-secondary-fixed/30 text-xs text-secondary-fixed">
+              <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5" />
+              <span>
+                Obra ancorada com sucesso! Assinatura:{' '}
+                <code className="font-code-sm break-all">{lastSignature}</code>
+              </span>
+            </div>
+          )}
+
+          <div className="flex items-center justify-end gap-3 pt-1">
+            <button
+              type="submit"
+              disabled={!connected || !hashBytes || isSubmitting}
+              className="px-4 py-2.5 rounded-lg bg-[#7c3aed] hover:bg-[#6d28d9] disabled:opacity-50 disabled:cursor-not-allowed text-white text-xs font-medium transition-colors inline-flex items-center gap-2"
+            >
+              {isSubmitting ? (
+                <>
+                  <Loader2 className="w-4 h-4 animate-spin" />
+                  <span>Aguardando assinatura...</span>
+                </>
+              ) : (
+                <>
+                  <Send className="w-4 h-4" />
+                  <span>Assinar e Ancorar (anchorRecord)</span>
+                </>
+              )}
+            </button>
+          </div>
+        </form>
+      </section>
+
+      {/* Right Column (35%): Anchor & RPC Activity */}
+      <ActivityFeedPanel />
     </div>
-  )
+  );
 }
