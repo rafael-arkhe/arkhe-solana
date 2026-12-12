@@ -1,20 +1,10 @@
-<div align="center">
-<img width="1200" height="475" alt="GHBanner" src="https://ai.google.dev/static/site-assets/images/share-ais-513315318.png" />
-</div>
+# `arkhe-preflight-verifier` (Consumidor Canônico)
 
-# Run and deploy your AI Studio app
+O código-fonte canônico do **Arkhe Preflight** (incluindo `solana-transaction.ts`, `solana-web3.service.spec.ts`, `solana-api.ts` e os scripts Python `arkhe_preflight_v21.py` / `arkhe_preflight_v23.py`) foi consolidado em:
 
-This contains everything you need to run your app locally.
+- **Repositório canônico:** `rafael-arkhe/arkhe-chain`
+- **Caminho canônico:** `apps/preflight`
+- **Pacote canônico:** `@arkhe/preflight-ui`
+- **Catálogo de i18n (`pt-BR`):** `@arkhe/i18n-pt-br/catalogs/preflight`
 
-View your app in AI Studio: https://ai.studio/apps/4c47df2e-0a27-4d7c-a44c-8b7ccdb4f171
-
-## Run Locally
-
-**Prerequisites:**  Node.js
-
-
-1. Install dependencies:
-   `npm install`
-2. Set the `GEMINI_API_KEY` in [.env.local](.env.local) to your Gemini API key
-3. Run the app:
-   `npm run dev`
+A cópia duplicada anteriormente mantida neste diretório foi removida para eliminar divergências de código, testes e localização.

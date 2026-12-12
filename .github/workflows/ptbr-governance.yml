@@ -22,3 +22,5 @@ jobs:
     with:
       baseline_path: .github/ptbr-baseline.json
       artifact_name: ptbr-governance-report-arkhe-solana
+      exclude_paths: docs/en
+      glossary_ref: baeb55ebf2b53442e873baff4751910d67be2eda
