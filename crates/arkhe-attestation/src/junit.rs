@@ -2,9 +2,9 @@ use crate::types::ClaimStatus;
 use anyhow::{Context, Result};
 use quick_xml::events::Event;
 use quick_xml::Reader;
+use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::Path;
-use serde::{Deserialize, Serialize};
 
 /// Resultado de um testcase parseado.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -43,7 +43,9 @@ pub fn parse_junit(path: &Path) -> Result<BTreeMap<String, TestResult>> {
                         current_status = ClaimStatus::Verified;
                         for attr in e.attributes().flatten() {
                             if attr.key.into_inner().as_bytes() == b"name" {
-                                current_name = Some(String::from_utf8_lossy(attr.value.as_bytes()).to_string());
+                                current_name = Some(
+                                    String::from_utf8_lossy(attr.value.as_bytes()).to_string(),
+                                );
                             }
                         }
                     }

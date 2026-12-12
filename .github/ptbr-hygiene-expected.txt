@@ -5,27 +5,6 @@
 # Não adicione novas entradas sem justificativa. Ao corrigir um arquivo listado,
 # remova a linha correspondente deste baseline para manter o CI verde.
 
-doc-lang:README.md
-doc-lang:docs/AUDIT.md
-doc-lang:docs/architecture/overview.md
-doc-lang:docs/architecture/provenance-layer.md
-doc-lang:docs/architecture/settlement-layer.md
-doc-lang:docs/architecture/sol-blake3-mitigation.md
-doc-lang:docs/compliance/berne-convention.md
-doc-lang:docs/compliance/c2pa-iso-22144.md
-doc-lang:docs/compliance/eu-ai-act-article-50.md
-doc-lang:docs/decisions/0001-architecture-taxonomy.md
-doc-lang:docs/decisions/0002-backend-framework-axum.md
-doc-lang:docs/decisions/0003-database-postgresql-sqlx.md
-doc-lang:docs/decisions/0004-identity-siws.md
-doc-lang:docs/decisions/0005-fail-closed-verification.md
-doc-lang:docs/decisions/ADR-018.md
-doc-lang:docs/falsifiers/invariant-matrix.md
-doc-lang:docs/guides/local-development.md
-doc-lang:docs/guides/pay-sh-integration.md
-doc-lang:docs/guides/quickstart.md
-doc-lang:docs/security/RUSTSEC-2023-0071.md
-html-lang:frontend/index.html
 html-lang:frontend/prototipo/registrar.html
 pt-pt-term:arkhe-agi-p2p/docs/ARCHITECTURE.md
 pt-pt-term:arkhe-t0/README.md
