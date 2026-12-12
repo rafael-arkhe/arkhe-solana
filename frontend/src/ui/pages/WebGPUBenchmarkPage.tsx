@@ -1,13 +1,23 @@
 import { useEffect, useState } from 'react';
 import HashBenchmarkUI from '../components/HashBenchmarkUI';
 import { detectBackend } from '../../gpu/backend';
+import { disposeWebGPUHasher } from '../../gpu/hash';
 import { Link } from "react-router-dom";
 
 export default function WebGPUBenchmarkPage() {
   const [backend, setBackend] = useState<string>('detectando...');
 
   useEffect(() => {
-    detectBackend().then(setBackend);
+    let isMounted = true;
+    detectBackend().then((detected) => {
+      if (isMounted) {
+        setBackend(detected);
+      }
+    });
+    return () => {
+      isMounted = false;
+      disposeWebGPUHasher();
+    };
   }, []);
 
   return (
