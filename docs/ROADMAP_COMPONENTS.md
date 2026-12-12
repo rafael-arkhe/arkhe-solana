@@ -117,13 +117,12 @@ O vetor `test-vectors/conformance/c01-valid-verification-record.json` e o arquiv
 
 ---
 
-## 7. Exemplos, Scripts, Configurações, Documentos e Workflows Planejados
+## 7. Exemplos, Scripts, Configurações e Workflows Planejados
 
 | Categoria | Arquivos vazios removidos | Status |
 | --- | --- | --- |
 | Exemplos (`examples/`) | `README.md`, `add-audit-log/*.json`, `harden-auth/*.json`, `retire-audit-v0/*.json` | `planned` |
 | Scripts operacionais (`scripts/`) | `benchmark-blake3.sh`, `build-wasm-parity.sh`, `check-domain-separators.sh`, `deploy-devnet.sh`, `fund-wallet.sh`, `generate-golden-vectors.sh`, `lint-rfc-markdown.sh`, `verify-canonical-parity.sh` | `planned` |
 | Configurações (`config/`) | `config/eas/schemas.json`, `config/solana/{devnet, mainnet, testnet}.toml` | `planned` |
-| Guias de documentação (`docs/`) | `docs/{README.md, architecture.md, fail-closed-principles.md, getting-started.md, glossary.md, migration-from-git.md, roles-and-responsibilities.md}`, `docs/compliance/README.md` | `planned` |
 | Workflows e governança GitHub (`.github/`) | `.github/workflows/{golden-vectors.yml, parity-check.yml}`, `.github/CODEOWNERS`, `.github/PULL_REQUEST_TEMPLATE.md` | `planned` |
 | Protótipo e raiz | `frontend/prototipo/script.js`, `.env.example`, `CODE_OF_CONDUCT.md`, `NOTICE` | `planned` |
