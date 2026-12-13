@@ -123,12 +123,11 @@ version = "0.1.0"
 [[package]]
 name = "arkhe-mmr"
 version = "0.2.0"
+source = "git+https://github.com/rafael-arkhe/arkhe?rev=b15c6cd1ab427234b3c9e12ae2cc2945a56f61c5#b15c6cd1ab427234b3c9e12ae2cc2945a56f61c5"
 dependencies = [
  "blake3",
  "hex",
  "serde",
- "serde_json",
- "wasm-bindgen",
 ]
 
 [[package]]
