@@ -7,6 +7,9 @@ use arkhe_mmr::{
 
 declare_id!("HBxaicQQ4hEUXbv4ScagBe7a9prUPUP9FpWLm2pfru5X");
 
+/// PDA seed for the singleton `MmrRootCheckpoint` account.
+pub const MMR_ROOT_SEED: &[u8] = b"mmr_root";
+
 /// Seed prefix for deterministic `Work` PDAs: `seeds = [b"work", record_hash]`.
 pub const WORK_SEED: &[u8] = b"work";
 
@@ -18,6 +21,57 @@ pub const MAX_METADATA_URI_LEN: usize = 200;
 
 /// Maximum raw byte length accepted for a serialized inclusion proof payload.
 pub const MAX_PROOF_BYTES: usize = 16_384;
+
+/// Validates inputs and authority rules for an MMR root checkpoint update.
+pub fn validate_mmr_root_update(
+    existing_authority: Pubkey,
+    existing_leaf_count: u64,
+    signer: Pubkey,
+    root: [u8; 32],
+    leaf_count: u64,
+) -> Result<()> {
+    require!(root != [0u8; 32], ArkheVerifyError::InvalidMmrRoot);
+    require!(leaf_count > 0, ArkheVerifyError::InvalidLeafCount);
+
+    if existing_authority != Pubkey::default() {
+        require_keys_eq!(
+            existing_authority,
+            signer,
+            ArkheVerifyError::UnauthorizedRootAuthority
+        );
+        require!(
+            leaf_count >= existing_leaf_count,
+            ArkheVerifyError::NonMonotonicLeafCount
+        );
+    }
+
+    Ok(())
+}
+
+/// Validates inputs and recipient constraints for a direct SOL royalty settlement.
+pub fn validate_royalty_settlement(
+    record_hash: [u8; 32],
+    amount: u64,
+    recipient: Pubkey,
+) -> Result<()> {
+    require!(amount > 0, ArkheVerifyError::ZeroRoyaltyAmount);
+    require!(
+        record_hash != [0u8; 32],
+        ArkheVerifyError::InvalidRecordHash
+    );
+    require_keys_neq!(
+        recipient,
+        Pubkey::default(),
+        ArkheVerifyError::InvalidRecipient
+    );
+    require_keys_neq!(
+        recipient,
+        system_program::ID,
+        ArkheVerifyError::InvalidRecipient
+    );
+    require_keys_neq!(recipient, crate::ID, ArkheVerifyError::InvalidRecipient);
+    Ok(())
+}
 
 /// Borsh-serialized `AKG-MMR-v2` inclusion proof submitted to `verify_inclusion`.
 #[derive(AnchorSerialize, AnchorDeserialize, Clone, Debug, PartialEq, Eq)]
@@ -89,6 +143,75 @@ pub fn verify_serialized_inclusion_proof(
 pub mod arkhe_verify {
     use super::*;
 
+    /// Posts or updates the latest authorized `AKG-MMR-v2` root checkpoint PDA.
+    ///
+    /// On first invocation, the signing `authority` becomes the configured checkpoint
+    /// authority. Subsequent updates are strictly restricted to that same `authority`
+    /// and must maintain a non-decreasing `leaf_count`.
+    pub fn post_mmr_root(ctx: Context<PostMmrRoot>, root: [u8; 32], leaf_count: u64) -> Result<()> {
+        let checkpoint = &mut ctx.accounts.checkpoint;
+        let signer_key = ctx.accounts.authority.key();
+
+        validate_mmr_root_update(
+            checkpoint.authority,
+            checkpoint.leaf_count,
+            signer_key,
+            root,
+            leaf_count,
+        )?;
+
+        if checkpoint.authority == Pubkey::default() {
+            checkpoint.authority = signer_key;
+            checkpoint.bump = ctx.bumps.checkpoint;
+        }
+
+        let slot = Clock::get()?.slot;
+        checkpoint.root = root;
+        checkpoint.leaf_count = leaf_count;
+        checkpoint.updated_at_slot = slot;
+
+        emit!(MmrRootPostedEvent {
+            authority: signer_key,
+            root,
+            leaf_count,
+            slot,
+        });
+
+        Ok(())
+    }
+
+    /// Settles a SOL royalty payment from `payer` to `recipient` via System Program CPI
+    /// and emits a verifiable `RoyaltySettledEvent` bound to the work's 32-byte BLAKE3
+    /// `record_hash`.
+    pub fn settle_royalty(
+        ctx: Context<SettleRoyalty>,
+        record_hash: [u8; 32],
+        amount: u64,
+    ) -> Result<()> {
+        let recipient_key = ctx.accounts.recipient.key();
+        validate_royalty_settlement(record_hash, amount, recipient_key)?;
+
+        let cpi_ctx = CpiContext::new(
+            ctx.accounts.system_program.to_account_info(),
+            Transfer {
+                from: ctx.accounts.payer.to_account_info(),
+                to: ctx.accounts.recipient.to_account_info(),
+            },
+        );
+        system_program::transfer(cpi_ctx, amount)?;
+
+        let slot = Clock::get()?.slot;
+        emit!(RoyaltySettledEvent {
+            record_hash,
+            payer: ctx.accounts.payer.key(),
+            recipient: recipient_key,
+            amount,
+            slot,
+        });
+
+        Ok(())
+    }
+
     /// Anchors a 32-byte BLAKE3 work digest and its C2PA metadata URI into a deterministic PDA.
     pub fn anchor_record(
         ctx: Context<AnchorRecord>,
@@ -154,8 +277,8 @@ pub mod arkhe_verify {
         Ok(())
     }
 
-    /// Settles a SOL royalty payment via System Program CPI to the anchored `Work` authority.
-    pub fn settle_royalty(ctx: Context<SettleRoyalty>, amount: u64) -> Result<()> {
+    /// Settles a SOL royalty payment via System Program CPI to an anchored `Work` PDA authority.
+    pub fn settle_work_royalty(ctx: Context<SettleWorkRoyalty>, amount: u64) -> Result<()> {
         require!(amount > 0, ArkheVerifyError::InvalidRoyaltyAmount);
 
         let cpi_ctx = CpiContext::new(
@@ -167,7 +290,7 @@ pub mod arkhe_verify {
         );
         system_program::transfer(cpi_ctx, amount)?;
 
-        emit!(RoyaltySettledEvent {
+        emit!(WorkRoyaltySettledEvent {
             work: ctx.accounts.work.key(),
             payer: ctx.accounts.payer.key(),
             recipient: ctx.accounts.recipient.key(),
@@ -176,6 +299,30 @@ pub mod arkhe_verify {
 
         Ok(())
     }
+}
+
+#[derive(Accounts)]
+pub struct PostMmrRoot<'info> {
+    #[account(
+        init_if_needed,
+        payer = authority,
+        space = 8 + MmrRootCheckpoint::INIT_SPACE,
+        seeds = [MMR_ROOT_SEED],
+        bump
+    )]
+    pub checkpoint: Account<'info, MmrRootCheckpoint>,
+    #[account(mut)]
+    pub authority: Signer<'info>,
+    pub system_program: Program<'info, System>,
+}
+
+#[derive(Accounts)]
+pub struct SettleRoyalty<'info> {
+    #[account(mut)]
+    pub payer: Signer<'info>,
+    #[account(mut)]
+    pub recipient: SystemAccount<'info>,
+    pub system_program: Program<'info, System>,
 }
 
 #[derive(Accounts)]
@@ -208,7 +355,7 @@ pub struct VerifyInclusion<'info> {
 }
 
 #[derive(Accounts)]
-pub struct SettleRoyalty<'info> {
+pub struct SettleWorkRoyalty<'info> {
     #[account(
         mut,
         seeds = [WORK_SEED, work.record_hash.as_slice()],
@@ -226,6 +373,17 @@ pub struct SettleRoyalty<'info> {
     pub system_program: Program<'info, System>,
 }
 
+/// On-chain `AKG-MMR-v2` root checkpoint used by client-side WASM verifiers.
+#[account]
+#[derive(InitSpace)]
+pub struct MmrRootCheckpoint {
+    pub authority: Pubkey,
+    pub root: [u8; 32],
+    pub leaf_count: u64,
+    pub updated_at_slot: u64,
+    pub bump: u8,
+}
+
 #[account]
 pub struct Work {
     pub authority: Pubkey,
@@ -238,6 +396,23 @@ impl Work {
     /// Deterministic rent-exempt account size:
     /// 8-byte discriminator + 32-byte Pubkey + (4 + 32) record_hash + (4 + 200) metadata_uri + 1-byte bump.
     pub const SPACE: usize = 8 + 32 + (4 + RECORD_HASH_LEN) + (4 + MAX_METADATA_URI_LEN) + 1;
+}
+
+#[event]
+pub struct MmrRootPostedEvent {
+    pub authority: Pubkey,
+    pub root: [u8; 32],
+    pub leaf_count: u64,
+    pub slot: u64,
+}
+
+#[event]
+pub struct RoyaltySettledEvent {
+    pub record_hash: [u8; 32],
+    pub payer: Pubkey,
+    pub recipient: Pubkey,
+    pub amount: u64,
+    pub slot: u64,
 }
 
 #[event]
@@ -260,7 +435,7 @@ pub struct VerifyInclusionEvent {
 }
 
 #[event]
-pub struct RoyaltySettledEvent {
+pub struct WorkRoyaltySettledEvent {
     pub work: Pubkey,
     pub payer: Pubkey,
     pub recipient: Pubkey,
@@ -269,6 +444,20 @@ pub struct RoyaltySettledEvent {
 
 #[error_code]
 pub enum ArkheVerifyError {
+    #[msg("Apenas a autoridade configurada pode atualizar o checkpoint MMR.")]
+    UnauthorizedRootAuthority,
+    #[msg("Raiz MMR inválida: o resumo BLAKE3 de 32 bytes não pode ser nulo.")]
+    InvalidMmrRoot,
+    #[msg("Contagem de folhas MMR deve ser maior que zero.")]
+    InvalidLeafCount,
+    #[msg("Contagem de folhas MMR não pode regredir em relação ao checkpoint atual.")]
+    NonMonotonicLeafCount,
+    #[msg("O valor do royalty deve ser maior que zero lamports.")]
+    ZeroRoyaltyAmount,
+    #[msg("Resumo BLAKE3 da obra inválido: não pode ser nulo.")]
+    InvalidRecordHash,
+    #[msg("Destinatário de royalty inválido.")]
+    InvalidRecipient,
     #[msg("Record hash must be exactly 32 bytes (BLAKE3 digest).")]
     InvalidRecordHashLength,
     #[msg("Metadata URI must not be empty.")]
@@ -294,12 +483,90 @@ pub enum ArkheVerifyError {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use anchor_lang::{AccountDeserialize, AccountSerialize, InstructionData};
     use arkhe_mmr::Mmr;
 
     fn serialize_proof(proof: &SerializedInclusionProof) -> Vec<u8> {
         let mut out = Vec::new();
         proof.serialize(&mut out).expect("proof serialization");
         out
+    }
+
+    #[test]
+    fn program_id_and_checkpoint_layout_match_contract() {
+        assert_eq!(
+            crate::ID.to_string(),
+            "HBxaicQQ4hEUXbv4ScagBe7a9prUPUP9FpWLm2pfru5X"
+        );
+        // 32 (authority) + 32 (root) + 8 (leaf_count) + 8 (updated_at_slot) + 1 (bump)
+        assert_eq!(MmrRootCheckpoint::INIT_SPACE, 81);
+
+        let (pda, bump) = Pubkey::find_program_address(&[MMR_ROOT_SEED], &crate::ID);
+        assert_ne!(pda, Pubkey::default());
+
+        let checkpoint = MmrRootCheckpoint {
+            authority: Pubkey::new_unique(),
+            root: [0x42u8; 32],
+            leaf_count: 7,
+            updated_at_slot: 123_456,
+            bump,
+        };
+        let mut buf = Vec::new();
+        checkpoint.try_serialize(&mut buf).unwrap();
+        assert_eq!(buf.len(), 8 + MmrRootCheckpoint::INIT_SPACE);
+
+        let mut slice: &[u8] = &buf;
+        let decoded = MmrRootCheckpoint::try_deserialize(&mut slice).unwrap();
+        assert_eq!(decoded.authority, checkpoint.authority);
+        assert_eq!(decoded.root, checkpoint.root);
+        assert_eq!(decoded.leaf_count, 7);
+        assert_eq!(decoded.updated_at_slot, 123_456);
+        assert_eq!(decoded.bump, bump);
+    }
+
+    #[test]
+    fn post_mmr_root_enforces_authority_and_monotonicity() {
+        let authority = Pubkey::new_unique();
+        let attacker = Pubkey::new_unique();
+        let root_v1 = [0x11u8; 32];
+        let root_v2 = [0x22u8; 32];
+
+        assert!(validate_mmr_root_update(Pubkey::default(), 0, authority, root_v1, 1).is_ok());
+        assert!(validate_mmr_root_update(Pubkey::default(), 0, authority, [0u8; 32], 1).is_err());
+        assert!(validate_mmr_root_update(Pubkey::default(), 0, authority, root_v1, 0).is_err());
+        assert!(validate_mmr_root_update(authority, 1, attacker, root_v2, 2).is_err());
+        assert!(validate_mmr_root_update(authority, 1, authority, root_v2, 5).is_ok());
+        assert!(validate_mmr_root_update(authority, 5, authority, root_v2, 4).is_err());
+    }
+
+    #[test]
+    fn settle_royalty_enforces_amount_hash_and_recipient() {
+        let recipient = Pubkey::new_unique();
+        let record_hash = [0xabu8; 32];
+
+        assert!(validate_royalty_settlement(record_hash, 100_000_000, recipient).is_ok());
+        assert!(validate_royalty_settlement(record_hash, 0, recipient).is_err());
+        assert!(validate_royalty_settlement([0u8; 32], 100_000, recipient).is_err());
+        assert!(validate_royalty_settlement(record_hash, 100_000, Pubkey::default()).is_err());
+        assert!(validate_royalty_settlement(record_hash, 100_000, system_program::ID).is_err());
+        assert!(validate_royalty_settlement(record_hash, 100_000, crate::ID).is_err());
+    }
+
+    #[test]
+    fn instruction_data_encoding_matches_frontend_wire_format() {
+        let post_data = crate::instruction::PostMmrRoot {
+            root: [0x11u8; 32],
+            leaf_count: 9,
+        }
+        .data();
+        assert_eq!(post_data.len(), 48);
+
+        let settle_data = crate::instruction::SettleRoyalty {
+            record_hash: [0x22u8; 32],
+            amount: 50_000_000,
+        }
+        .data();
+        assert_eq!(settle_data.len(), 48);
     }
 
     #[test]

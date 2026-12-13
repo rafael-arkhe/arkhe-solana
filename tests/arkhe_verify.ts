@@ -407,7 +407,7 @@ describe("arkhe_verify", () => {
     });
   });
 
-  describe("settle_royalty", () => {
+  describe("settle_work_royalty", () => {
     it("transfers SOL lamports to work.authority via System Program CPI", async () => {
       const creator = Keypair.generate();
       const payer = Keypair.generate();
@@ -438,7 +438,7 @@ describe("arkhe_verify", () => {
       const royaltyLamports = 50_000_000; // 0.05 SOL
 
       await program.methods
-        .settleRoyalty(new BN(royaltyLamports))
+        .settleWorkRoyalty(new BN(royaltyLamports))
         .accounts({
           work: workPda,
           payer: payer.publicKey,
@@ -457,7 +457,7 @@ describe("arkhe_verify", () => {
 
       try {
         await program.methods
-          .settleRoyalty(new BN(0))
+          .settleWorkRoyalty(new BN(0))
           .accounts({
             work: workPda,
             payer: provider.wallet.publicKey,
@@ -465,7 +465,7 @@ describe("arkhe_verify", () => {
             systemProgram: SystemProgram.programId,
           })
           .rpc();
-        expect.fail("Expected settleRoyalty to reject amount == 0");
+        expect.fail("Expected settleWorkRoyalty to reject amount == 0");
       } catch (err) {
         expectAnchorErrorCode(err, "InvalidRoyaltyAmount");
       }
@@ -477,7 +477,7 @@ describe("arkhe_verify", () => {
 
       try {
         await program.methods
-          .settleRoyalty(new BN(10_000))
+          .settleWorkRoyalty(new BN(10_000))
           .accounts({
             work: workPda,
             payer: provider.wallet.publicKey,
@@ -485,7 +485,7 @@ describe("arkhe_verify", () => {
             systemProgram: SystemProgram.programId,
           })
           .rpc();
-        expect.fail("Expected settleRoyalty to reject unauthorized recipient");
+        expect.fail("Expected settleWorkRoyalty to reject unauthorized recipient");
       } catch (err) {
         expectAnchorErrorCode(err, "UnauthorizedRecipient");
       }

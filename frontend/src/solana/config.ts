@@ -20,6 +20,11 @@ const DEFAULT_LOCALNET_RPC = 'http://127.0.0.1:8899';
  */
 export const DEFAULT_ARKHE_PROGRAM_ID = 'HBxaicQQ4hEUXbv4ScagBe7a9prUPUP9FpWLm2pfru5X';
 
+/**
+ * Canonical Solana SPL Memo v2 Program ID used for rent-free provenance anchoring.
+ */
+export const SPL_MEMO_PROGRAM_ID = new PublicKey('MemoSq4gqABAXKb96qnH8TysKcWfC85B2q2SjRX9Sp1');
+
 export function getConfiguredDevnetRpc(): string {
   const fromEnv = import.meta.env.VITE_SOLANA_RPC_URL?.trim();
   return fromEnv && fromEnv.length > 0 ? fromEnv : DEFAULT_DEVNET_RPC;
