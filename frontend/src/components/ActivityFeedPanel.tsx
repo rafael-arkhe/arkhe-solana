@@ -6,6 +6,7 @@ import {
   ExternalLink,
   RefreshCw,
   RotateCcw,
+  PauseCircle,
 } from 'lucide-react';
 import { useSolanaWorkspace } from '../solana/SolanaWorkspaceContext';
 import { getSolanaExplorerUrl, truncateAddress } from '../solana/config';
@@ -21,6 +22,7 @@ function formatRelativeTime(timestamp: number): string {
 
 export function ActivityFeedPanel() {
   const {
+    mode,
     activities,
     network,
     networkOption,
@@ -30,20 +32,25 @@ export function ActivityFeedPanel() {
     isLoadingWorks,
   } = useSolanaWorkspace();
 
+  const isDemo = mode === 'demo';
+
   const handleRefreshAll = () => {
+    if (isDemo) return;
     void refreshTelemetry();
     void refreshWorks();
   };
 
-  const healthDotClass =
-    telemetry.status === 'online'
+  const healthDotClass = isDemo
+    ? 'bg-amber-400'
+    : telemetry.status === 'online'
       ? 'bg-secondary-fixed'
       : telemetry.status === 'error'
         ? 'bg-error'
         : 'bg-tertiary animate-pulse';
 
-  const healthText =
-    telemetry.status === 'online' && telemetry.latencyMs !== null
+  const healthText = isDemo
+    ? 'Modo Demo Offline · RPC pausado'
+    : telemetry.status === 'online' && telemetry.latencyMs !== null
       ? `${networkOption.shortLabel} RPC · ${telemetry.latencyMs}ms`
       : telemetry.status === 'error'
         ? `${networkOption.shortLabel} RPC · Erro`
@@ -54,34 +61,44 @@ export function ActivityFeedPanel() {
       {/* Panel Header */}
       <div className="px-5 py-4 border-b border-outline-variant flex items-center justify-between gap-2">
         <div className="flex items-center gap-2 min-w-0">
-          <Zap className="w-4 h-4 text-primary shrink-0" />
+          <Zap className={`w-4 h-4 shrink-0 ${isDemo ? 'text-amber-300' : 'text-primary'}`} />
           <h2 className="font-headline-sm text-base font-semibold text-on-surface truncate">
             Atividade Anchor &amp; RPC
           </h2>
         </div>
-        <span className="font-code-sm text-xs text-on-surface-variant shrink-0">
-          Anchor v0.30
-        </span>
+        {isDemo ? (
+          <span
+            className="w-2 h-2 rounded-full bg-amber-400 shrink-0"
+            title="Modo Demo Offline"
+          />
+        ) : (
+          <span className="font-code-sm text-xs text-on-surface-variant shrink-0">
+            Anchor v0.30
+          </span>
+        )}
       </div>
 
-      {/* Live Transaction Feed */}
+      {/* Live / Demo Transaction Feed */}
       <div className="divide-y divide-outline-variant/60 max-h-[520px] overflow-y-auto custom-scrollbar">
         {activities.length === 0 ? (
           <div className="p-6 text-center">
             <p className="text-sm text-on-surface-variant">
-              Nenhuma transação Anchor enviada nesta sessão.
+              {isDemo
+                ? 'Nenhum evento local registrado no modo demonstração.'
+                : 'Nenhuma transação Anchor enviada nesta sessão.'}
             </p>
             <p className="text-xs text-outline mt-1">
               Execute <code className="font-code-sm text-primary">anchorMemo</code> (SPL Memo),{' '}
               <code className="font-code-sm text-tertiary">postMmrRoot</code> ou{' '}
               <code className="font-code-sm text-secondary">settleRoyalty</code> para acompanhar
-              confirmações on-chain aqui.
+              {isDemo ? ' simulações locais aqui.' : ' confirmações on-chain aqui.'}
             </p>
           </div>
         ) : (
           activities.map((item) => {
-            const statusLabel =
-              item.status === 'confirmed'
+            const statusLabel = item.isDemo
+              ? 'Simulado'
+              : item.status === 'confirmed'
                 ? 'Confirmado'
                 : item.status === 'pending'
                   ? 'Pendente'
@@ -95,7 +112,11 @@ export function ActivityFeedPanel() {
                 <div className="flex items-start justify-between gap-2">
                   <div className="flex items-center gap-2 min-w-0">
                     {item.status === 'confirmed' && (
-                      <CheckCircle2 className="w-4 h-4 text-secondary-fixed shrink-0" />
+                      <CheckCircle2
+                        className={`w-4 h-4 shrink-0 ${
+                          item.isDemo ? 'text-amber-300' : 'text-secondary-fixed'
+                        }`}
+                      />
                     )}
                     {item.status === 'pending' && (
                       <Loader2 className="w-4 h-4 text-tertiary animate-spin shrink-0" />
@@ -109,14 +130,16 @@ export function ActivityFeedPanel() {
                           ? 'text-error'
                           : item.instruction === 'settleRoyalty' && item.status === 'confirmed'
                             ? 'text-secondary-fixed'
-                            : 'text-on-surface'
+                            : item.isDemo
+                              ? 'text-tertiary'
+                              : 'text-on-surface'
                       }`}
                     >
                       {item.instruction} · {statusLabel}
                     </span>
                   </div>
                   <span className="font-code-sm text-xs tabular-nums text-on-surface-variant shrink-0">
-                    {formatRelativeTime(item.timestamp)}
+                    {item.isDemo ? `${formatRelativeTime(item.timestamp)} · local` : formatRelativeTime(item.timestamp)}
                   </span>
                 </div>
 
@@ -127,24 +150,28 @@ export function ActivityFeedPanel() {
                 {item.status === 'confirmed' && item.signature && (
                   <div className="mt-2.5 pl-6 flex flex-wrap items-center justify-between gap-2">
                     <code className="font-code-sm text-xs tabular-nums text-on-surface-variant">
-                      {truncateAddress(item.signature, 6, 6)}
+                      {item.isDemo
+                        ? `Ref: ${truncateAddress(item.signature, 6, 4)} · Simulado`
+                        : truncateAddress(item.signature, 6, 6)}
                     </code>
-                    <div className="flex items-center gap-3">
-                      {item.slot !== undefined && (
-                        <span className="font-code-sm text-xs tabular-nums text-on-surface-variant">
-                          Slot {item.slot.toLocaleString('en-US')}
-                        </span>
-                      )}
-                      <a
-                        href={getSolanaExplorerUrl('tx', item.signature, network)}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="inline-flex items-center gap-1 text-xs font-medium text-tertiary hover:underline"
-                      >
-                        <span>Solana Explorer</span>
-                        <ExternalLink className="w-3.5 h-3.5" />
-                      </a>
-                    </div>
+                    {!item.isDemo && (
+                      <div className="flex items-center gap-3">
+                        {item.slot !== undefined && (
+                          <span className="font-code-sm text-xs tabular-nums text-on-surface-variant">
+                            Slot {item.slot.toLocaleString('en-US')}
+                          </span>
+                        )}
+                        <a
+                          href={getSolanaExplorerUrl('tx', item.signature, network)}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-flex items-center gap-1 text-xs font-medium text-tertiary hover:underline"
+                        >
+                          <span>Solana Explorer</span>
+                          <ExternalLink className="w-3.5 h-3.5" />
+                        </a>
+                      </div>
+                    )}
                   </div>
                 )}
 
@@ -172,22 +199,29 @@ export function ActivityFeedPanel() {
       </div>
 
       {/* Compact RPC Health Footer */}
-      <div className="px-5 py-3.5 bg-surface-container border-t border-outline-variant flex items-center justify-between gap-3 mt-auto">
+      <div
+        data-testid="activity-rpc-footer"
+        className="px-5 py-3.5 bg-surface-container border-t border-outline-variant flex items-center justify-between gap-3 mt-auto"
+      >
         <div className="flex items-center gap-2 min-w-0">
           <span className={`w-2 h-2 rounded-full shrink-0 ${healthDotClass}`} />
           <span className="font-code-sm text-xs tabular-nums text-on-surface-variant truncate">
             {healthText}
           </span>
         </div>
-        <button
-          type="button"
-          onClick={handleRefreshAll}
-          disabled={isLoadingWorks}
-          className="px-3 py-1.5 rounded-lg bg-surface-container-low border border-outline-variant hover:border-outline text-on-surface text-xs font-medium transition-colors duration-150 flex items-center gap-1.5 shrink-0 disabled:opacity-60"
-        >
-          <RefreshCw className={`w-3.5 h-3.5 ${isLoadingWorks ? 'animate-spin' : ''}`} />
-          <span>Atualizar Contas</span>
-        </button>
+        {isDemo ? (
+          <PauseCircle className="w-4 h-4 text-on-surface-variant shrink-0" aria-label="RPC pausado" />
+        ) : (
+          <button
+            type="button"
+            onClick={handleRefreshAll}
+            disabled={isLoadingWorks}
+            className="px-3 py-1.5 rounded-lg bg-surface-container-low border border-outline-variant hover:border-outline text-on-surface text-xs font-medium transition-colors duration-150 flex items-center gap-1.5 shrink-0 disabled:opacity-60"
+          >
+            <RefreshCw className={`w-3.5 h-3.5 ${isLoadingWorks ? 'animate-spin' : ''}`} />
+            <span>Atualizar Contas</span>
+          </button>
+        )}
       </div>
     </aside>
   );
