@@ -1,5 +1,6 @@
 import { useMemo, useState, type ChangeEvent, type FormEvent } from 'react';
 import { useWallet } from '@solana/wallet-adapter-react';
+import { PublicKey } from '@solana/web3.js';
 import {
   Upload,
   Cpu,
@@ -27,12 +28,18 @@ import {
   truncateAddress,
 } from '../solana/config';
 import { useSolanaWorkspace } from '../solana/SolanaWorkspaceContext';
+import { DEMO_AUTHORITY_ADDRESS } from '../solana/demoWorkspace';
 import { ActivityFeedPanel } from '../components/ActivityFeedPanel';
 import { ConnectWalletBanner } from '../components/WalletPromptBanner';
 
 export default function WorkRegistrationC2Pa() {
   const { connected, publicKey } = useWallet();
-  const { works, network, executeAnchorTransaction } = useSolanaWorkspace();
+  const { mode, works, network, executeAnchorTransaction, registerDemoWork } = useSolanaWorkspace();
+  const isDemo = mode === 'demo';
+  const effectiveAuthority = useMemo(
+    () => (isDemo ? new PublicKey(DEMO_AUTHORITY_ADDRESS) : publicKey),
+    [isDemo, publicKey]
+  );
 
   const [selectedFileName, setSelectedFileName] = useState<string | null>(null);
   const [selectedFileSize, setSelectedFileSize] = useState<number | null>(null);
@@ -51,10 +58,10 @@ export default function WorkRegistrationC2Pa() {
   const hashHex = useMemo(() => (hashBytes ? bytesToHex(hashBytes) : ''), [hashBytes]);
 
   const memoPreview = useMemo(() => {
-    if (!hashBytes || !publicKey || !metadataUri.trim()) return null;
+    if (!hashBytes || !effectiveAuthority || !metadataUri.trim()) return null;
     try {
       const encoded = encodeArkheMemoPayload({
-        authority: publicKey,
+        authority: effectiveAuthority,
         recordHash: hashBytes,
         metadataUri,
       });
@@ -70,7 +77,7 @@ export default function WorkRegistrationC2Pa() {
         error: err instanceof Error ? err.message : 'Payload SPL Memo inválido.',
       };
     }
-  }, [hashBytes, publicKey, metadataUri]);
+  }, [hashBytes, effectiveAuthority, metadataUri]);
 
   const runHash = async (bytes: Uint8Array, label: string) => {
     setIsHashing(true);
@@ -113,7 +120,7 @@ export default function WorkRegistrationC2Pa() {
     setSubmitError(null);
     setLastSignature(null);
 
-    if (!connected || !publicKey) {
+    if (!isDemo && (!connected || !publicKey)) {
       setSubmitError('Conecte sua carteira Solana antes de assinar a ancoragem SPL Memo.');
       return;
     }
@@ -127,14 +134,29 @@ export default function WorkRegistrationC2Pa() {
       return;
     }
 
+    if (!effectiveAuthority) {
+      setSubmitError('Autoridade indisponível para codificação do manifesto SPL Memo.');
+      return;
+    }
+
     try {
       encodeArkheMemoPayload({
-        authority: publicKey,
+        authority: effectiveAuthority,
         recordHash: hashBytes,
         metadataUri: trimmedUri,
       });
     } catch (err) {
       setSubmitError(err instanceof Error ? err.message : 'Payload SPL Memo inválido.');
+      return;
+    }
+
+    if (isDemo) {
+      const demoRes = registerDemoWork({
+        recordHashHex: hashHex,
+        metadataUri: trimmedUri,
+        title: selectedFileName ?? undefined,
+      });
+      setLastSignature(demoRes.signature);
       return;
     }
 
@@ -145,7 +167,7 @@ export default function WorkRegistrationC2Pa() {
         summary: `SPL Memo (${ARKHE_MEMO_VERSION}) 0x${hashHex.slice(0, 10)}... · ${trimmedUri}`,
         buildTransaction: async () => {
           const { transaction } = await buildAnchorRecordTx({
-            authority: publicKey,
+            authority: effectiveAuthority,
             recordHash: hashBytes,
             metadataUri: trimmedUri,
           });
@@ -181,7 +203,7 @@ export default function WorkRegistrationC2Pa() {
           </p>
         </div>
 
-        {!connected && (
+        {!isDemo && !connected && (
           <ConnectWalletBanner actionLabel="assinar e enviar ancoragens SPL Memo na Solana" />
         )}
 
@@ -343,26 +365,30 @@ export default function WorkRegistrationC2Pa() {
               <div className="flex items-start gap-2 min-w-0">
                 <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5" />
                 <span>
-                  Obra ancorada via SPL Memo! Assinatura:{' '}
+                  {isDemo
+                    ? 'Obra registrada localmente em Modo Demo! Referência: '
+                    : 'Obra ancorada via SPL Memo! Assinatura: '}
                   <code className="font-code-sm break-all">{lastSignature}</code>
                 </span>
               </div>
-              <a
-                href={getSolanaExplorerUrl('tx', lastSignature, network)}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="inline-flex items-center gap-1 text-xs font-medium text-tertiary hover:underline shrink-0"
-              >
-                <span>Explorer</span>
-                <ExternalLink className="w-3.5 h-3.5" />
-              </a>
+              {!isDemo && (
+                <a
+                  href={getSolanaExplorerUrl('tx', lastSignature, network)}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-1 text-xs font-medium text-tertiary hover:underline shrink-0"
+                >
+                  <span>Explorer</span>
+                  <ExternalLink className="w-3.5 h-3.5" />
+                </a>
+              )}
             </div>
           )}
 
           <div className="flex items-center justify-end gap-3 pt-1">
             <button
               type="submit"
-              disabled={!connected || !hashBytes || isSubmitting || Boolean(memoPreview?.error)}
+              disabled={(!isDemo && !connected) || !hashBytes || isSubmitting || Boolean(memoPreview?.error)}
               className="px-4 py-2.5 rounded-lg bg-[#7c3aed] hover:bg-[#6d28d9] disabled:opacity-50 disabled:cursor-not-allowed text-white text-xs font-medium transition-colors inline-flex items-center gap-2"
             >
               {isSubmitting ? (
@@ -373,7 +399,9 @@ export default function WorkRegistrationC2Pa() {
               ) : (
                 <>
                   <Send className="w-4 h-4" />
-                  <span>Assinar e Ancorar (SPL Memo)</span>
+                  <span>
+                    {isDemo ? 'Ancorar Obra Localmente (Demo)' : 'Assinar e Ancorar (SPL Memo)'}
+                  </span>
                 </>
               )}
             </button>
