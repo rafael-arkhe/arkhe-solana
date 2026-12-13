@@ -25,8 +25,8 @@ min_rev = "6e50de0134395ed1e1eb2ce6e363742a9e167760"
 [repositories.arkhe]
 repo = "rafael-arkhe/arkhe"
 license = "MIT OR Apache-2.0"
-role = "Fonte canônica para verificação formal em Lean, primitivas OVB/PQC e kernel bare-metal no_std"
-min_rev = "9b435f0b2b806c0ef62edf173e1c62d6429dbdd8"
+role = "Fonte canônica para verificação formal em Lean, primitivas OVB/PQC, arkhe-mmr e kernel bare-metal no_std"
+min_rev = "3090d53c4f9c933157dfc74c30857766bb8e7a90"
 formal_verification_paths = [
     "lean-llm-agi/AGIKernel.lean",
     "lean-llm-agi/Boundary.lean",
@@ -36,7 +36,7 @@ ovb_pqc_workspace = "crates"
 [repositories.quadratic-agi]
 repo = "rafael-arkhe/quadratic-agi"
 license = "MIT"
-role = "Fonte canônica para pesquisa, especificações de protocolo e arkhe-mmr"
+role = "Fonte canônica para pesquisa e especificações de protocolo"
 min_rev = "31f63c3adaa5aa71e81d94302334d547c481840f"
 
 [repositories.arkhe-os]
@@ -99,17 +99,19 @@ license = "Apache-2.0 OR MIT"
 layer = "orchestration"
 description = "Runtime unificado de orquestração das camadas da AGI"
 
+[reserved_crates.arkhe-mmr]
+owner_repo = "rafael-arkhe/arkhe"
+canonical_path = "safe-core-monorepo/crates/arkhe-mmr"
+min_rev = "3090d53c4f9c933157dfc74c30857766bb8e7a90"
+license = "MIT OR Apache-2.0"
+layer = "evidence"
+description = "Implementação normativa no_std AKG-MMR-v2 com provas O(log N) e verificador WASM"
+
 [domain_crates.arkhe-kernel-baremetal]
 owner_repo = "rafael-arkhe/arkhe"
 canonical_path = "kernel"
 min_rev = "9b435f0b2b806c0ef62edf173e1c62d6429dbdd8"
 description = "Kernel bare-metal no_std (edition 2024) desambiguado de arkhe-kernel"
-
-[domain_crates.arkhe-mmr]
-owner_repo = "rafael-arkhe/quadratic-agi"
-canonical_path = "crates/arkhe-mmr"
-min_rev = "31f63c3adaa5aa71e81d94302334d547c481840f"
-description = "Implementação normativa no_std AKG-MMR-v2"
 
 [domain_crates.arkhe-solana-billing]
 owner_repo = "rafael-arkhe/arkhe-solana"
