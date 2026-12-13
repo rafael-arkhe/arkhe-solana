@@ -8,3 +8,4 @@ members = [
     "crates/arkhe-finance",
     "crates/arkhe-boot",
 ]
+exclude = ["programs/arkhe-verify"]

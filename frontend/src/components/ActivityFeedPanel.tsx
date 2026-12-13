@@ -72,8 +72,8 @@ export function ActivityFeedPanel() {
               Nenhuma transação Anchor enviada nesta sessão.
             </p>
             <p className="text-xs text-outline mt-1">
-              Execute <code className="font-code-sm text-primary">anchorRecord</code>,{' '}
-              <code className="font-code-sm text-tertiary">verifyInclusion</code> ou{' '}
+              Execute <code className="font-code-sm text-primary">anchorMemo</code> (SPL Memo),{' '}
+              <code className="font-code-sm text-tertiary">postMmrRoot</code> ou{' '}
               <code className="font-code-sm text-secondary">settleRoyalty</code> para acompanhar
               confirmações on-chain aqui.
             </p>
