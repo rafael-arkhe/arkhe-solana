@@ -1,6 +1,6 @@
 import { BrowserRouter, Routes, Route, Navigate } from 'react-router-dom';
 import { SolanaProvider } from './solana/SolanaProvider';
-import { AppShell } from './components/AppShell';
+import AppShell from './components/AppShell';
 import CreatorDashboard from './pages/CreatorDashboard';
 import FullstackArchitecture from './pages/FullstackArchitecture';
 import ProvenanceWormgraph from './pages/ProvenanceWormgraph';
