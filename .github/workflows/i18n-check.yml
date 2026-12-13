@@ -31,6 +31,6 @@ jobs:
         working-directory: arkhe-preflight-verifier
         run: npm install --ignore-scripts && npm run build && npm test
 
-      - name: Build arkhe-solana frontend
+      - name: Build and test arkhe-solana frontend
         working-directory: frontend
-        run: npm install && npm run build
+        run: npm install && npm run build && npx vitest run

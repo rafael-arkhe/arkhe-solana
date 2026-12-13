@@ -1,3 +1,7 @@
+@import '@fontsource-variable/inter';
+@import '@fontsource-variable/space-grotesk';
+@import '@fontsource-variable/jetbrains-mono';
+
 @tailwind base;
 @tailwind components;
 @tailwind utilities;
@@ -7,7 +11,7 @@
   body {
     background-color: #0c1323;
     color: #dce2f9;
-    font-family: 'Inter', system-ui, -apple-system, sans-serif;
+    font-family: 'Inter Variable', 'Inter', system-ui, -apple-system, sans-serif;
   }
 }
 
@@ -45,7 +49,7 @@
   border-radius: 0.5rem !important;
   height: 36px !important;
   padding: 0 14px !important;
-  font-family: 'JetBrains Mono', monospace !important;
+  font-family: 'JetBrains Mono Variable', 'JetBrains Mono', monospace !important;
   font-size: 12px !important;
   font-weight: 500 !important;
   line-height: 16px !important;
@@ -67,7 +71,7 @@
 }
 
 .wallet-adapter-modal-title {
-  font-family: 'Space Grotesk', sans-serif !important;
+  font-family: 'Space Grotesk Variable', 'Space Grotesk', sans-serif !important;
   color: #dce2f9 !important;
 }
 
