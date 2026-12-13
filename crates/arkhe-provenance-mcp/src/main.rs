@@ -39,12 +39,12 @@ async fn main() -> anyhow::Result<()> {
         .await
         .context("usage_events missing; run database migrations first")?;
 
-    let shared = ArkheMcp::new(
-        pool,
-        preflight_url,
-        price_book_version,
-        ArkheMcpConfig::from_env(),
-    )?;
+    let mcp_config = ArkheMcpConfig::from_env();
+    let shared = ArkheMcp::new(pool, preflight_url, price_book_version, mcp_config)?;
+    tracing::info!(
+        runtime_evidence_enabled = shared.runtime_evidence_configured(),
+        "Cliente opcional de evidências do arkhe-runtime inicializado"
+    );
 
     let cancellation = CancellationToken::new();
     let config = StreamableHttpServerConfig::default()

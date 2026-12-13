@@ -2,6 +2,11 @@ use crate::{
     metering::UsageLedger,
     preflight::HttpPreflightClient,
     royalty::{RoyaltyStatusArgs, RoyaltyStore},
+    runtime_evidence::{
+        normalize_digest, HttpRuntimeEvidenceClient, RuntimeEvidencePort,
+        UnconfiguredRuntimeEvidenceClient, VerifyRuntimeEvidenceRequest,
+        VerifyRuntimeEvidenceResponse,
+    },
     settlement::{NoopSolanaSettlement, RpcSolanaSettlement, SolanaSettlementPort},
     tools::provenance::{ProvenanceService, VerifyProvenanceRequest},
 };
@@ -18,6 +23,10 @@ pub struct ArkheMcpConfig {
     pub royalty_lookup_cost_usd: Option<String>,
     pub solana_rpc_url: Option<String>,
     pub solana_program_id: Option<String>,
+    /// URL base opcional do `arkhe-runtime` para consulta de evidências (`GET /v1/evidence/{digest}`).
+    pub runtime_url: Option<String>,
+    /// Token Bearer opcional para autenticação no `arkhe-runtime`.
+    pub runtime_token: Option<String>,
 }
 
 impl ArkheMcpConfig {
@@ -28,6 +37,8 @@ impl ArkheMcpConfig {
             royalty_lookup_cost_usd: std::env::var("ARKHE_ROYALTY_LOOKUP_ESTIMATED_COST_USD").ok(),
             solana_rpc_url: std::env::var("ARKHE_SOLANA_RPC_URL").ok(),
             solana_program_id: std::env::var("ARKHE_SOLANA_PROGRAM_ID").ok(),
+            runtime_url: std::env::var("ARKHE_RUNTIME_URL").ok(),
+            runtime_token: std::env::var("ARKHE_RUNTIME_TOKEN").ok(),
         }
     }
 }
@@ -38,6 +49,7 @@ pub struct ArkheMcp {
     pub(crate) usage: UsageLedger,
     pub(crate) config: ArkheMcpConfig,
     pub(crate) provenance_service: ProvenanceService,
+    pub(crate) runtime_evidence: Arc<dyn RuntimeEvidencePort>,
 }
 
 impl ArkheMcp {
@@ -62,6 +74,14 @@ impl ArkheMcp {
             _ => Arc::new(NoopSolanaSettlement),
         };
 
+        let runtime_evidence: Arc<dyn RuntimeEvidencePort> = match config.runtime_url.as_deref() {
+            Some(url) if !url.trim().is_empty() => Arc::new(HttpRuntimeEvidenceClient::new(
+                url,
+                config.runtime_token.clone(),
+            )?),
+            _ => Arc::new(UnconfiguredRuntimeEvidenceClient),
+        };
+
         let provenance_service = ProvenanceService::with_settlement(
             Arc::new(usage.clone()),
             Arc::new(preflight),
@@ -73,6 +93,7 @@ impl ArkheMcp {
             usage,
             config,
             provenance_service,
+            runtime_evidence,
         })
     }
 
@@ -82,6 +103,11 @@ impl ArkheMcp {
 
     pub fn config(&self) -> &ArkheMcpConfig {
         &self.config
+    }
+
+    /// Indica se o cliente HTTP de evidências do `arkhe-runtime` está configurado.
+    pub fn runtime_evidence_configured(&self) -> bool {
+        self.runtime_evidence.is_configured()
     }
 }
 
@@ -114,6 +140,38 @@ impl ArkheMcp {
             self.royalties.get(&req.work_id).await.map_err(|e| {
                 rmcp::ErrorData::new(rmcp::model::ErrorCode(0), e.to_string(), None)
             })?;
+        Ok(rmcp::model::CallToolResult::success(vec![
+            rmcp::model::ContentBlock::text(serde_json::to_string(&response).unwrap()),
+        ]))
+    }
+
+    #[tool(
+        description = "Consulta um recibo de evidência via GET /v1/evidence/{digest} no arkhe-runtime (quando ARKHE_RUNTIME_URL estiver configurado) e faz referência cruzada com a tabela usage_events."
+    )]
+    async fn verify_runtime_evidence(
+        &self,
+        Parameters(req): Parameters<VerifyRuntimeEvidenceRequest>,
+    ) -> Result<rmcp::model::CallToolResult, rmcp::ErrorData> {
+        let digest = normalize_digest(&req.digest)
+            .map_err(|e| rmcp::ErrorData::new(rmcp::model::ErrorCode(0), e.to_string(), None))?;
+        let envelope = self
+            .runtime_evidence
+            .fetch_evidence(&digest)
+            .await
+            .map_err(|e| rmcp::ErrorData::new(rmcp::model::ErrorCode(0), e.to_string(), None))?;
+        let usage_event = self
+            .usage
+            .find_by_evidence_hash(&digest)
+            .await
+            .map_err(|e| rmcp::ErrorData::new(rmcp::model::ErrorCode(0), e.to_string(), None))?;
+
+        let response = VerifyRuntimeEvidenceResponse {
+            digest,
+            verified: true,
+            envelope,
+            usage_event_matched: usage_event.is_some(),
+            usage_event,
+        };
         Ok(rmcp::model::CallToolResult::success(vec![
             rmcp::model::ContentBlock::text(serde_json::to_string(&response).unwrap()),
         ]))
