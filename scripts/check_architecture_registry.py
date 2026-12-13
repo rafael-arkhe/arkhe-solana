@@ -101,6 +101,24 @@ def validate_repository(repo_root: Path, repo_name: str, registry_path: Path) ->
                 f"Crate canônico {crate_name!r} ausente em {repo_name}:{spec['canonical_path']}/Cargo.toml"
             )
 
+    domain_crates: dict[str, dict] = registry.get("domain_crates", {})
+    for crate_name, rel_dir in manifests:
+        if crate_name == "arkhe-solana-billing" and crate_name in domain_crates:
+            owner_repo = domain_crates[crate_name]["owner_repo"]
+            canonical_path = domain_crates[crate_name]["canonical_path"]
+            if repo_name != owner_repo:
+                errors.append(
+                    f"Crate Solana canônico {crate_name!r} proibido em {repo_name} "
+                    f"({rel_dir}/Cargo.toml); proprietário canônico: {owner_repo}:{canonical_path}"
+                )
+
+    solana_repo = registry.get("repositories", {}).get("arkhe-solana", {}).get("repo")
+    if solana_repo and repo_name != solana_repo and (repo_root / "solana").exists():
+        errors.append(
+            f"Espelho Solana proibido em {repo_name} (diretório 'solana/' encontrado); "
+            f"repositório Solana canônico único: {solana_repo}"
+        )
+
     return errors
 
 

@@ -1,8 +1,11 @@
+[workspace]
+
 [package]
 name = "arkhe-verify"
 version = "0.1.0"
-description = "Canonical Solana Anchor program for Arkhe provenance anchoring, AKG-MMR-v2 inclusion verification, and royalty settlement"
+description = "Minimal Anchor 0.30.1 program for Arkhe MMR root checkpoints and SOL royalty settlement"
 edition = "2021"
+license = "Apache-2.0 OR MIT"
 
 [lib]
 crate-type = ["cdylib", "lib"]
@@ -17,9 +20,4 @@ default = []
 idl-build = ["anchor-lang/idl-build"]
 
 [dependencies]
-anchor-lang = "0.30.1"
-arkhe-mmr = { path = "../../crates/arkhe-mmr", default-features = false }
-
-[lints.rust]
-unexpected_cfgs = { level = "warn", check-cfg = ['cfg(feature, values("custom-heap", "custom-panic", "anchor-debug"))', 'cfg(target_os, values("solana"))'] }
-
+anchor-lang = { version = "0.30.1", features = ["init-if-needed"] }

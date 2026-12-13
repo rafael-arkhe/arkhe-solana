@@ -4,6 +4,16 @@ use async_stripe::{
     CreateAccountCapabilitiesTransfers, CreateAccountLink, StripeError,
 };
 use std::str::FromStr;
+use thiserror::Error;
+
+/// Structured error returned by Stripe Connect billing operations.
+#[derive(Debug, Error)]
+pub enum BillingError {
+    #[error("invalid Stripe account id '{account_id}': {reason}")]
+    InvalidAccountId { account_id: String, reason: String },
+    #[error(transparent)]
+    Stripe(#[from] StripeError),
+}
 
 pub async fn create_connect_account(
     client: &Client,
@@ -34,9 +44,28 @@ pub async fn create_onboarding_link<'a>(
     account_id: &'a str,
     refresh_url: &'a str,
     return_url: &'a str,
-) -> Result<AccountLink, StripeError> {
+) -> Result<AccountLink, BillingError> {
+    let suffix = account_id.strip_prefix("acct_").unwrap_or("");
+    if suffix.is_empty()
+        || !suffix
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_')
+    {
+        return Err(BillingError::InvalidAccountId {
+            account_id: account_id.to_owned(),
+            reason: "expected non-empty Stripe Connect account id with 'acct_' prefix".to_owned(),
+        });
+    }
+
+    let account = async_stripe::AccountId::from_str(account_id).map_err(|err| {
+        BillingError::InvalidAccountId {
+            account_id: account_id.to_owned(),
+            reason: err.to_string(),
+        }
+    })?;
+
     let params = CreateAccountLink {
-        account: async_stripe::AccountId::from_str(account_id).unwrap(),
+        account,
         type_: AccountLinkType::AccountOnboarding,
         refresh_url: Some(refresh_url),
         return_url: Some(return_url),
@@ -45,7 +74,7 @@ pub async fn create_onboarding_link<'a>(
         collection_options: None,
     };
 
-    AccountLink::create(client, params).await
+    Ok(AccountLink::create(client, params).await?)
 }
 
 pub struct OnboardingStatus {
@@ -81,4 +110,32 @@ pub async fn check_onboarding_status(
             .as_ref()
             .and_then(|r| r.disabled_reason.clone()),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn create_onboarding_link_rejects_malformed_account_ids_without_panicking() {
+        let client = Client::new("sk_test_offline_placeholder");
+        for malformed in ["", "   ", "not-an-account", "cus_1234567890", "acct_"] {
+            let err = create_onboarding_link(
+                &client,
+                malformed,
+                "https://arkhe.dev/refresh",
+                "https://arkhe.dev/return",
+            )
+            .await
+            .expect_err(&format!("expected error for malformed id {malformed:?}"));
+
+            match err {
+                BillingError::InvalidAccountId { account_id, reason } => {
+                    assert_eq!(account_id, malformed);
+                    assert!(!reason.is_empty());
+                }
+                other => panic!("expected InvalidAccountId for {malformed:?}, got {other:?}"),
+            }
+        }
+    }
 }

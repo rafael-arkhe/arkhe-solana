@@ -6,10 +6,10 @@ resolution = true
 skip-lint = false
 
 [programs.localnet]
-arkhe_verify = "HBxaicQQ4hEUXbv4ScagBe7a9prUPUP9FpWLm2pfru5X"
+arkhe_verify = "85bCURXZaXqGuFG6iwAUVnjexm5FwNZwUj9odzUAJwaY"
 
 [programs.devnet]
-arkhe_verify = "HBxaicQQ4hEUXbv4ScagBe7a9prUPUP9FpWLm2pfru5X"
+arkhe_verify = "85bCURXZaXqGuFG6iwAUVnjexm5FwNZwUj9odzUAJwaY"
 
 [registry]
 url = "https://api.apr.dev"
