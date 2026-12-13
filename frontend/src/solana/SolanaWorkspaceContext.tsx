@@ -14,7 +14,6 @@ import {
   fetchMmrRootCheckpoint,
   formatSolanaError,
   type AnchorInstructionName,
-  type AnchoredMemoRecord,
   type MmrRootCheckpointAccount,
 } from '../anchor/client';
 import {
@@ -23,6 +22,20 @@ import {
   type NetworkOption,
   type SolanaNetworkId,
 } from './config';
+import {
+  appendDemoRoyaltyActivity,
+  appendDemoWork,
+  clearDemoWorkspaceState,
+  loadDemoWorkspaceState,
+  saveDemoWorkspaceState,
+  toDemoMmrCheckpoint,
+  toWorkspaceWorkRecords,
+  type PersistedDemoWorkspaceState,
+  type WorkspaceMode,
+  type WorkspaceWorkRecord,
+} from './demoWorkspace';
+
+export type { WorkspaceMode, WorkspaceWorkRecord } from './demoWorkspace';
 
 export type ActivityStatus = 'pending' | 'confirmed' | 'error';
 
@@ -35,18 +48,32 @@ export interface ActivityItem {
   slot?: number;
   errorMessage?: string;
   timestamp: number;
+  isDemo?: boolean;
   retry?: () => Promise<void>;
 }
 
 export interface RpcTelemetry {
   slot: number | null;
   latencyMs: number | null;
-  status: 'connecting' | 'online' | 'error';
+  status: 'connecting' | 'online' | 'error' | 'paused';
   lastUpdated: number | null;
   error: string | null;
 }
 
-interface SolanaWorkspaceContextValue {
+export interface SolanaWorkspaceContextValue {
+  mode: WorkspaceMode;
+  setMode: (mode: WorkspaceMode) => void;
+  resetDemoWorkspace: () => void;
+  registerDemoWork: (params: {
+    recordHashHex: string;
+    metadataUri: string;
+    title?: string;
+    royaltyPercent?: number;
+  }) => { signature: string; slot: number };
+  settleDemoRoyalty: (params: {
+    summary: string;
+    recordHashHex?: string;
+  }) => { signature: string; slot: number };
   network: SolanaNetworkId;
   networkOption: NetworkOption;
   setNetwork: (network: SolanaNetworkId) => void;
@@ -54,7 +81,7 @@ interface SolanaWorkspaceContextValue {
   telemetry: RpcTelemetry;
   refreshTelemetry: () => Promise<void>;
   balanceSol: number | null;
-  works: AnchoredMemoRecord[];
+  works: WorkspaceWorkRecord[];
   isLoadingWorks: boolean;
   worksError: string | null;
   refreshWorks: () => Promise<void>;
@@ -79,6 +106,14 @@ interface SolanaWorkspaceProviderProps {
   children: ReactNode;
 }
 
+const PAUSED_TELEMETRY: RpcTelemetry = {
+  slot: null,
+  latencyMs: null,
+  status: 'paused',
+  lastUpdated: null,
+  error: null,
+};
+
 export function SolanaWorkspaceProvider({
   network,
   setNetwork,
@@ -87,32 +122,52 @@ export function SolanaWorkspaceProvider({
   const { connection } = useConnection();
   const { publicKey, sendTransaction } = useWallet();
 
+  // Always default to live Solana mode on initial load so wallet users never see simulated data by accident.
+  const [mode, setModeState] = useState<WorkspaceMode>('live');
+
   const networkOption = useMemo(() => getNetworkOptions()[network], [network]);
   const programIdObj = useMemo(() => getArkheProgramId(), []);
   const programId = programIdObj.toBase58();
 
-  const [telemetry, setTelemetry] = useState<RpcTelemetry>({
+  // Live Solana state
+  const [liveTelemetry, setLiveTelemetry] = useState<RpcTelemetry>({
     slot: null,
     latencyMs: null,
     status: 'connecting',
     lastUpdated: null,
     error: null,
   });
+  const [liveBalanceSol, setLiveBalanceSol] = useState<number | null>(null);
+  const [liveWorks, setLiveWorks] = useState<WorkspaceWorkRecord[]>([]);
+  const [isLoadingLiveWorks, setIsLoadingLiveWorks] = useState(false);
+  const [liveWorksError, setLiveWorksError] = useState<string | null>(null);
+  const [liveMmrCheckpoint, setLiveMmrCheckpoint] = useState<MmrRootCheckpointAccount | null>(null);
+  const [isLoadingLiveCheckpoint, setIsLoadingLiveCheckpoint] = useState(false);
+  const [liveActivities, setLiveActivities] = useState<ActivityItem[]>([]);
 
-  const [balanceSol, setBalanceSol] = useState<number | null>(null);
-  const [works, setWorks] = useState<AnchoredMemoRecord[]>([]);
-  const [isLoadingWorks, setIsLoadingWorks] = useState(false);
-  const [worksError, setWorksError] = useState<string | null>(null);
-  const [mmrCheckpoint, setMmrCheckpoint] = useState<MmrRootCheckpointAccount | null>(null);
-  const [isLoadingCheckpoint, setIsLoadingCheckpoint] = useState(false);
-  const [activities, setActivities] = useState<ActivityItem[]>([]);
+  // Strictly isolated localStorage-backed demo state
+  const [demoState, setDemoState] = useState<PersistedDemoWorkspaceState>(() =>
+    loadDemoWorkspaceState()
+  );
+
+  const setMode = useCallback((nextMode: WorkspaceMode) => {
+    setModeState(nextMode);
+    if (nextMode === 'live') {
+      setLiveTelemetry((prev) => ({
+        ...prev,
+        status: prev.slot !== null ? 'online' : 'connecting',
+        error: null,
+      }));
+    }
+  }, []);
 
   const refreshTelemetry = useCallback(async () => {
+    if (mode === 'demo') return;
     const start = performance.now();
     try {
       const slot = await connection.getSlot('confirmed');
       const latencyMs = Math.max(1, Math.round(performance.now() - start));
-      setTelemetry({
+      setLiveTelemetry({
         slot,
         latencyMs,
         status: 'online',
@@ -120,61 +175,65 @@ export function SolanaWorkspaceProvider({
         error: null,
       });
     } catch (err) {
-      setTelemetry((prev) => ({
+      setLiveTelemetry((prev) => ({
         ...prev,
         status: 'error',
         error: formatSolanaError(err),
       }));
     }
-  }, [connection]);
+  }, [connection, mode]);
 
   const refreshBalance = useCallback(async () => {
+    if (mode === 'demo') return;
     if (!publicKey) {
-      setBalanceSol(null);
+      setLiveBalanceSol(null);
       return;
     }
     try {
       const lamports = await connection.getBalance(publicKey, 'confirmed');
-      setBalanceSol(lamports / LAMPORTS_PER_SOL);
+      setLiveBalanceSol(lamports / LAMPORTS_PER_SOL);
     } catch {
-      setBalanceSol(null);
+      setLiveBalanceSol(null);
     }
-  }, [connection, publicKey]);
+  }, [connection, publicKey, mode]);
 
   const refreshWorks = useCallback(async () => {
+    if (mode === 'demo') return;
     if (!publicKey) {
-      setWorks([]);
-      setWorksError(null);
-      setIsLoadingWorks(false);
+      setLiveWorks([]);
+      setLiveWorksError(null);
+      setIsLoadingLiveWorks(false);
       return;
     }
-    setIsLoadingWorks(true);
-    setWorksError(null);
+    setIsLoadingLiveWorks(true);
+    setLiveWorksError(null);
     try {
       const fetched = await fetchAnchoredMemoRecords(connection, publicKey);
-      setWorks(fetched);
+      setLiveWorks(fetched);
     } catch (err) {
-      setWorks([]);
-      setWorksError(formatSolanaError(err));
+      setLiveWorks([]);
+      setLiveWorksError(formatSolanaError(err));
     } finally {
-      setIsLoadingWorks(false);
+      setIsLoadingLiveWorks(false);
     }
-  }, [connection, publicKey]);
+  }, [connection, publicKey, mode]);
 
   const refreshMmrCheckpoint = useCallback(async () => {
-    setIsLoadingCheckpoint(true);
+    if (mode === 'demo') return;
+    setIsLoadingLiveCheckpoint(true);
     try {
       const checkpoint = await fetchMmrRootCheckpoint(connection, programIdObj);
-      setMmrCheckpoint(checkpoint);
+      setLiveMmrCheckpoint(checkpoint);
     } catch {
-      setMmrCheckpoint(null);
+      setLiveMmrCheckpoint(null);
     } finally {
-      setIsLoadingCheckpoint(false);
+      setIsLoadingLiveCheckpoint(false);
     }
-  }, [connection, programIdObj]);
+  }, [connection, programIdObj, mode]);
 
-  // Poll live Solana slot & RPC latency every 15s (and immediately on network change)
+  // Poll live Solana slot & RPC latency every 15s ONLY in live mode; paused completely in demo mode.
   useEffect(() => {
+    if (mode === 'demo') return;
     let active = true;
     const run = async () => {
       if (!active) return;
@@ -188,14 +247,53 @@ export function SolanaWorkspaceProvider({
       active = false;
       window.clearInterval(timer);
     };
-  }, [refreshTelemetry]);
+  }, [mode, refreshTelemetry]);
 
-  // Fetch wallet SOL balance, wallet-scoped SPL Memo records, and on-chain MMR root checkpoint
+  // Fetch wallet SOL balance, wallet-scoped SPL Memo records, and on-chain MMR root checkpoint ONLY in live mode.
   useEffect(() => {
+    if (mode === 'demo') return;
     void refreshBalance();
     void refreshWorks();
     void refreshMmrCheckpoint();
-  }, [refreshBalance, refreshWorks, refreshMmrCheckpoint]);
+  }, [mode, refreshBalance, refreshWorks, refreshMmrCheckpoint]);
+
+  const resetDemoWorkspace = useCallback(() => {
+    const fresh = clearDemoWorkspaceState();
+    setDemoState(fresh);
+  }, []);
+
+  const registerDemoWork = useCallback(
+    (params: {
+      recordHashHex: string;
+      metadataUri: string;
+      title?: string;
+      royaltyPercent?: number;
+    }) => {
+      let result = { signature: '', slot: 0 };
+      setDemoState((prev) => {
+        const appended = appendDemoWork(prev, params);
+        result = { signature: appended.signature, slot: appended.slot };
+        saveDemoWorkspaceState(appended.nextState);
+        return appended.nextState;
+      });
+      return result;
+    },
+    []
+  );
+
+  const settleDemoRoyalty = useCallback(
+    (params: { summary: string; recordHashHex?: string }) => {
+      let result = { signature: '', slot: 0 };
+      setDemoState((prev) => {
+        const appended = appendDemoRoyaltyActivity(prev, params);
+        result = { signature: appended.signature, slot: appended.slot };
+        saveDemoWorkspaceState(appended.nextState);
+        return appended.nextState;
+      });
+      return result;
+    },
+    []
+  );
 
   const executeAnchorTransaction = useCallback(
     async (params: {
@@ -204,10 +302,16 @@ export function SolanaWorkspaceProvider({
       buildTransaction: () => Promise<Transaction>;
       onConfirmed?: (signature: string, slot?: number) => void;
     }): Promise<{ signature: string; slot?: number } | null> => {
+      if (mode === 'demo') {
+        const demoResult = settleDemoRoyalty({ summary: params.summary });
+        params.onConfirmed?.(demoResult.signature, demoResult.slot);
+        return demoResult;
+      }
+
       const id = `${params.instruction}-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
 
       const runTx = async (): Promise<{ signature: string; slot?: number } | null> => {
-        setActivities((prev) => [
+        setLiveActivities((prev) => [
           {
             id,
             instruction: params.instruction,
@@ -243,7 +347,7 @@ export function SolanaWorkspaceProvider({
 
           const confirmedSlot = confirmation.context.slot;
 
-          setActivities((prev) =>
+          setLiveActivities((prev) =>
             prev.map((item) =>
               item.id === id
                 ? {
@@ -267,7 +371,7 @@ export function SolanaWorkspaceProvider({
           return { signature, slot: confirmedSlot };
         } catch (err) {
           const errorMessage = formatSolanaError(err);
-          setActivities((prev) =>
+          setLiveActivities((prev) =>
             prev.map((item) =>
               item.id === id
                 ? {
@@ -288,6 +392,8 @@ export function SolanaWorkspaceProvider({
       return runTx();
     },
     [
+      mode,
+      settleDemoRoyalty,
       connection,
       publicKey,
       sendTransaction,
@@ -299,45 +405,76 @@ export function SolanaWorkspaceProvider({
   );
 
   const clearActivities = useCallback(() => {
-    setActivities([]);
-  }, []);
+    if (mode === 'demo') {
+      setDemoState((prev) => {
+        const next = { ...prev, activities: [] };
+        saveDemoWorkspaceState(next);
+        return next;
+      });
+      return;
+    }
+    setLiveActivities([]);
+  }, [mode]);
+
+  const demoWorks = useMemo(
+    () => toWorkspaceWorkRecords(demoState.works),
+    [demoState.works]
+  );
+
+  const demoMmrCheckpoint = useMemo(
+    () => toDemoMmrCheckpoint(demoState),
+    [demoState]
+  );
 
   const value = useMemo<SolanaWorkspaceContextValue>(
     () => ({
+      mode,
+      setMode,
+      resetDemoWorkspace,
+      registerDemoWork,
+      settleDemoRoyalty,
       network,
       networkOption,
       setNetwork,
       programId,
-      telemetry,
+      telemetry: mode === 'demo' ? PAUSED_TELEMETRY : liveTelemetry,
       refreshTelemetry,
-      balanceSol,
-      works,
-      isLoadingWorks,
-      worksError,
+      balanceSol: mode === 'demo' ? null : liveBalanceSol,
+      works: mode === 'demo' ? demoWorks : liveWorks,
+      isLoadingWorks: mode === 'demo' ? false : isLoadingLiveWorks,
+      worksError: mode === 'demo' ? null : liveWorksError,
       refreshWorks,
-      mmrCheckpoint,
-      isLoadingCheckpoint,
+      mmrCheckpoint: mode === 'demo' ? demoMmrCheckpoint : liveMmrCheckpoint,
+      isLoadingCheckpoint: mode === 'demo' ? false : isLoadingLiveCheckpoint,
       refreshMmrCheckpoint,
-      activities,
+      activities: mode === 'demo' ? demoState.activities : liveActivities,
       executeAnchorTransaction,
       clearActivities,
     }),
     [
+      mode,
+      setMode,
+      resetDemoWorkspace,
+      registerDemoWork,
+      settleDemoRoyalty,
       network,
       networkOption,
       setNetwork,
       programId,
-      telemetry,
+      liveTelemetry,
       refreshTelemetry,
-      balanceSol,
-      works,
-      isLoadingWorks,
-      worksError,
+      liveBalanceSol,
+      demoWorks,
+      liveWorks,
+      isLoadingLiveWorks,
+      liveWorksError,
       refreshWorks,
-      mmrCheckpoint,
-      isLoadingCheckpoint,
+      demoMmrCheckpoint,
+      liveMmrCheckpoint,
+      isLoadingLiveCheckpoint,
       refreshMmrCheckpoint,
-      activities,
+      demoState.activities,
+      liveActivities,
       executeAnchorTransaction,
       clearActivities,
     ]

@@ -29,8 +29,9 @@ import { ActivityFeedPanel } from '../components/ActivityFeedPanel';
 export default function ProvenanceWormgraph() {
   const [searchParams] = useSearchParams();
   const { connection } = useConnection();
-  const { works, network, mmrCheckpoint, isLoadingCheckpoint, refreshMmrCheckpoint } =
+  const { mode, works, network, mmrCheckpoint, isLoadingCheckpoint, refreshMmrCheckpoint } =
     useSolanaWorkspace();
+  const isDemo = mode === 'demo';
 
   const initialQuery = searchParams.get('sig') ?? searchParams.get('pda') ?? '';
   const [lookupInput, setLookupInput] = useState(initialQuery);
@@ -65,6 +66,14 @@ export default function ProvenanceWormgraph() {
         return;
       }
 
+      if (isDemo) {
+        setSelectedWork(null);
+        setSearchError(
+          `Nenhuma obra local encontrada para "${truncateAddress(trimmed, 8, 8)}" no Modo Demo Offline.`
+        );
+        return;
+      }
+
       // Otherwise look up SPL Memo transaction directly by Solana signature
       const record = await fetchAnchoredMemoBySignature(connection, trimmed);
       if (!record) {
@@ -93,6 +102,27 @@ export default function ProvenanceWormgraph() {
     const run = async () => {
       try {
         const trimmed = param.trim();
+        const normalizedHex = trimmed.replace(/^0x/i, '').toLowerCase();
+        const localMatch = works.find(
+          (w) => w.signature === trimmed || w.recordHashHex === normalizedHex
+        );
+        if (localMatch) {
+          if (!cancelled) {
+            setSelectedWork(localMatch);
+            setRecordHashHex(localMatch.recordHashHex);
+            setSearchError(null);
+          }
+          return;
+        }
+        if (isDemo) {
+          if (!cancelled) {
+            setSelectedWork(null);
+            setSearchError(
+              `Nenhuma obra local encontrada para "${truncateAddress(trimmed, 8, 8)}" no Modo Demo Offline.`
+            );
+          }
+          return;
+        }
         const record = await fetchAnchoredMemoBySignature(connection, trimmed);
         if (cancelled) return;
         if (record) {
@@ -117,7 +147,7 @@ export default function ProvenanceWormgraph() {
     return () => {
       cancelled = true;
     };
-  }, [searchParams, connection]);
+  }, [searchParams, connection, isDemo, works]);
 
   const handleLookupSubmit = (event: FormEvent) => {
     event.preventDefault();
@@ -196,11 +226,11 @@ export default function ProvenanceWormgraph() {
             <button
               type="button"
               onClick={() => void refreshMmrCheckpoint()}
-              disabled={isLoadingCheckpoint}
+              disabled={isLoadingCheckpoint || isDemo}
               className="px-2.5 py-1 rounded-md bg-surface-container border border-outline-variant hover:border-tertiary text-xs text-on-surface inline-flex items-center gap-1.5 disabled:opacity-50"
             >
               <RefreshCw className={`w-3.5 h-3.5 ${isLoadingCheckpoint ? 'animate-spin' : ''}`} />
-              <span>Atualizar</span>
+              <span>{isDemo ? 'Checkpoint Local' : 'Atualizar'}</span>
             </button>
           </div>
           {mmrCheckpoint ? (

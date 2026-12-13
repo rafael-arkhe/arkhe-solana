@@ -13,7 +13,8 @@ import { useSolanaWorkspace } from '../solana/SolanaWorkspaceContext';
 import { RpcErrorBanner } from '../components/WalletPromptBanner';
 
 export default function FullstackArchitecture() {
-  const { networkOption, programId, telemetry, refreshTelemetry } = useSolanaWorkspace();
+  const { mode, networkOption, programId, telemetry, refreshTelemetry } = useSolanaWorkspace();
+  const isDemo = mode === 'demo';
 
   return (
     <div className="space-y-5">
@@ -32,14 +33,15 @@ export default function FullstackArchitecture() {
         <button
           type="button"
           onClick={() => void refreshTelemetry()}
-          className="px-3.5 py-2 rounded-lg bg-surface-container border border-outline-variant hover:border-outline text-on-surface text-xs font-medium transition-colors inline-flex items-center gap-1.5 self-start sm:self-center"
+          disabled={isDemo}
+          className="px-3.5 py-2 rounded-lg bg-surface-container border border-outline-variant hover:border-outline text-on-surface text-xs font-medium transition-colors inline-flex items-center gap-1.5 self-start sm:self-center disabled:opacity-50 disabled:cursor-not-allowed"
         >
           <RefreshCw className="w-3.5 h-3.5 text-tertiary" />
-          <span>Atualizar Telemetria</span>
+          <span>{isDemo ? 'RPC Pausado (Demo)' : 'Atualizar Telemetria'}</span>
         </button>
       </div>
 
-      {telemetry.status === 'error' && telemetry.error && (
+      {!isDemo && telemetry.status === 'error' && telemetry.error && (
         <RpcErrorBanner message={telemetry.error} onRetry={() => void refreshTelemetry()} />
       )}
 
@@ -64,9 +66,15 @@ export default function FullstackArchitecture() {
             <span>Slot Atual (getSlot)</span>
           </div>
           <p className="font-code-lg text-lg font-semibold tabular-nums text-on-surface mt-2">
-            {telemetry.slot !== null ? telemetry.slot.toLocaleString('pt-BR') : '—'}
+            {isDemo
+              ? 'Pausado'
+              : telemetry.slot !== null
+                ? telemetry.slot.toLocaleString('pt-BR')
+                : '—'}
           </p>
-          <p className="text-[11px] text-outline mt-1">Compromisso: confirmed</p>
+          <p className="text-[11px] text-outline mt-1">
+            {isDemo ? 'Modo Demo Offline ativo' : 'Compromisso: confirmed'}
+          </p>
         </div>
 
         <div className="bg-surface-container-low border border-outline-variant rounded-xl p-4">
@@ -75,9 +83,11 @@ export default function FullstackArchitecture() {
             <span>Latência RPC (RTT)</span>
           </div>
           <p className="font-code-lg text-lg font-semibold tabular-nums text-secondary-fixed mt-2">
-            {telemetry.latencyMs !== null ? `${telemetry.latencyMs} ms` : '—'}
+            {isDemo ? 'Pausado' : telemetry.latencyMs !== null ? `${telemetry.latencyMs} ms` : '—'}
           </p>
-          <p className="text-[11px] text-outline mt-1">Medição ao vivo via Web3.js</p>
+          <p className="text-[11px] text-outline mt-1">
+            {isDemo ? 'Nenhuma chamada RPC ativa' : 'Medição ao vivo via Web3.js'}
+          </p>
         </div>
 
         <div className="bg-surface-container-low border border-outline-variant rounded-xl p-4">

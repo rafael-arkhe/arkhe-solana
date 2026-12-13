@@ -18,7 +18,8 @@ import { ConnectWalletBanner } from '../components/WalletPromptBanner';
 
 export default function RoyaltiesSolanaBlinks() {
   const { connected, publicKey } = useWallet();
-  const { works, executeAnchorTransaction } = useSolanaWorkspace();
+  const { mode, works, executeAnchorTransaction, settleDemoRoyalty } = useSolanaWorkspace();
+  const isDemo = mode === 'demo';
 
   const [recordHashInput, setRecordHashInput] = useState('');
   const [recipientInput, setRecipientInput] = useState('');
@@ -38,7 +39,7 @@ export default function RoyaltiesSolanaBlinks() {
     setFormError(null);
     setLastSig(null);
 
-    if (!connected || !publicKey) {
+    if (!isDemo && (!connected || !publicKey)) {
       setFormError('Conecte sua carteira Solana antes de assinar settleRoyalty.');
       return;
     }
@@ -68,6 +69,20 @@ export default function RoyaltiesSolanaBlinks() {
 
     if (lamportsPreview <= 0n) {
       setFormError('Informe um valor em SOL maior que zero.');
+      return;
+    }
+
+    if (isDemo) {
+      const demoRes = settleDemoRoyalty({
+        summary: `Liquidação local de ${amountSol} SOL para ${truncateAddress(recipient.toBase58(), 6, 4)}`,
+        recordHashHex: recordHashInput.replace(/^0x/i, '').toLowerCase(),
+      });
+      setLastSig(demoRes.signature);
+      return;
+    }
+
+    if (!publicKey) {
+      setFormError('Conecte sua carteira Solana antes de assinar settleRoyalty.');
       return;
     }
 
@@ -124,7 +139,7 @@ export default function RoyaltiesSolanaBlinks() {
           </p>
         </div>
 
-        {!connected && (
+        {!isDemo && !connected && (
           <ConnectWalletBanner actionLabel="assinar e executar liquidações settleRoyalty" />
         )}
 
@@ -243,7 +258,9 @@ export default function RoyaltiesSolanaBlinks() {
             <div className="flex items-start gap-2 p-3 rounded-lg bg-secondary-fixed/10 border border-secondary-fixed/30 text-xs text-secondary-fixed">
               <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5" />
               <span>
-                Royalty liquidado on-chain! Assinatura:{' '}
+                {isDemo
+                  ? 'Royalty simulado localmente em Modo Demo! Referência: '
+                  : 'Royalty liquidado on-chain! Assinatura: '}
                 <code className="font-code-sm break-all">{lastSig}</code>
               </span>
             </div>
@@ -252,7 +269,7 @@ export default function RoyaltiesSolanaBlinks() {
           <div className="flex justify-end">
             <button
               type="submit"
-              disabled={!connected || isSubmitting}
+              disabled={(!isDemo && !connected) || isSubmitting}
               className="px-4 py-2.5 rounded-lg bg-[#7c3aed] hover:bg-[#6d28d9] disabled:opacity-50 disabled:cursor-not-allowed text-white text-xs font-medium transition-colors inline-flex items-center gap-2"
             >
               {isSubmitting ? (
@@ -263,7 +280,11 @@ export default function RoyaltiesSolanaBlinks() {
               ) : (
                 <>
                   <Send className="w-4 h-4" />
-                  <span>Assinar e Liquidar (settleRoyalty)</span>
+                  <span>
+                    {isDemo
+                      ? 'Simular Liquidação Local (Demo)'
+                      : 'Assinar e Liquidar (settleRoyalty)'}
+                  </span>
                 </>
               )}
             </button>
