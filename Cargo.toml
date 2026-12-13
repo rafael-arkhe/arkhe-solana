@@ -1,7 +1,7 @@
 [workspace]
 resolver = "2"
 members = [
-    "crates/arkhe-core",
+    "crates/arkhe-solana-billing",
     "crates/arkhe-mmr",
     "crates/arkhe-provenance-mcp",
     "crates/arkhe-attestation",

@@ -93,6 +93,7 @@ name = "arkhe-attestation"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "arkhe-mmr",
  "arkhe-verify-primitives",
  "blake3",
  "chrono",
@@ -116,18 +117,19 @@ dependencies = [
 ]
 
 [[package]]
-name = "arkhe-core"
+name = "arkhe-finance"
 version = "0.1.0"
+
+[[package]]
+name = "arkhe-mmr"
+version = "0.2.0"
 dependencies = [
- "async-stripe",
+ "blake3",
  "hex",
  "serde",
  "serde_json",
+ "wasm-bindgen",
 ]
-
-[[package]]
-name = "arkhe-finance"
-version = "0.1.0"
 
 [[package]]
 name = "arkhe-pqc-core"
@@ -162,6 +164,16 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "uuid 1.28.0",
+]
+
+[[package]]
+name = "arkhe-solana-billing"
+version = "0.1.0"
+dependencies = [
+ "async-stripe",
+ "hex",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
