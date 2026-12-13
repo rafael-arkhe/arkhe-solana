@@ -1,70 +1,60 @@
 {
   "version": "0.1.0",
   "name": "arkhe_verify",
+  "metadata": {
+    "address": "85bCURXZaXqGuFG6iwAUVnjexm5FwNZwUj9odzUAJwaY"
+  },
   "instructions": [
     {
-      "name": "anchorRecord",
+      "name": "postMmrRoot",
       "accounts": [
         {
-          "name": "work",
+          "name": "checkpoint",
           "isMut": true,
           "isSigner": false
         },
         {
           "name": "authority",
-          "isMut": true,
-          "isSigner": true
+          "writable": true,
+          "signer": true
         },
         {
-          "name": "systemProgram",
-          "isMut": false,
-          "isSigner": false
+          "name": "system_program",
+          "address": "11111111111111111111111111111111"
         }
       ],
       "args": [
         {
-          "name": "recordHash",
-          "type": "bytes"
+          "name": "root",
+          "type": {
+            "array": [
+              "u8",
+              32
+            ]
+          }
         },
         {
-          "name": "metadataUri",
-          "type": "string"
+          "name": "leafCount",
+          "type": "u64"
         }
       ]
     },
     {
-      "name": "verifyInclusion",
-      "accounts": [
-        {
-          "name": "work",
-          "isMut": true,
-          "isSigner": false
-        },
-        {
-          "name": "authority",
-          "isMut": false,
-          "isSigner": true
-        }
+      "name": "verify_inclusion",
+      "docs": [
+        "Verifies a Borsh-serialized `AKG-MMR-v2` BLAKE3 inclusion proof against an anchored `Work` PDA."
       ],
-      "args": [
-        {
-          "name": "recordHash",
-          "type": "bytes"
-        },
-        {
-          "name": "proof",
-          "type": "bytes"
-        }
-      ]
-    },
-    {
-      "name": "settleRoyalty",
+      "discriminator": [
+        56,
+        218,
+        140,
+        242,
+        91,
+        5,
+        106,
+        220
+      ],
       "accounts": [
-        {
-          "name": "work",
-          "isMut": true,
-          "isSigner": false
-        },
         {
           "name": "payer",
           "isMut": true,
@@ -76,12 +66,20 @@
           "isSigner": false
         },
         {
-          "name": "systemProgram",
-          "isMut": false,
-          "isSigner": false
+          "name": "authority",
+          "signer": true
         }
       ],
       "args": [
+        {
+          "name": "recordHash",
+          "type": {
+            "array": [
+              "u8",
+              32
+            ]
+          }
+        },
         {
           "name": "amount",
           "type": "u64"
@@ -91,21 +89,30 @@
   ],
   "accounts": [
     {
-      "name": "Work",
+      "name": "MmrRootCheckpoint",
       "type": {
         "kind": "struct",
         "fields": [
           {
             "name": "authority",
-            "type": "publicKey"
+            "type": "pubkey"
           },
           {
-            "name": "recordHash",
-            "type": "bytes"
+            "name": "root",
+            "type": {
+              "array": [
+                "u8",
+                32
+              ]
+            }
           },
           {
-            "name": "metadataUri",
-            "type": "string"
+            "name": "leafCount",
+            "type": "u64"
+          },
+          {
+            "name": "updatedAtSlot",
+            "type": "u64"
           },
           {
             "name": "bump",
@@ -113,6 +120,110 @@
           }
         ]
       }
+    }
+  ],
+  "events": [
+    {
+      "name": "MmrRootPostedEvent",
+      "fields": [
+        {
+          "name": "authority",
+          "type": "publicKey",
+          "index": false
+        },
+        {
+          "name": "root",
+          "type": {
+            "array": [
+              "u8",
+              32
+            ]
+          },
+          "index": false
+        },
+        {
+          "name": "leafCount",
+          "type": "u64",
+          "index": false
+        },
+        {
+          "name": "slot",
+          "type": "u64",
+          "index": false
+        }
+      ]
+    },
+    {
+      "name": "RoyaltySettledEvent",
+      "fields": [
+        {
+          "name": "recordHash",
+          "type": {
+            "array": [
+              "u8",
+              32
+            ]
+          },
+          "index": false
+        },
+        {
+          "name": "payer",
+          "type": "publicKey",
+          "index": false
+        },
+        {
+          "name": "recipient",
+          "type": "publicKey",
+          "index": false
+        },
+        {
+          "name": "amount",
+          "type": "u64",
+          "index": false
+        },
+        {
+          "name": "slot",
+          "type": "u64",
+          "index": false
+        }
+      ]
+    }
+  ],
+  "errors": [
+    {
+      "code": 6000,
+      "name": "UnauthorizedRootAuthority",
+      "msg": "Apenas a autoridade configurada pode atualizar o checkpoint MMR."
+    },
+    {
+      "code": 6001,
+      "name": "InvalidMmrRoot",
+      "msg": "Raiz MMR inválida: o resumo BLAKE3 de 32 bytes não pode ser nulo."
+    },
+    {
+      "code": 6002,
+      "name": "InvalidLeafCount",
+      "msg": "Contagem de folhas MMR deve ser maior que zero."
+    },
+    {
+      "code": 6003,
+      "name": "NonMonotonicLeafCount",
+      "msg": "Contagem de folhas MMR não pode regredir em relação ao checkpoint atual."
+    },
+    {
+      "code": 6004,
+      "name": "ZeroRoyaltyAmount",
+      "msg": "O valor do royalty deve ser maior que zero lamports."
+    },
+    {
+      "code": 6005,
+      "name": "InvalidRecordHash",
+      "msg": "Resumo BLAKE3 da obra inválido: não pode ser nulo."
+    },
+    {
+      "code": 6006,
+      "name": "InvalidRecipient",
+      "msg": "Destinatário de royalty inválido."
     }
   ]
 }

@@ -41,6 +41,18 @@ pub async fn create_connect_account(
 }
 
 pub fn parse_account_id(account_id: &str) -> Result<async_stripe::AccountId, BillingError> {
+    let suffix = account_id.strip_prefix("acct_").unwrap_or("");
+    if suffix.is_empty()
+        || !suffix
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_')
+    {
+        return Err(BillingError::InvalidAccountId {
+            account_id: account_id.to_owned(),
+            reason: "expected non-empty Stripe Connect account id with 'acct_' prefix".to_owned(),
+        });
+    }
+
     async_stripe::AccountId::from_str(account_id).map_err(|err| BillingError::InvalidAccountId {
         account_id: account_id.to_owned(),
         reason: err.to_string(),
@@ -116,5 +128,28 @@ mod tests {
     fn parse_account_id_accepts_valid_connect_account_id() {
         let parsed = parse_account_id("acct_1234567890ABCDEF").expect("valid Stripe acct_ ID");
         assert_eq!(parsed.as_str(), "acct_1234567890ABCDEF");
+    }
+
+    #[tokio::test]
+    async fn create_onboarding_link_rejects_malformed_account_ids_without_panicking() {
+        let client = Client::new("sk_test_offline_placeholder");
+        for malformed in ["", "   ", "not-an-account", "cus_1234567890", "acct_"] {
+            let err = create_onboarding_link(
+                &client,
+                malformed,
+                "https://arkhe.dev/refresh",
+                "https://arkhe.dev/return",
+            )
+            .await
+            .expect_err(&format!("expected error for malformed id {malformed:?}"));
+
+            match err {
+                BillingError::InvalidAccountId { account_id, reason } => {
+                    assert_eq!(account_id, malformed);
+                    assert!(!reason.is_empty());
+                }
+                other => panic!("expected InvalidAccountId for {malformed:?}, got {other:?}"),
+            }
+        }
     }
 }

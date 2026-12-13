@@ -10,10 +10,12 @@ import {
 import { useConnection, useWallet } from '@solana/wallet-adapter-react';
 import { LAMPORTS_PER_SOL, type Transaction } from '@solana/web3.js';
 import {
-  fetchWorkAccounts,
+  fetchAnchoredMemoRecords,
+  fetchMmrRootCheckpoint,
   formatSolanaError,
   type AnchorInstructionName,
-  type WorkAccount,
+  type AnchoredMemoRecord,
+  type MmrRootCheckpointAccount,
 } from '../anchor/client';
 import {
   getArkheProgramId,
@@ -52,10 +54,13 @@ interface SolanaWorkspaceContextValue {
   telemetry: RpcTelemetry;
   refreshTelemetry: () => Promise<void>;
   balanceSol: number | null;
-  works: WorkAccount[];
+  works: AnchoredMemoRecord[];
   isLoadingWorks: boolean;
   worksError: string | null;
   refreshWorks: () => Promise<void>;
+  mmrCheckpoint: MmrRootCheckpointAccount | null;
+  isLoadingCheckpoint: boolean;
+  refreshMmrCheckpoint: () => Promise<void>;
   activities: ActivityItem[];
   executeAnchorTransaction: (params: {
     instruction: AnchorInstructionName;
@@ -95,9 +100,11 @@ export function SolanaWorkspaceProvider({
   });
 
   const [balanceSol, setBalanceSol] = useState<number | null>(null);
-  const [works, setWorks] = useState<WorkAccount[]>([]);
+  const [works, setWorks] = useState<AnchoredMemoRecord[]>([]);
   const [isLoadingWorks, setIsLoadingWorks] = useState(false);
   const [worksError, setWorksError] = useState<string | null>(null);
+  const [mmrCheckpoint, setMmrCheckpoint] = useState<MmrRootCheckpointAccount | null>(null);
+  const [isLoadingCheckpoint, setIsLoadingCheckpoint] = useState(false);
   const [activities, setActivities] = useState<ActivityItem[]>([]);
 
   const refreshTelemetry = useCallback(async () => {
@@ -135,10 +142,16 @@ export function SolanaWorkspaceProvider({
   }, [connection, publicKey]);
 
   const refreshWorks = useCallback(async () => {
+    if (!publicKey) {
+      setWorks([]);
+      setWorksError(null);
+      setIsLoadingWorks(false);
+      return;
+    }
     setIsLoadingWorks(true);
     setWorksError(null);
     try {
-      const fetched = await fetchWorkAccounts(connection, publicKey, programIdObj);
+      const fetched = await fetchAnchoredMemoRecords(connection, publicKey);
       setWorks(fetched);
     } catch (err) {
       setWorks([]);
@@ -146,7 +159,19 @@ export function SolanaWorkspaceProvider({
     } finally {
       setIsLoadingWorks(false);
     }
-  }, [connection, publicKey, programIdObj]);
+  }, [connection, publicKey]);
+
+  const refreshMmrCheckpoint = useCallback(async () => {
+    setIsLoadingCheckpoint(true);
+    try {
+      const checkpoint = await fetchMmrRootCheckpoint(connection, programIdObj);
+      setMmrCheckpoint(checkpoint);
+    } catch {
+      setMmrCheckpoint(null);
+    } finally {
+      setIsLoadingCheckpoint(false);
+    }
+  }, [connection, programIdObj]);
 
   // Poll live Solana slot & RPC latency every 15s (and immediately on network change)
   useEffect(() => {
@@ -165,11 +190,12 @@ export function SolanaWorkspaceProvider({
     };
   }, [refreshTelemetry]);
 
-  // Fetch wallet SOL balance and on-chain Work PDAs when wallet or network changes
+  // Fetch wallet SOL balance, wallet-scoped SPL Memo records, and on-chain MMR root checkpoint
   useEffect(() => {
     void refreshBalance();
     void refreshWorks();
-  }, [refreshBalance, refreshWorks]);
+    void refreshMmrCheckpoint();
+  }, [refreshBalance, refreshWorks, refreshMmrCheckpoint]);
 
   const executeAnchorTransaction = useCallback(
     async (params: {
@@ -235,6 +261,7 @@ export function SolanaWorkspaceProvider({
           params.onConfirmed?.(signature, confirmedSlot);
           void refreshBalance();
           void refreshWorks();
+          void refreshMmrCheckpoint();
           void refreshTelemetry();
 
           return { signature, slot: confirmedSlot };
@@ -260,7 +287,15 @@ export function SolanaWorkspaceProvider({
 
       return runTx();
     },
-    [connection, publicKey, sendTransaction, refreshBalance, refreshWorks, refreshTelemetry]
+    [
+      connection,
+      publicKey,
+      sendTransaction,
+      refreshBalance,
+      refreshWorks,
+      refreshMmrCheckpoint,
+      refreshTelemetry,
+    ]
   );
 
   const clearActivities = useCallback(() => {
@@ -280,6 +315,9 @@ export function SolanaWorkspaceProvider({
       isLoadingWorks,
       worksError,
       refreshWorks,
+      mmrCheckpoint,
+      isLoadingCheckpoint,
+      refreshMmrCheckpoint,
       activities,
       executeAnchorTransaction,
       clearActivities,
@@ -296,6 +334,9 @@ export function SolanaWorkspaceProvider({
       isLoadingWorks,
       worksError,
       refreshWorks,
+      mmrCheckpoint,
+      isLoadingCheckpoint,
+      refreshMmrCheckpoint,
       activities,
       executeAnchorTransaction,
       clearActivities,

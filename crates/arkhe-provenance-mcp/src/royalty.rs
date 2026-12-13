@@ -1,4 +1,7 @@
-use crate::settlement::{CrossChainReceipt, RoyaltyReceiptSource, SettlementProtocol};
+use crate::settlement::{
+    CrossChainReceipt, NoopSolanaSettlement, OnChainRoyaltyAccount, RoyaltyReceiptSource,
+    SettlementError, SettlementProtocol, SolanaSettlementPort,
+};
 use rmcp::schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -18,6 +21,37 @@ pub struct RoyaltyStatusArgs {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum ReconciliationState {
+    Matched,
+    Drifted,
+    Unanchored,
+    NotFound,
+    Unavailable,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct OnChainSettlementView {
+    pub account_address: String,
+    pub state: String,
+    pub currency: Option<String>,
+    pub tx_signature: String,
+    pub slot: u64,
+}
+
+impl From<OnChainRoyaltyAccount> for OnChainSettlementView {
+    fn from(value: OnChainRoyaltyAccount) -> Self {
+        Self {
+            account_address: value.account_address,
+            state: value.state,
+            currency: value.currency,
+            tx_signature: value.tx_signature,
+            slot: value.slot,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct RoyaltyStatus {
     pub found: bool,
     pub work_uuid: Option<Uuid>,
@@ -27,8 +61,14 @@ pub struct RoyaltyStatus {
     pub currency: Option<String>,
     pub source: Option<String>,
     pub updated_at: Option<String>,
+    pub reconciliation: ReconciliationState,
+    pub onchain_settlement: Option<OnChainSettlementView>,
+    pub drift_reasons: Vec<String>,
+    #[serde(default)]
     pub reconciled_state: Option<String>,
+    #[serde(default)]
     pub reconciled_total_minor_units: u64,
+    #[serde(default)]
     pub discrepancy_detected: bool,
     #[serde(default)]
     pub solana_receipts: Vec<CrossChainReceipt>,
@@ -36,8 +76,67 @@ pub struct RoyaltyStatus {
     pub bridge_receipts: Vec<CrossChainReceipt>,
 }
 
-/// Reconciles PostgreSQL royalty state against Solana-native and cross-chain bridge receipts.
+/// Reconciles a PostgreSQL `royalty_status` row against an on-chain Solana settlement account.
 pub fn reconcile_royalty_status(
+    mut db_status: RoyaltyStatus,
+    onchain_result: Result<Option<OnChainRoyaltyAccount>, SettlementError>,
+) -> RoyaltyStatus {
+    if !db_status.found {
+        db_status.reconciliation = ReconciliationState::NotFound;
+        db_status.onchain_settlement = None;
+        db_status.drift_reasons.clear();
+        return db_status;
+    }
+
+    match onchain_result {
+        Err(err) => {
+            db_status.reconciliation = ReconciliationState::Unavailable;
+            db_status.onchain_settlement = None;
+            db_status.drift_reasons = vec![err.to_string()];
+        }
+        Ok(None) => {
+            db_status.reconciliation = ReconciliationState::Unanchored;
+            db_status.onchain_settlement = None;
+            db_status.drift_reasons.clear();
+        }
+        Ok(Some(chain)) => {
+            let mut drift = Vec::new();
+            match db_status.state.as_deref() {
+                Some(db_state) if db_state.eq_ignore_ascii_case(&chain.state) => {}
+                Some(db_state) => drift.push(format!(
+                    "state mismatch: db={db_state}, solana={}",
+                    chain.state
+                )),
+                None => drift.push(format!("state missing in db, solana={}", chain.state)),
+            }
+
+            if let (Some(db_currency), Some(chain_currency)) =
+                (db_status.currency.as_deref(), chain.currency.as_deref())
+            {
+                if !db_currency.eq_ignore_ascii_case(chain_currency) {
+                    drift.push(format!(
+                        "currency mismatch: db={db_currency}, solana={chain_currency}"
+                    ));
+                }
+            }
+
+            db_status.reconciliation = if drift.is_empty() {
+                ReconciliationState::Matched
+            } else {
+                ReconciliationState::Drifted
+            };
+            db_status.discrepancy_detected = !drift.is_empty();
+            db_status.reconciled_state = Some(chain.state.clone());
+            db_status.onchain_settlement = Some(chain.into());
+            db_status.drift_reasons = drift;
+        }
+    }
+
+    db_status
+}
+
+/// Reconciles PostgreSQL royalty state against Solana-native and cross-chain bridge receipts.
+pub fn reconcile_cross_chain_receipts(
     mut status: RoyaltyStatus,
     receipts: Vec<CrossChainReceipt>,
 ) -> RoyaltyStatus {
@@ -67,7 +166,7 @@ pub fn reconcile_royalty_status(
         .any(|r| r.status == "settled");
 
     let pg_state = status.state.as_deref();
-    let discrepancy_detected = match (pg_state, has_settled_receipt) {
+    let receipt_discrepancy = match (pg_state, has_settled_receipt) {
         (Some("pending" | "unsettled" | "failed"), true) => true,
         (None, true) => true,
         (Some("settled"), false) if !solana_receipts.is_empty() || !bridge_receipts.is_empty() => {
@@ -79,31 +178,70 @@ pub fn reconcile_royalty_status(
     let reconciled_state = if has_settled_receipt {
         Some("settled".to_owned())
     } else {
-        status.state.clone()
+        status.reconciled_state.or_else(|| status.state.clone())
     };
 
     if has_settled_receipt && !status.found {
         status.found = true;
     }
 
+    if receipt_discrepancy {
+        status.discrepancy_detected = true;
+        if status.reconciliation == ReconciliationState::Unanchored
+            || status.reconciliation == ReconciliationState::NotFound
+        {
+            status.reconciliation = ReconciliationState::Drifted;
+        }
+    } else if has_settled_receipt && status.reconciliation == ReconciliationState::Unanchored {
+        status.reconciliation = ReconciliationState::Matched;
+    }
+
     status.solana_receipts = solana_receipts;
     status.bridge_receipts = bridge_receipts;
     status.reconciled_state = reconciled_state;
     status.reconciled_total_minor_units = total_minor_units;
-    status.discrepancy_detected = discrepancy_detected;
     status
+}
+
+/// Reconciles an existing `RoyaltyStatus` against a `SolanaSettlementPort`.
+pub async fn reconcile_with_settlement_port(
+    db_status: RoyaltyStatus,
+    settlement: &dyn SolanaSettlementPort,
+) -> RoyaltyStatus {
+    if !db_status.found {
+        return reconcile_royalty_status(db_status, Ok(None));
+    }
+
+    if !settlement.is_enabled() {
+        return reconcile_royalty_status(db_status, Ok(None));
+    }
+
+    let lookup_key = db_status
+        .blake3_hash
+        .clone()
+        .or_else(|| db_status.work_uuid.map(|u| u.to_string()))
+        .unwrap_or_default();
+
+    let onchain = settlement.get_royalty_settlement(&lookup_key).await;
+    reconcile_royalty_status(db_status, onchain)
 }
 
 #[derive(Clone)]
 pub struct RoyaltyStore {
     pool: PgPool,
+    settlement: Arc<dyn SolanaSettlementPort>,
     receipt_source: Option<Arc<dyn RoyaltyReceiptSource>>,
 }
 
 impl RoyaltyStore {
     pub fn new(pool: PgPool) -> Self {
+        Self::with_settlement(pool, Arc::new(NoopSolanaSettlement))
+    }
+
+    pub fn with_settlement(pool: PgPool, settlement: Arc<dyn SolanaSettlementPort>) -> Self {
         Self {
             pool,
+            settlement,
             receipt_source: None,
         }
     }
@@ -114,6 +252,19 @@ impl RoyaltyStore {
     ) -> Self {
         Self {
             pool,
+            settlement: Arc::new(NoopSolanaSettlement),
+            receipt_source: Some(receipt_source),
+        }
+    }
+
+    pub fn with_settlement_and_receipts(
+        pool: PgPool,
+        settlement: Arc<dyn SolanaSettlementPort>,
+        receipt_source: Arc<dyn RoyaltyReceiptSource>,
+    ) -> Self {
+        Self {
+            pool,
+            settlement,
             receipt_source: Some(receipt_source),
         }
     }
@@ -149,7 +300,7 @@ impl RoyaltyStore {
             .await?
         };
 
-        let base = if let Some(row) = row {
+        let db_status = if let Some(row) = row {
             RoyaltyStatus {
                 found: true,
                 work_uuid: Some(row.get("uuid")),
@@ -161,6 +312,9 @@ impl RoyaltyStore {
                 updated_at: row
                     .try_get::<Option<String>, _>("updated_at")
                     .unwrap_or(None),
+                reconciliation: ReconciliationState::Unanchored,
+                onchain_settlement: None,
+                drift_reasons: Vec::new(),
                 reconciled_state: None,
                 reconciled_total_minor_units: 0,
                 discrepancy_detected: false,
@@ -177,6 +331,9 @@ impl RoyaltyStore {
                 currency: None,
                 source: None,
                 updated_at: None,
+                reconciliation: ReconciliationState::NotFound,
+                onchain_settlement: None,
+                drift_reasons: Vec::new(),
                 reconciled_state: None,
                 reconciled_total_minor_units: 0,
                 discrepancy_detected: false,
@@ -185,23 +342,25 @@ impl RoyaltyStore {
             }
         };
 
+        let reconciled = reconcile_with_settlement_port(db_status, self.settlement.as_ref()).await;
+
         let mut receipts = Vec::new();
         if let Some(source) = &self.receipt_source {
             receipts.extend(source.receipts_for_work(work_id).await);
-            if let Some(uuid) = base.work_uuid {
+            if let Some(uuid) = reconciled.work_uuid {
                 let uuid_str = uuid.to_string();
                 if uuid_str != work_id {
                     receipts.extend(source.receipts_for_work(&uuid_str).await);
                 }
             }
-            if let Some(hash) = &base.blake3_hash {
+            if let Some(hash) = &reconciled.blake3_hash {
                 if hash != work_id {
                     receipts.extend(source.receipts_for_work(hash).await);
                 }
             }
         }
 
-        Ok(reconcile_royalty_status(base, receipts))
+        Ok(reconcile_cross_chain_receipts(reconciled, receipts))
     }
 }
 
@@ -220,6 +379,9 @@ mod tests {
             currency: Some("USDC".into()),
             source: Some("postgres".into()),
             updated_at: Some("2026-12-12T00:00:00Z".into()),
+            reconciliation: ReconciliationState::Unanchored,
+            onchain_settlement: None,
+            drift_reasons: Vec::new(),
             reconciled_state: None,
             reconciled_total_minor_units: 0,
             discrepancy_detected: false,
@@ -266,10 +428,11 @@ mod tests {
             },
         ];
 
-        let reconciled = reconcile_royalty_status(pg_pending_status(), receipts);
+        let reconciled = reconcile_cross_chain_receipts(pg_pending_status(), receipts);
         assert_eq!(reconciled.reconciled_state.as_deref(), Some("settled"));
         assert_eq!(reconciled.reconciled_total_minor_units, 2_250_000);
         assert!(reconciled.discrepancy_detected);
+        assert_eq!(reconciled.reconciliation, ReconciliationState::Drifted);
         assert_eq!(reconciled.solana_receipts.len(), 1);
         assert_eq!(reconciled.bridge_receipts.len(), 2);
     }

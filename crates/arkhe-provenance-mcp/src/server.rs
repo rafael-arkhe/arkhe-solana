@@ -2,7 +2,9 @@ use crate::{
     metering::{UsageEvent, UsageLedger, UsageLedgerPort},
     preflight::HttpPreflightClient,
     royalty::{RoyaltyStatusArgs, RoyaltyStore},
-    settlement::BridgeSettlementDispatcher,
+    settlement::{
+        BridgeSettlementDispatcher, NoopSolanaSettlement, RpcSolanaSettlement, SolanaSettlementPort,
+    },
     tools::provenance::{ProvenanceService, VerifyProvenanceRequest},
 };
 use chrono::Utc;
@@ -15,6 +17,8 @@ use std::sync::Arc;
 use std::time::Instant;
 use uuid::Uuid;
 
+const DEFAULT_SOLANA_PROGRAM_ID: &str = "ArkheVerify11111111111111111111111111111111";
+
 #[derive(Debug, Clone)]
 pub struct ArkheMcpConfig {
     pub sol_price_usd: Option<String>,
@@ -22,6 +26,7 @@ pub struct ArkheMcpConfig {
     pub royalty_lookup_cost_usd: Option<String>,
     pub price_book_version: String,
     pub solana_rpc_url: Option<String>,
+    pub solana_program_id: Option<String>,
     pub cctp_gateway_address: Option<String>,
     pub wormhole_ntt_gateway_address: Option<String>,
 }
@@ -35,6 +40,7 @@ impl ArkheMcpConfig {
             price_book_version: std::env::var("ARKHE_PRICE_BOOK_VERSION")
                 .unwrap_or_else(|_| "phase-b-settlement-v1".into()),
             solana_rpc_url: std::env::var("ARKHE_SOLANA_RPC_URL").ok(),
+            solana_program_id: std::env::var("ARKHE_SOLANA_PROGRAM_ID").ok(),
             cctp_gateway_address: std::env::var("ARKHE_CCTP_GATEWAY_ADDRESS").ok(),
             wormhole_ntt_gateway_address: std::env::var("ARKHE_WORMHOLE_NTT_GATEWAY_ADDRESS").ok(),
         }
@@ -75,17 +81,32 @@ impl ArkheMcp {
 
         let usage = UsageLedger::new(pool.clone());
         let preflight = HttpPreflightClient::new(preflight_base_url)?;
-        let settlement_dispatcher = Arc::new(BridgeSettlementDispatcher::new());
+        let bridge_dispatcher = Arc::new(BridgeSettlementDispatcher::new());
 
-        let provenance_service = ProvenanceService::with_settlement(
+        let solana_settlement: Arc<dyn SolanaSettlementPort> =
+            match config.solana_rpc_url.as_deref() {
+                Some(rpc_url) if !rpc_url.trim().is_empty() => {
+                    let program_id = config
+                        .solana_program_id
+                        .as_deref()
+                        .filter(|s| !s.trim().is_empty())
+                        .unwrap_or(DEFAULT_SOLANA_PROGRAM_ID);
+                    Arc::new(RpcSolanaSettlement::new(rpc_url, program_id)?)
+                }
+                _ => Arc::new(NoopSolanaSettlement),
+            };
+
+        let provenance_service = ProvenanceService::with_full_settlement(
             Arc::new(usage.clone()),
             Arc::new(preflight),
-            settlement_dispatcher.clone(),
+            Arc::clone(&solana_settlement),
+            bridge_dispatcher.clone(),
             config.price_book_version.clone(),
             config.verify_estimated_cost(),
         );
 
-        let royalties = RoyaltyStore::with_receipt_source(pool, settlement_dispatcher);
+        let royalties =
+            RoyaltyStore::with_settlement_and_receipts(pool, solana_settlement, bridge_dispatcher);
 
         Ok(Self {
             royalties,
@@ -94,12 +115,20 @@ impl ArkheMcp {
             provenance_service,
         })
     }
+
+    pub fn usage_ledger(&self) -> &UsageLedger {
+        &self.usage
+    }
+
+    pub fn config(&self) -> &ArkheMcpConfig {
+        &self.config
+    }
 }
 
 #[tool_router(server_handler)]
 impl ArkheMcp {
     #[tool(
-        description = "Verify an Arkhe provenance report using the hardened internal preflight verifier and optionally anchor or dispatch cross-chain royalty settlement via Circle CCTP or Wormhole NTT."
+        description = "Verify an Arkhe provenance report using the hardened internal preflight verifier, optionally anchor on Solana and dispatch cross-chain royalty settlement via Circle CCTP or Wormhole NTT, and commit a metered UsageEvent."
     )]
     async fn verify_provenance(
         &self,
@@ -117,7 +146,7 @@ impl ArkheMcp {
     }
 
     #[tool(
-        description = "Read and reconcile the current royalty status for an Arkhe work by UUID or BLAKE3 hash across PostgreSQL, Solana-native receipts, and Circle CCTP / Wormhole NTT cross-chain receipts."
+        description = "Read and reconcile the current royalty status for an Arkhe work by UUID or BLAKE3 hash across PostgreSQL, Solana on-chain settlement accounts, and Circle CCTP / Wormhole NTT cross-chain receipts."
     )]
     async fn get_royalty_status(
         &self,
@@ -185,6 +214,7 @@ impl ArkheMcp {
             evidence_hash: None,
             metadata: serde_json::json!({
                 "work_id": req.work_id,
+                "reconciliation": response.reconciliation,
                 "solana_receipt_count": response.solana_receipts.len(),
                 "bridge_receipt_count": response.bridge_receipts.len(),
                 "discrepancy_detected": response.discrepancy_detected,

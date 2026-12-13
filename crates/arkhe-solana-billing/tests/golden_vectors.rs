@@ -125,7 +125,7 @@ fn run_golden_vectors() {
                 );
             }
             "C2PA Manifest Parsing" => {
-                if let Some(_err) = v.expected_output.get("error") {
+                if v.expected_output.get("error").is_some() {
                     assert!(
                         native.canonicalize_c2pa(&v.input["claim_json"]).is_err(),
                         "Native C2PA should reject invalid claim {}",

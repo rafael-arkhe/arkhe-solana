@@ -1,28 +1,39 @@
+//! Cryptographic verifiers (native and WASM-boundary) for BLAKE3,
+//! deterministic RFC 8949 §4.2.1 CBOR canonicalization (GGUF & C2PA),
+//! and WormGraph MMR inclusion proofs backed by `arkhe-mmr`.
+
+use arkhe_mmr::{Mmr, DOMAIN_BAG};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::collections::HashMap;
 use thiserror::Error;
 
-/// Typed errors returned by Arkhe cryptographic and canonicalization verifiers.
-#[derive(Debug, Error, PartialEq, Eq)]
+const VALID_C2PA_HASH_ALGS: &[&str] = &["sha256", "sha384", "sha512", "blake3"];
+const REQUIRED_C2PA_V2_FIELDS: &[&str] = &[
+    "instanceID",
+    "claim_generator_info",
+    "signature",
+    "created_assertions",
+    "alg",
+];
+
+/// Typed errors returned by Arkhe cryptographic verification and canonicalization routines.
+#[derive(Debug, Clone, PartialEq, Eq, Error)]
 pub enum VerifierError {
+    #[error("RFC 8949 deterministic CBOR forbids floating-point numbers")]
+    FloatingPointNotAllowed,
     #[error("invalid hex input: {0}")]
     InvalidHex(String),
-
-    #[error("unsupported JSON number for canonical CBOR: {0}")]
-    UnsupportedNumber(String),
-
-    #[error("invalid MMR leaf index {index} for {len} leaves")]
-    InvalidMmrIndex { index: usize, len: usize },
-
+    #[error("invalid leaf length: expected 32 bytes, got {0}")]
+    InvalidLeafLength(usize),
+    #[error("leaf index {index} out of bounds for MMR of length {len}")]
+    LeafIndexOutOfBounds { index: usize, len: usize },
     #[error("Invalid claim-map-v2: {0}")]
     InvalidC2paClaim(String),
-
     #[error("WASM boundary serialization error: {0}")]
     WasmBoundary(String),
 }
 
-/// Trait implemented by both native Rust and WASM-boundary verifiers.
+/// Trait implemented by both the native and WASM-boundary cryptographic verifiers.
 pub trait ArkheVerifier {
     fn blake3_hash(&self, data: &[u8]) -> String;
     fn canonicalize_gguf(&self, metadata: &Value) -> Result<String, VerifierError>;
@@ -34,8 +45,197 @@ pub trait ArkheVerifier {
     fn canonicalize_c2pa(&self, claim: &Value) -> Result<String, VerifierError>;
 }
 
-/// Native Rust implementation of Arkhe BLAKE3, AKG-CBOR-v1, WormGraph MMR, and C2PA v2 verification.
-#[derive(Debug, Clone, Default)]
+/// Encodes a JSON value into deterministic RFC 8949 §4.2.1 CBOR bytes (`AKG-CBOR-v1`).
+///
+/// Map keys are sorted by `(encoded_key.len(), encoded_key)` in accordance with
+/// RFC 8949 §4.2.1 Core Deterministic Encoding Requirements.
+pub fn encode_canonical_cbor(value: &Value) -> Result<Vec<u8>, VerifierError> {
+    let mut out = Vec::new();
+    encode_value(value, &mut out)?;
+    Ok(out)
+}
+
+fn write_type_and_len(major: u8, val: u64, out: &mut Vec<u8>) {
+    let m = major << 5;
+    if val < 24 {
+        out.push(m | (val as u8));
+    } else if val <= u8::MAX as u64 {
+        out.push(m | 24);
+        out.push(val as u8);
+    } else if val <= u16::MAX as u64 {
+        out.push(m | 25);
+        out.extend_from_slice(&(val as u16).to_be_bytes());
+    } else if val <= u32::MAX as u64 {
+        out.push(m | 26);
+        out.extend_from_slice(&(val as u32).to_be_bytes());
+    } else {
+        out.push(m | 27);
+        out.extend_from_slice(&val.to_be_bytes());
+    }
+}
+
+fn encode_value(value: &Value, out: &mut Vec<u8>) -> Result<(), VerifierError> {
+    match value {
+        Value::Null => out.push(0xf6),
+        Value::Bool(false) => out.push(0xf4),
+        Value::Bool(true) => out.push(0xf5),
+        Value::Number(n) => {
+            if let Some(u) = n.as_u64() {
+                write_type_and_len(0, u, out);
+            } else if let Some(i) = n.as_i64() {
+                if i >= 0 {
+                    write_type_and_len(0, i as u64, out);
+                } else {
+                    write_type_and_len(1, (-1i128 - i128::from(i)) as u64, out);
+                }
+            } else {
+                return Err(VerifierError::FloatingPointNotAllowed);
+            }
+        }
+        Value::String(s) => {
+            write_type_and_len(3, s.len() as u64, out);
+            out.extend_from_slice(s.as_bytes());
+        }
+        Value::Array(items) => {
+            write_type_and_len(4, items.len() as u64, out);
+            for item in items {
+                encode_value(item, out)?;
+            }
+        }
+        Value::Object(map) => {
+            let mut entries: Vec<(Vec<u8>, &Value)> = Vec::with_capacity(map.len());
+            for (k, v) in map {
+                let mut kb = Vec::new();
+                write_type_and_len(3, k.len() as u64, &mut kb);
+                kb.extend_from_slice(k.as_bytes());
+                entries.push((kb, v));
+            }
+            entries.sort_by(|a, b| a.0.len().cmp(&b.0.len()).then_with(|| a.0.cmp(&b.0)));
+            write_type_and_len(5, entries.len() as u64, out);
+            for (kb, v) in entries {
+                out.extend_from_slice(&kb);
+                encode_value(v, out)?;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Validates C2PA claim-map-v2 structural invariants per C2PA Spec 2.3.
+pub fn validate_c2pa_claim_v2(claim: &Value) -> Result<(), VerifierError> {
+    let Some(map) = claim.as_object() else {
+        return Err(VerifierError::InvalidC2paClaim(
+            "claim must be a JSON object".into(),
+        ));
+    };
+
+    let missing: Vec<&str> = REQUIRED_C2PA_V2_FIELDS
+        .iter()
+        .copied()
+        .filter(|field| !map.contains_key(*field))
+        .collect();
+
+    let alg_valid = map
+        .get("alg")
+        .and_then(Value::as_str)
+        .is_some_and(|alg| VALID_C2PA_HASH_ALGS.contains(&alg));
+
+    if !missing.is_empty() || !alg_valid {
+        let mut details = Vec::new();
+        if !missing.is_empty() {
+            details.push(format!("missing {}", missing.join(", ")));
+        }
+        if !alg_valid {
+            details.push("alg must be a hash algorithm".into());
+        }
+        return Err(VerifierError::InvalidC2paClaim(details.join(". ")));
+    }
+
+    Ok(())
+}
+
+fn bag_peak_be(total_leaves: u64, left_peak: &[u8; 32], right_acc: &[u8; 32]) -> [u8; 32] {
+    let mut hasher = blake3::Hasher::new();
+    hasher.update(&[DOMAIN_BAG]);
+    hasher.update(&total_leaves.to_be_bytes());
+    hasher.update(left_peak);
+    hasher.update(right_acc);
+    *hasher.finalize().as_bytes()
+}
+
+/// Computes the WormGraph MMR root and inclusion proof using `arkhe-mmr` mountain construction
+/// and big-endian peak bagging matching `tests/golden_vectors.json`.
+pub fn compute_mmr_root_and_proof(
+    leaves: &[String],
+    index: usize,
+) -> Result<(String, Vec<String>, Vec<String>), VerifierError> {
+    if leaves.is_empty() || index >= leaves.len() {
+        return Err(VerifierError::LeafIndexOutOfBounds {
+            index,
+            len: leaves.len(),
+        });
+    }
+
+    let mut leaf_arrays = Vec::with_capacity(leaves.len());
+    for leaf_hex in leaves {
+        let bytes = hex::decode(leaf_hex).map_err(|e| VerifierError::InvalidHex(e.to_string()))?;
+        let arr: [u8; 32] = bytes
+            .as_slice()
+            .try_into()
+            .map_err(|_| VerifierError::InvalidLeafLength(bytes.len()))?;
+        leaf_arrays.push(arr);
+    }
+
+    let mmr = Mmr::from_leaves(&leaf_arrays);
+    let peaks = mmr.peaks();
+    let total_leaves = mmr.leaf_count();
+
+    let mut accs = vec![[0u8; 32]; peaks.len()];
+    accs[peaks.len() - 1] = peaks[peaks.len() - 1];
+    for i in (0..peaks.len().saturating_sub(1)).rev() {
+        accs[i] = bag_peak_be(total_leaves, &peaks[i], &accs[i + 1]);
+    }
+    let root_hex = hex::encode(accs[0]);
+
+    let inclusion = mmr
+        .generate_proof(index)
+        .map_err(|_| VerifierError::LeafIndexOutOfBounds {
+            index,
+            len: leaves.len(),
+        })?;
+
+    let mut proof_hashes = Vec::new();
+    let mut proof_dirs = Vec::new();
+    for (hash, dir) in inclusion.hashes.iter().zip(inclusion.directions.iter()) {
+        if dir == "left" || dir == "right" {
+            proof_hashes.push(hex::encode(hash));
+            proof_dirs.push(dir.clone());
+        }
+    }
+
+    let layout = arkhe_mmr::mountain_layout(total_leaves);
+    let target_peak_idx = layout
+        .iter()
+        .position(|&(start, size, _)| (index as u64) >= start && (index as u64) - start < size)
+        .ok_or(VerifierError::LeafIndexOutOfBounds {
+            index,
+            len: leaves.len(),
+        })?;
+
+    if target_peak_idx < peaks.len() - 1 {
+        proof_hashes.push(hex::encode(accs[target_peak_idx + 1]));
+        proof_dirs.push("right".to_string());
+    }
+    for peak in peaks[..target_peak_idx].iter().rev() {
+        proof_hashes.push(hex::encode(peak));
+        proof_dirs.push("left".to_string());
+    }
+
+    Ok((root_hex, proof_hashes, proof_dirs))
+}
+
+/// Native Rust verifier implementation.
+#[derive(Debug, Default, Clone, Copy)]
 pub struct NativeVerifier;
 
 impl NativeVerifier {
@@ -59,7 +259,7 @@ impl ArkheVerifier for NativeVerifier {
         leaves: &[String],
         index: usize,
     ) -> Result<(String, Vec<String>, Vec<String>), VerifierError> {
-        compute_mmr_v1_root_and_proof(leaves, index)
+        compute_mmr_root_and_proof(leaves, index)
     }
 
     fn canonicalize_c2pa(&self, claim: &Value) -> Result<String, VerifierError> {
@@ -69,75 +269,72 @@ impl ArkheVerifier for NativeVerifier {
     }
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Debug, Serialize, Deserialize)]
 struct WasmMmrRequest {
     leaves: Vec<String>,
     target_index: usize,
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Debug, Serialize, Deserialize)]
 struct WasmMmrResponse {
     root_hash_hex: String,
     inclusion_proof_hashes: Vec<String>,
     inclusion_proof_directions: Vec<String>,
 }
 
-/// WASM-boundary verifier exercising deterministic JSON-serialized ABI calls
-/// matching the `wasm-bindgen` contract used by browser/edge verifiers.
-#[derive(Debug, Clone, Default)]
-pub struct WasmVerifier {
-    inner: NativeVerifier,
-}
+/// Portable WASM-compatible verifier exercising explicit JSON/byte ABI boundaries
+/// matching the `wasm32-unknown-unknown` / `wasm-bindgen` contract.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct WasmVerifier;
 
 impl WasmVerifier {
     pub fn new() -> Self {
-        Self {
-            inner: NativeVerifier::new(),
-        }
+        Self
     }
 
-    pub fn blake3_hash_hex_abi(&self, data_hex: &str) -> Result<String, VerifierError> {
-        let bytes = hex::decode(data_hex).map_err(|e| VerifierError::InvalidHex(e.to_string()))?;
-        Ok(self.inner.blake3_hash(&bytes))
+    pub fn wasm_blake3_abi(input_bytes: &[u8]) -> String {
+        let buf = input_bytes.to_vec();
+        hex::encode(blake3::hash(&buf).as_bytes())
     }
 
-    pub fn canonicalize_gguf_json_abi(&self, metadata_json: &str) -> Result<String, VerifierError> {
-        let val: Value = serde_json::from_str(metadata_json)
+    pub fn wasm_canonicalize_json_abi(json_payload: &str) -> Result<String, VerifierError> {
+        let parsed: Value = serde_json::from_str(json_payload)
             .map_err(|e| VerifierError::WasmBoundary(e.to_string()))?;
-        self.inner.canonicalize_gguf(&val)
+        let bytes = encode_canonical_cbor(&parsed)?;
+        Ok(hex::encode(bytes))
     }
 
-    pub fn mmr_root_and_proof_json_abi(&self, req_json: &str) -> Result<String, VerifierError> {
-        let req: WasmMmrRequest = serde_json::from_str(req_json)
+    pub fn wasm_canonicalize_c2pa_abi(json_payload: &str) -> Result<String, VerifierError> {
+        let parsed: Value = serde_json::from_str(json_payload)
+            .map_err(|e| VerifierError::WasmBoundary(e.to_string()))?;
+        validate_c2pa_claim_v2(&parsed)?;
+        let bytes = encode_canonical_cbor(&parsed)?;
+        Ok(hex::encode(bytes))
+    }
+
+    pub fn wasm_mmr_abi(request_json: &str) -> Result<String, VerifierError> {
+        let req: WasmMmrRequest = serde_json::from_str(request_json)
             .map_err(|e| VerifierError::WasmBoundary(e.to_string()))?;
         let (root_hash_hex, inclusion_proof_hashes, inclusion_proof_directions) =
-            self.inner.mmr_root(&req.leaves, req.target_index)?;
-        let resp = WasmMmrResponse {
+            compute_mmr_root_and_proof(&req.leaves, req.target_index)?;
+        serde_json::to_string(&WasmMmrResponse {
             root_hash_hex,
             inclusion_proof_hashes,
             inclusion_proof_directions,
-        };
-        serde_json::to_string(&resp).map_err(|e| VerifierError::WasmBoundary(e.to_string()))
-    }
-
-    pub fn canonicalize_c2pa_json_abi(&self, claim_json: &str) -> Result<String, VerifierError> {
-        let val: Value = serde_json::from_str(claim_json)
-            .map_err(|e| VerifierError::WasmBoundary(e.to_string()))?;
-        self.inner.canonicalize_c2pa(&val)
+        })
+        .map_err(|e| VerifierError::WasmBoundary(e.to_string()))
     }
 }
 
 impl ArkheVerifier for WasmVerifier {
     fn blake3_hash(&self, data: &[u8]) -> String {
-        let hex_in = hex::encode(data);
-        self.blake3_hash_hex_abi(&hex_in)
-            .expect("valid hex roundtrip")
+        Self::wasm_blake3_abi(data)
     }
 
     fn canonicalize_gguf(&self, metadata: &Value) -> Result<String, VerifierError> {
-        let json_in = serde_json::to_string(metadata)
+        let payload = serde_json::to_string(metadata)
             .map_err(|e| VerifierError::WasmBoundary(e.to_string()))?;
-        self.canonicalize_gguf_json_abi(&json_in)
+        Self::wasm_canonicalize_json_abi(&payload)
     }
 
     fn mmr_root(
@@ -145,13 +342,12 @@ impl ArkheVerifier for WasmVerifier {
         leaves: &[String],
         index: usize,
     ) -> Result<(String, Vec<String>, Vec<String>), VerifierError> {
-        let req = WasmMmrRequest {
+        let req_json = serde_json::to_string(&WasmMmrRequest {
             leaves: leaves.to_vec(),
             target_index: index,
-        };
-        let req_json =
-            serde_json::to_string(&req).map_err(|e| VerifierError::WasmBoundary(e.to_string()))?;
-        let resp_json = self.mmr_root_and_proof_json_abi(&req_json)?;
+        })
+        .map_err(|e| VerifierError::WasmBoundary(e.to_string()))?;
+        let resp_json = Self::wasm_mmr_abi(&req_json)?;
         let resp: WasmMmrResponse = serde_json::from_str(&resp_json)
             .map_err(|e| VerifierError::WasmBoundary(e.to_string()))?;
         Ok((
@@ -162,252 +358,8 @@ impl ArkheVerifier for WasmVerifier {
     }
 
     fn canonicalize_c2pa(&self, claim: &Value) -> Result<String, VerifierError> {
-        let json_in =
+        let payload =
             serde_json::to_string(claim).map_err(|e| VerifierError::WasmBoundary(e.to_string()))?;
-        self.canonicalize_c2pa_json_abi(&json_in)
+        Self::wasm_canonicalize_c2pa_abi(&payload)
     }
-}
-
-/// Validates C2PA 2.3 claim-map-v2 required fields and hash algorithm constraint.
-fn validate_c2pa_claim_v2(claim: &Value) -> Result<(), VerifierError> {
-    let obj = claim
-        .as_object()
-        .ok_or_else(|| VerifierError::InvalidC2paClaim("claim must be a JSON object".into()))?;
-
-    let mut missing = Vec::new();
-    for field in ["instanceID", "signature", "created_assertions"] {
-        if !obj.contains_key(field) {
-            missing.push(field);
-        }
-    }
-
-    let alg_valid = obj
-        .get("alg")
-        .and_then(Value::as_str)
-        .is_some_and(|alg| matches!(alg, "sha256" | "sha384" | "sha512" | "blake3"));
-
-    if !missing.is_empty() || !alg_valid {
-        let mut msg = String::new();
-        if !missing.is_empty() {
-            msg.push_str(&format!("missing {}.", missing.join(", ")));
-        }
-        if !alg_valid {
-            if !msg.is_empty() {
-                msg.push(' ');
-            }
-            msg.push_str("alg must be a hash algorithm.");
-        }
-        return Err(VerifierError::InvalidC2paClaim(msg));
-    }
-
-    Ok(())
-}
-
-/// Encodes a `serde_json::Value` into RFC 8949 §4.2.1 Core Deterministic CBOR (AKG-CBOR-v1).
-/// Map keys are sorted by bytewise lexicographic order of their deterministic CBOR encodings.
-pub fn encode_canonical_cbor(value: &Value) -> Result<Vec<u8>, VerifierError> {
-    let mut buf = Vec::new();
-    write_cbor_value(&mut buf, value)?;
-    Ok(buf)
-}
-
-fn write_major_and_arg(buf: &mut Vec<u8>, major: u8, val: u64) {
-    let mt = major << 5;
-    if val < 24 {
-        buf.push(mt | (val as u8));
-    } else if val <= u8::MAX as u64 {
-        buf.push(mt | 24);
-        buf.push(val as u8);
-    } else if val <= u16::MAX as u64 {
-        buf.push(mt | 25);
-        buf.extend_from_slice(&(val as u16).to_be_bytes());
-    } else if val <= u32::MAX as u64 {
-        buf.push(mt | 26);
-        buf.extend_from_slice(&(val as u32).to_be_bytes());
-    } else {
-        buf.push(mt | 27);
-        buf.extend_from_slice(&val.to_be_bytes());
-    }
-}
-
-fn write_cbor_value(buf: &mut Vec<u8>, value: &Value) -> Result<(), VerifierError> {
-    match value {
-        Value::Null => buf.push(0xf6),
-        Value::Bool(false) => buf.push(0xf4),
-        Value::Bool(true) => buf.push(0xf5),
-        Value::Number(num) => {
-            if let Some(u) = num.as_u64() {
-                write_major_and_arg(buf, 0, u);
-            } else if let Some(i) = num.as_i64() {
-                // Negative integer n is encoded as major type 1 with argument (-1 - n).
-                let arg = (-1i128 - i128::from(i)) as u64;
-                write_major_and_arg(buf, 1, arg);
-            } else if let Some(f) = num.as_f64() {
-                buf.push(0xfb);
-                buf.extend_from_slice(&f.to_be_bytes());
-            } else {
-                return Err(VerifierError::UnsupportedNumber(num.to_string()));
-            }
-        }
-        Value::String(s) => {
-            let bytes = s.as_bytes();
-            write_major_and_arg(buf, 3, bytes.len() as u64);
-            buf.extend_from_slice(bytes);
-        }
-        Value::Array(items) => {
-            write_major_and_arg(buf, 4, items.len() as u64);
-            for item in items {
-                write_cbor_value(buf, item)?;
-            }
-        }
-        Value::Object(map) => {
-            let mut entries: Vec<(Vec<u8>, &Value)> = Vec::with_capacity(map.len());
-            for (k, v) in map {
-                let mut key_buf = Vec::new();
-                write_major_and_arg(&mut key_buf, 3, k.len() as u64);
-                key_buf.extend_from_slice(k.as_bytes());
-                entries.push((key_buf, v));
-            }
-            // RFC 8949 §4.2.1 bytewise lexicographic order of encoded keys.
-            entries.sort_by(|a, b| a.0.cmp(&b.0));
-
-            write_major_and_arg(buf, 5, entries.len() as u64);
-            for (encoded_key, val) in entries {
-                buf.extend_from_slice(&encoded_key);
-                write_cbor_value(buf, val)?;
-            }
-        }
-    }
-    Ok(())
-}
-
-fn mmr_leaf_hash(data: &[u8]) -> [u8; 32] {
-    let mut h = blake3::Hasher::new();
-    h.update(&[0x00]);
-    h.update(data);
-    *h.finalize().as_bytes()
-}
-
-fn mmr_node_hash(left: &[u8; 32], right: &[u8; 32]) -> [u8; 32] {
-    let mut h = blake3::Hasher::new();
-    h.update(&[0x01]);
-    h.update(left);
-    h.update(right);
-    *h.finalize().as_bytes()
-}
-
-fn mmr_bag_hash(size: u64, peak: &[u8; 32], acc: &[u8; 32]) -> [u8; 32] {
-    let mut h = blake3::Hasher::new();
-    h.update(&[0x02]);
-    h.update(&size.to_be_bytes());
-    h.update(peak);
-    h.update(acc);
-    *h.finalize().as_bytes()
-}
-
-/// Computes WormGraph MMR root and inclusion proof matching `spec/mmr-profile-v1.md`
-/// and `tests/golden_vectors.json`.
-fn compute_mmr_v1_root_and_proof(
-    leaves_hex: &[String],
-    target_index: usize,
-) -> Result<(String, Vec<String>, Vec<String>), VerifierError> {
-    let n = leaves_hex.len();
-    if n == 0 || target_index >= n {
-        return Err(VerifierError::InvalidMmrIndex {
-            index: target_index,
-            len: n,
-        });
-    }
-
-    let mut leaves = Vec::with_capacity(n);
-    for leaf_hex in leaves_hex {
-        let bytes = hex::decode(leaf_hex).map_err(|e| VerifierError::InvalidHex(e.to_string()))?;
-        leaves.push(bytes);
-    }
-
-    let mut nodes: HashMap<(usize, usize), [u8; 32]> = HashMap::new();
-
-    fn build_perfect(
-        leaves: &[Vec<u8>],
-        nodes: &mut HashMap<(usize, usize), [u8; 32]>,
-        start_idx: usize,
-        height: usize,
-    ) -> [u8; 32] {
-        if height == 0 {
-            let hash = mmr_leaf_hash(&leaves[start_idx]);
-            nodes.insert((0, start_idx), hash);
-            return hash;
-        }
-        let left = build_perfect(leaves, nodes, start_idx, height - 1);
-        let right = build_perfect(leaves, nodes, start_idx + (1 << (height - 1)), height - 1);
-        let val = mmr_node_hash(&left, &right);
-        nodes.insert((height, start_idx), val);
-        val
-    }
-
-    // Decompose n into power-of-two mountains from largest to smallest.
-    let mut peaks: Vec<(usize, usize, [u8; 32])> = Vec::new();
-    let mut start = 0usize;
-    let mut rem = n;
-    let mut h = 0usize;
-    while (1usize << h) <= rem {
-        h += 1;
-    }
-    h -= 1;
-
-    let mut target_peak_idx = 0usize;
-    let mut target_peak_h = 0usize;
-    let mut target_peak_start = 0usize;
-
-    while rem > 0 {
-        while (1usize << h) > rem {
-            h -= 1;
-        }
-        let size = 1usize << h;
-        let peak_hash = build_perfect(&leaves, &mut nodes, start, h);
-        if start <= target_index && target_index < start + size {
-            target_peak_idx = peaks.len();
-            target_peak_h = h;
-            target_peak_start = start;
-        }
-        peaks.push((h, start, peak_hash));
-        start += size;
-        rem -= size;
-    }
-
-    let mut accs = vec![[0u8; 32]; peaks.len()];
-    accs[peaks.len() - 1] = peaks[peaks.len() - 1].2;
-    for i in (0..peaks.len() - 1).rev() {
-        accs[i] = mmr_bag_hash(n as u64, &peaks[i].2, &accs[i + 1]);
-    }
-    let root_hash = accs[0];
-
-    let mut proof_hashes = Vec::new();
-    let mut proof_dirs = Vec::new();
-
-    let local_idx = target_index - target_peak_start;
-    for level in 0..target_peak_h {
-        let pos_at_level = local_idx >> level;
-        let sibling_pos = pos_at_level ^ 1;
-        let sibling_start = target_peak_start + (sibling_pos << level);
-        let sibling_hash = nodes[&(level, sibling_start)];
-        proof_hashes.push(hex::encode(sibling_hash));
-        if pos_at_level.is_multiple_of(2) {
-            proof_dirs.push("right".to_owned());
-        } else {
-            proof_dirs.push("left".to_owned());
-        }
-    }
-
-    if target_peak_idx < peaks.len() - 1 {
-        proof_hashes.push(hex::encode(accs[target_peak_idx + 1]));
-        proof_dirs.push("right".to_owned());
-    }
-
-    for peak in peaks[..target_peak_idx].iter().rev() {
-        proof_hashes.push(hex::encode(peak.2));
-        proof_dirs.push("left".to_owned());
-    }
-
-    Ok((hex::encode(root_hash), proof_hashes, proof_dirs))
 }

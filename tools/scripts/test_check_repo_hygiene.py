@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Unit tests for tools/scripts/check_repo_hygiene.py."""
+"""Unit tests for tools/scripts/check_repo_hygiene.py using synthetic fixtures."""
 
 from __future__ import annotations
 
@@ -55,6 +55,13 @@ class RepoHygieneTests(unittest.TestCase):
                 {"data.parquet", "signature.sig", "data.jsonl", "trust.crt", "release.asc"},
             )
 
+    def test_accepts_valid_parquet_magic_header_and_footer(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            _init_git_repo(root)
+            _track(root, "data.parquet", b"PAR1" + b"\x00" * 16 + b"PAR1")
+            self.assertEqual(hygiene.main(["--root", str(root)]), 0)
+
     def test_rejects_empty_contract_and_constructor_only_abi(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
@@ -80,6 +87,23 @@ class RepoHygieneTests(unittest.TestCase):
                 },
             )
 
+    def test_accepts_non_empty_solidity_contract(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            _init_git_repo(root)
+            real_sol = (
+                "// SPDX-License-Identifier: MIT\n"
+                "pragma solidity ^0.8.20;\n"
+                "contract Settlement {\n"
+                "    event Settled(bytes32 indexed workId, uint256 amount);\n"
+                "    function settle(bytes32 workId) external payable {\n"
+                "        emit Settled(workId, msg.value);\n"
+                "    }\n"
+                "}\n"
+            )
+            _track(root, "contracts/Settlement.sol", real_sol)
+            self.assertEqual(hygiene.main(["--root", str(root)]), 0)
+
     def test_rejects_orphaned_cargo_manifest(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
@@ -94,6 +118,7 @@ class RepoHygieneTests(unittest.TestCase):
 
             res = hygiene.check_repo(root)
             self.assertEqual(res["orphaned_manifests"], ["bridge/orphan/Cargo.toml"])
+            self.assertEqual(hygiene.main(["--root", str(root)]), 1)
 
     def test_real_repository_passes(self) -> None:
         rc = hygiene.main(["--root", str(hygiene.ROOT)])

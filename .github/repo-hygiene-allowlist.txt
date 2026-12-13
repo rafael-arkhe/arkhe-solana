@@ -3,9 +3,10 @@
 #   zero-byte:<relative-path>
 #   forbidden-dir:<relative-path>
 #   orphan-crate:<relative-path>
+#   unlisted-crate:<relative-path>
 
 # Vendored @arkhe/i18n-pt-br tarball consumed by frontend and i18n-check.yml
 forbidden-dir:vendor/arkhe-i18n-pt-br-0.1.0.tgz
 
-# Documented standalone WASM crate isolated from root workspace due to upstream rasn/bs58 conflicts
+# Documented standalone WASM C2PA bridge crate isolated from root workspace due to upstream rasn/bs58 conflicts
 orphan-crate:crates/arkhe-c2pa-bridge/Cargo.toml

@@ -1,175 +1,53 @@
+import idlJson from './arkhe_verify.json';
+
+export type IdlFieldType = 'publicKey' | 'u64' | 'u8' | 'bytes' | 'string' | { array: ['u8', 32] };
 
 export type ArkheVerify = {
-  version: "0.1.0";
-  name: "arkhe_verify";
-  instructions: [
-    {
-      name: "anchorRecord";
-      accounts: [
-        { name: "work"; isMut: true; isSigner: false },
-        { name: "authority"; isMut: true; isSigner: true },
-        { name: "systemProgram"; isMut: false; isSigner: false }
-      ];
-      args: [
-        { name: "recordHash"; type: "bytes" },
-        { name: "metadataUri"; type: "string" }
-      ];
-    },
-    {
-      name: "verifyInclusion";
-      accounts: [
-        { name: "work"; isMut: true; isSigner: false },
-        { name: "authority"; isMut: false; isSigner: true }
-      ];
-      args: [
-        { name: "recordHash"; type: "bytes" },
-        { name: "proof"; type: "bytes" }
-      ];
-    },
-    {
-      name: "settleRoyalty";
-      accounts: [
-        { name: "work"; isMut: true; isSigner: false },
-        { name: "payer"; isMut: true; isSigner: true },
-        { name: "recipient"; isMut: true; isSigner: false },
-        { name: "systemProgram"; isMut: false; isSigner: false }
-      ];
-      args: [
-        { name: "amount"; type: "u64" }
-      ];
-    }
-  ];
-  accounts: [
-    {
-      name: "Work";
-      type: {
-        kind: "struct";
-        fields: [
-          { name: "authority"; type: "publicKey" },
-          { name: "recordHash"; type: "bytes" },
-          { name: "metadataUri"; type: "string" },
-          { name: "bump"; type: "u8" }
-        ];
-      };
-    }
-  ];
+  version: '0.1.0';
+  name: 'arkhe_verify';
+  metadata: {
+    address: string;
+  };
+  instructions: Array<{
+    name: 'postMmrRoot' | 'settleRoyalty';
+    accounts: Array<{
+      name: string;
+      isMut: boolean;
+      isSigner: boolean;
+    }>;
+    args: Array<{
+      name: string;
+      type: IdlFieldType;
+    }>;
+  }>;
+  accounts: Array<{
+    name: 'MmrRootCheckpoint';
+    type: {
+      kind: 'struct';
+      fields: Array<{
+        name: string;
+        type: IdlFieldType;
+      }>;
+    };
+  }>;
+  events: Array<{
+    name: 'MmrRootPostedEvent' | 'RoyaltySettledEvent';
+    fields: Array<{
+      name: string;
+      type: IdlFieldType;
+      index: boolean;
+    }>;
+  }>;
+  errors: Array<{
+    code: number;
+    name: string;
+    msg: string;
+  }>;
 };
 
-export const IDL: ArkheVerify = {
-  "version": "0.1.0",
-  "name": "arkhe_verify",
-  "instructions": [
-    {
-      "name": "anchorRecord",
-      "accounts": [
-        {
-          "name": "work",
-          "isMut": true,
-          "isSigner": false
-        },
-        {
-          "name": "authority",
-          "isMut": true,
-          "isSigner": true
-        },
-        {
-          "name": "systemProgram",
-          "isMut": false,
-          "isSigner": false
-        }
-      ],
-      "args": [
-        {
-          "name": "recordHash",
-          "type": "bytes"
-        },
-        {
-          "name": "metadataUri",
-          "type": "string"
-        }
-      ]
-    },
-    {
-      "name": "verifyInclusion",
-      "accounts": [
-        {
-          "name": "work",
-          "isMut": true,
-          "isSigner": false
-        },
-        {
-          "name": "authority",
-          "isMut": false,
-          "isSigner": true
-        }
-      ],
-      "args": [
-        {
-          "name": "recordHash",
-          "type": "bytes"
-        },
-        {
-          "name": "proof",
-          "type": "bytes"
-        }
-      ]
-    },
-    {
-      "name": "settleRoyalty",
-      "accounts": [
-        {
-          "name": "work",
-          "isMut": true,
-          "isSigner": false
-        },
-        {
-          "name": "payer",
-          "isMut": true,
-          "isSigner": true
-        },
-        {
-          "name": "recipient",
-          "isMut": true,
-          "isSigner": false
-        },
-        {
-          "name": "systemProgram",
-          "isMut": false,
-          "isSigner": false
-        }
-      ],
-      "args": [
-        {
-          "name": "amount",
-          "type": "u64"
-        }
-      ]
-    }
-  ],
-  "accounts": [
-    {
-      "name": "Work",
-      "type": {
-        "kind": "struct",
-        "fields": [
-          {
-            "name": "authority",
-            "type": "publicKey"
-          },
-          {
-            "name": "recordHash",
-            "type": "bytes"
-          },
-          {
-            "name": "metadataUri",
-            "type": "string"
-          },
-          {
-            "name": "bump",
-            "type": "u8"
-          }
-        ]
-      }
-    }
-  ]
-};
+export const IDL: ArkheVerify = idlJson as ArkheVerify;
+
+export function formatIdlType(type: IdlFieldType): string {
+  if (typeof type === 'string') return type;
+  return `[${type.array[0]}; ${type.array[1]}]`;
+}

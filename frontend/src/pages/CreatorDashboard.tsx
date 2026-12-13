@@ -38,14 +38,14 @@ export default function CreatorDashboard() {
   const { connected, publicKey } = useWallet();
   const { works, isLoadingWorks, worksError, refreshWorks, network, programId } =
     useSolanaWorkspace();
-  const [copiedPda, setCopiedPda] = useState<string | null>(null);
+  const [copiedSig, setCopiedSig] = useState<string | null>(null);
 
   const handleCopy = async (value: string) => {
     try {
       await navigator.clipboard.writeText(value);
-      setCopiedPda(value);
+      setCopiedSig(value);
       window.setTimeout(() => {
-        setCopiedPda((prev) => (prev === value ? null : prev));
+        setCopiedSig((prev) => (prev === value ? null : prev));
       }, 1800);
     } catch {
       // Ignore clipboard failures in restricted contexts
@@ -63,7 +63,8 @@ export default function CreatorDashboard() {
               Obras Ancoradas na Solana
             </h1>
             <p className="text-xs sm:text-sm text-on-surface-variant mt-1">
-              Registro determinístico de proveniência C2PA e liquidação de royalties via Anchor PDA.
+              Ancoragem de proveniência C2PA sem aluguel via SPL Memo, verificação local AKG-MMR-v2
+              em WASM e liquidação mínima de royalties em SOL.
             </p>
             <p className="font-code-sm text-[11px] text-outline mt-2 truncate">
               Programa <code className="text-primary">{truncateAddress(programId, 8, 8)}</code>
@@ -89,22 +90,22 @@ export default function CreatorDashboard() {
               className="px-3.5 py-2 rounded-lg bg-[#7c3aed] hover:bg-[#6d28d9] text-white text-xs font-medium transition-colors duration-150 inline-flex items-center gap-1.5"
             >
               <PlusCircle className="w-4 h-4" />
-              <span>Ancorar Nova Obra (anchorRecord)</span>
+              <span>Ancorar Nova Obra (SPL Memo)</span>
             </Link>
           </div>
         </div>
 
         {/* Inline Connect Wallet Prompt when disconnected */}
         {!connected && (
-          <ConnectWalletBanner actionLabel="filtrar suas contas Work PDA, ancorar novas obras e liquidar royalties" />
+          <ConnectWalletBanner actionLabel="listar suas ancoragens SPL Memo, registrar novas obras e liquidar royalties" />
         )}
 
         {/* Inline RPC Error Banner with Retry */}
         {worksError && <RpcErrorBanner message={worksError} onRetry={() => void refreshWorks()} />}
 
-        {/* On-Chain Work PDA Rows */}
+        {/* On-Chain SPL Memo Rows */}
         {isLoadingWorks ? (
-          <div className="flex flex-col gap-3" aria-label="Carregando contas Work on-chain">
+          <div className="flex flex-col gap-3" aria-label="Carregando registros SPL Memo on-chain">
             <WorkRowSkeleton />
             <WorkRowSkeleton />
             <WorkRowSkeleton />
@@ -116,13 +117,13 @@ export default function CreatorDashboard() {
             </div>
             <h2 className="font-headline-sm text-base font-semibold text-on-surface mt-4">
               {connected
-                ? 'Nenhuma obra ancorada encontrada para esta carteira'
-                : 'Nenhuma conta Work encontrada nesta rede'}
+                ? 'Nenhuma obra ancorada via SPL Memo encontrada para esta carteira'
+                : 'Conecte uma carteira para consultar o histórico SPL Memo'}
             </h2>
             <p className="text-sm text-on-surface-variant mt-1.5 max-w-lg mx-auto">
               Calcule o resumo criptográfico BLAKE3 de um arquivo no navegador e ancore o registro
-              de proveniência on-chain com a instrução{' '}
-              <code className="font-code-sm text-primary">anchorRecord</code>.
+              de proveniência on-chain via{' '}
+              <code className="font-code-sm text-primary">SPL Memo</code> sem custo de aluguel PDA.
             </p>
             <div className="mt-5 flex flex-wrap items-center justify-center gap-3">
               <Link
@@ -148,11 +149,12 @@ export default function CreatorDashboard() {
                 work.recordHashHex.length > 20
                   ? `0x${work.recordHashHex.slice(0, 12)}...${work.recordHashHex.slice(-8)}`
                   : `0x${work.recordHashHex}`;
-              const displayTitle = work.metadataUri || `Work PDA ${truncateAddress(work.pda, 6, 6)}`;
+              const displayTitle =
+                work.metadataUri || `SPL Memo ${truncateAddress(work.signature, 6, 6)}`;
 
               return (
                 <article
-                  key={work.pda}
+                  key={work.signature}
                   className="bg-surface-container-low border border-outline-variant hover:border-outline rounded-xl p-5 transition-colors duration-150"
                 >
                   <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-4">
@@ -167,33 +169,33 @@ export default function CreatorDashboard() {
                           </h2>
                           <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-secondary-fixed/10 border border-secondary-fixed/30 text-secondary-fixed text-xs font-medium shrink-0">
                             <BadgeCheck className="w-3.5 h-3.5" />
-                            <span>Verificado On-Chain</span>
+                            <span>SPL Memo · {work.version}</span>
                           </span>
                         </div>
                         <div className="flex flex-wrap items-center gap-y-1.5 gap-x-4 text-xs">
                           <div className="flex items-center gap-1.5 min-w-0">
-                            <span className="text-on-surface-variant font-medium">PDA:</span>
+                            <span className="text-on-surface-variant font-medium">Tx:</span>
                             <code className="font-code-sm tabular-nums text-on-surface">
-                              {truncateAddress(work.pda, 10, 8)}
+                              {truncateAddress(work.signature, 10, 8)}
                             </code>
                             <button
                               type="button"
-                              onClick={() => void handleCopy(work.pda)}
+                              onClick={() => void handleCopy(work.signature)}
                               className="text-on-surface-variant hover:text-on-surface transition-colors"
-                              title="Copiar endereço PDA"
+                              title="Copiar assinatura da transação"
                             >
-                              {copiedPda === work.pda ? (
+                              {copiedSig === work.signature ? (
                                 <Check className="w-3.5 h-3.5 text-secondary-fixed" />
                               ) : (
                                 <Copy className="w-3.5 h-3.5" />
                               )}
                             </button>
                             <a
-                              href={getSolanaExplorerUrl('address', work.pda, network)}
+                              href={getSolanaExplorerUrl('tx', work.signature, network)}
                               target="_blank"
                               rel="noopener noreferrer"
                               className="text-on-surface-variant hover:text-tertiary transition-colors"
-                              title="Abrir PDA no Solana Explorer"
+                              title="Abrir transação no Solana Explorer"
                             >
                               <ExternalLink className="w-3.5 h-3.5" />
                             </a>
@@ -209,7 +211,7 @@ export default function CreatorDashboard() {
                     </div>
 
                     <Link
-                      to={`/wormgraph?pda=${encodeURIComponent(work.pda)}`}
+                      to={`/wormgraph?sig=${encodeURIComponent(work.signature)}`}
                       className="shrink-0 px-3 py-1.5 rounded-lg bg-surface-container border border-outline-variant hover:border-tertiary text-on-surface hover:text-tertiary text-xs font-medium transition-colors duration-150 inline-flex items-center gap-1.5 self-start whitespace-nowrap"
                     >
                       <FileCheck2 className="w-4 h-4" />

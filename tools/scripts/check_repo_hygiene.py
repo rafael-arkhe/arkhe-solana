@@ -13,8 +13,9 @@ Checks all git-tracked files in the repository and fails with exit code 1 if:
    or malformed.
 6. Any tracked Solidity contract (``.sol``) is an empty constructor-only shell or any tracked ABI
    (``.abi``) lacks functions and events.
-7. Any tracked ``Cargo.toml`` under ``crates/`` or ``bridge/`` is orphaned from the root workspace
-   outside the ``orphan-crate:`` allowlist.
+7. Any tracked ``Cargo.toml`` defining ``[package]`` is omitted from root ``[workspace].members``
+   (and not listed in ``[workspace].exclude``) outside the ``orphan-crate:`` / ``unlisted-crate:``
+   allowlist.
 
 Uses only the Python 3 standard library (offline, no external dependencies).
 
@@ -60,16 +61,31 @@ PLACEHOLDER_HOSTS: frozenset[str] = frozenset(
 
 PLACEHOLDER_OWNERS: frozenset[str] = frozenset({"example"})
 
+PARQUET_MAGIC = b"PAR1"
+MIN_PARQUET_SIZE = 12
+MIN_DER_CERT_SIZE = 64
+
 _PEM_BLOCK_RE = re.compile(
     r"-----BEGIN ([A-Z0-9 ]+)-----\s*(.*?)\s*-----END \1-----",
     re.DOTALL,
 )
-_SOLIDITY_CONTRACT_RE = re.compile(
-    r"\b(?:abstract\s+)?contract\s+([A-Za-z_][A-Za-z0-9_]*)[^{]*\{(.*)\}",
+PGP_ARMOR_RE = re.compile(
+    r"-----BEGIN PGP (?P<kind>[A-Z0-9 ]+)-----\r?\n"
+    r"(?P<headers>(?:[^\r\n]+:\s*[^\r\n]*\r?\n)*)"
+    r"\r?\n"
+    r"(?P<body>[A-Za-z0-9+/=\r\n]+?)\r?\n"
+    r"=(?P<crc>[A-Za-z0-9+/]{4})\r?\n"
+    r"-----END PGP (?P=kind)-----",
     re.DOTALL,
 )
-_SOLIDITY_SUBSTANTIVE_RE = re.compile(
-    r"\b(function|event|error|mapping|struct|modifier)\b"
+SOL_COMMENT_RE = re.compile(r"//[^\n]*|/\*.*?\*/", re.DOTALL)
+SOL_CONTRACT_DECL_RE = re.compile(
+    r"\b(contract|library|interface|abstract\s+contract)\s+[A-Za-z_]\w*"
+)
+SOL_NON_CONSTRUCTOR_MEMBER_RE = re.compile(
+    r"\b(function\s+[A-Za-z_]\w*|event\s+[A-Za-z_]\w*|error\s+[A-Za-z_]\w*|"
+    r"modifier\s+[A-Za-z_]\w*|struct\s+[A-Za-z_]\w*|enum\s+[A-Za-z_]\w*|"
+    r"mapping\s*\(|fallback\s*\(|receive\s*\()"
 )
 
 
@@ -104,6 +120,8 @@ def load_allowlist(
             forbidden_dir.add(line.removeprefix("forbidden-dir:").strip())
         elif line.startswith("orphan-crate:"):
             orphan_crate.add(line.removeprefix("orphan-crate:").strip())
+        elif line.startswith("unlisted-crate:"):
+            orphan_crate.add(line.removeprefix("unlisted-crate:").strip())
         else:
             zero_byte.add(line)
 
@@ -197,25 +215,104 @@ def find_invalid_gitmodules(root: Path) -> list[tuple[str, str]]:
     return invalid
 
 
-def _is_valid_der_sequence(der: bytes) -> bool:
-    """Verify DER buffer starts with ASN.1 SEQUENCE (0x30) and length matches total size."""
-    if len(der) < 4 or der[0] != 0x30:
+def _is_valid_der_sequence(data: bytes) -> bool:
+    """Validate an ASN.1 DER SEQUENCE header and exact declared length."""
+    if len(data) < MIN_DER_CERT_SIZE or data[0] != 0x30:
         return False
-    first_len = der[1]
+    first_len = data[1]
     if first_len < 0x80:
         header_len = 2
-        content_len = first_len
+        body_len = first_len
     else:
-        num_len_bytes = first_len & 0x7F
-        if num_len_bytes == 0 or num_len_bytes > 4 or len(der) < 2 + num_len_bytes:
+        num_octets = first_len & 0x7F
+        if num_octets == 0 or num_octets > 4 or len(data) < 2 + num_octets:
             return False
-        header_len = 2 + num_len_bytes
-        content_len = int.from_bytes(der[2:header_len], "big")
-    return header_len + content_len == len(der)
+        header_len = 2 + num_octets
+        body_len = int.from_bytes(data[2:header_len], "big")
+    return header_len + body_len == len(data)
+
+
+def validate_parquet_file(path: Path) -> str | None:
+    """Return an error string if a .parquet file lacks valid PAR1 header and footer."""
+    data = path.read_bytes()
+    if (
+        len(data) < MIN_PARQUET_SIZE
+        or not data.startswith(PARQUET_MAGIC)
+        or not data.endswith(PARQUET_MAGIC)
+    ):
+        return (
+            f"invalid Parquet file ({len(data)} bytes): must be >= {MIN_PARQUET_SIZE} bytes "
+            f"with PAR1 header and footer"
+        )
+    return None
+
+
+def validate_certificate_file(path: Path) -> str | None:
+    """Return an error string if a .cer/.crt/.pem file is neither a valid PEM nor DER certificate."""
+    raw = path.read_bytes()
+    if b"-----BEGIN " in raw:
+        try:
+            text = raw.decode("ascii")
+        except UnicodeDecodeError:
+            return "PEM certificate contains non-ASCII bytes"
+        match = _PEM_BLOCK_RE.search(text)
+        if not match:
+            return "PEM certificate missing valid BEGIN/END armor block"
+        b64_body = "".join(match.group(2).split())
+        try:
+            der = base64.b64decode(b64_body, validate=True)
+        except binascii.Error:
+            return "PEM certificate contains invalid base64 payload"
+        if not _is_valid_der_sequence(der):
+            return (
+                f"PEM certificate payload ({len(der)} bytes) is truncated or not a valid "
+                f"ASN.1 DER X.509 SEQUENCE"
+            )
+        return None
+
+    if path.suffix.lower() == ".pem" or not _is_valid_der_sequence(raw):
+        return (
+            f"DER certificate ({len(raw)} bytes) lacks valid ASN.1 SEQUENCE header "
+            f"or declared length does not match file size"
+        )
+    return None
+
+
+def validate_pgp_asc_file(path: Path) -> str | None:
+    """Return an error string if a .asc file is not valid OpenPGP ASCII armor."""
+    try:
+        text = path.read_text(encoding="ascii")
+    except UnicodeDecodeError:
+        return "PGP .asc file contains non-ASCII bytes"
+
+    match = PGP_ARMOR_RE.search(text)
+    if not match:
+        return "PGP .asc file missing valid BEGIN/END PGP armor headers or CRC24 checksum line"
+
+    b64_body = "".join(match.group("body").split())
+    try:
+        decoded = base64.b64decode(b64_body, validate=True)
+    except binascii.Error:
+        return "PGP .asc file contains invalid base64 payload"
+
+    if len(decoded) < 16 or (decoded[0] & 0x80) == 0:
+        return "PGP .asc payload is truncated or lacks a valid OpenPGP packet header bit"
+    return None
+
+
+def validate_solidity_file(path: Path) -> str | None:
+    """Return an error string if a .sol file is an empty or constructor-only stub."""
+    text = path.read_text(encoding="utf-8", errors="replace")
+    stripped = SOL_COMMENT_RE.sub("", text)
+    if not SOL_CONTRACT_DECL_RE.search(stripped):
+        return "Solidity file does not declare a contract, library, or interface"
+    if not SOL_NON_CONSTRUCTOR_MEMBER_RE.search(stripped):
+        return "Solidity contract is an empty or constructor-only stub with no functional members"
+    return None
 
 
 def find_invalid_artifacts(root: Path, files: list[str]) -> list[tuple[str, str]]:
-    """Validate binary headers, synthetic placeholders, PEM certificates, and PGP armor."""
+    """Validate binary headers, synthetic placeholders, PEM/DER certificates, and PGP armor."""
     violations: list[tuple[str, str]] = []
 
     for rel in files:
@@ -225,14 +322,9 @@ def find_invalid_artifacts(root: Path, files: list[str]) -> list[tuple[str, str]
         suffix = full.suffix.lower()
 
         if suffix == ".parquet":
-            data = full.read_bytes()
-            if len(data) < 12 or not data.startswith(b"PAR1") or not data.endswith(b"PAR1"):
-                violations.append(
-                    (
-                        rel,
-                        f"Invalid Parquet binary header/footer (len={len(data)}; expected PAR1...PAR1 >= 12 bytes)",
-                    )
-                )
+            err = validate_parquet_file(full)
+            if err is not None:
+                violations.append((rel, err))
 
         elif suffix == ".sig":
             data = full.read_bytes()
@@ -262,50 +354,14 @@ def find_invalid_artifacts(root: Path, files: list[str]) -> list[tuple[str, str]
                     violations.append((rel, "Synthetic root-level placeholder JSONL file"))
 
         elif suffix in {".cer", ".crt", ".pem"}:
-            try:
-                text = full.read_text(encoding="utf-8")
-            except UnicodeDecodeError as exc:
-                violations.append((rel, f"Invalid UTF-8 in certificate file: {exc}"))
-                continue
-            match = _PEM_BLOCK_RE.search(text)
-            if not match:
-                violations.append((rel, "Missing valid PEM BEGIN/END armor block"))
-                continue
-            b64_body = "".join(match.group(2).split())
-            try:
-                der = base64.b64decode(b64_body, validate=True)
-            except binascii.Error as exc:
-                violations.append((rel, f"Invalid base64 in PEM block: {exc}"))
-                continue
-            if not _is_valid_der_sequence(der):
-                violations.append(
-                    (rel, f"Truncated or invalid ASN.1 DER structure in PEM certificate (decoded={len(der)} bytes)")
-                )
+            err = validate_certificate_file(full)
+            if err is not None:
+                violations.append((rel, err))
 
         elif suffix == ".asc":
-            try:
-                text = full.read_text(encoding="utf-8")
-            except UnicodeDecodeError as exc:
-                violations.append((rel, f"Invalid UTF-8 in PGP armor file: {exc}"))
-                continue
-            match = _PEM_BLOCK_RE.search(text)
-            if not match or not match.group(1).startswith("PGP "):
-                violations.append((rel, "Missing valid BEGIN/END PGP armor block"))
-                continue
-            body_lines = [ln.strip() for ln in match.group(2).splitlines() if ln.strip()]
-            # Drop armor headers (e.g. Version: ...)
-            payload_lines = [ln for ln in body_lines if ":" not in ln]
-            has_crc = any(ln.startswith("=") and len(ln) == 5 for ln in payload_lines)
-            b64_lines = [ln for ln in payload_lines if not ln.startswith("=")]
-            try:
-                decoded = base64.b64decode("".join(b64_lines), validate=True)
-            except binascii.Error as exc:
-                violations.append((rel, f"Invalid base64 in PGP armor block: {exc}"))
-                continue
-            if not has_crc or len(decoded) < 48:
-                violations.append(
-                    (rel, f"Truncated or synthetic PGP armor file (has_crc={has_crc}, decoded={len(decoded)} bytes)")
-                )
+            err = validate_pgp_asc_file(full)
+            if err is not None:
+                violations.append((rel, err))
 
     return violations
 
@@ -321,25 +377,9 @@ def find_empty_contracts_and_abis(root: Path, files: list[str]) -> list[tuple[st
         suffix = full.suffix.lower()
 
         if suffix == ".sol":
-            try:
-                src = full.read_text(encoding="utf-8")
-            except UnicodeDecodeError as exc:
-                violations.append((rel, f"Invalid UTF-8 in Solidity file: {exc}"))
-                continue
-            # Strip line & block comments before checking for substantive contract members.
-            stripped = re.sub(r"//.*", "", src)
-            stripped = re.sub(r"/\*.*?\*/", "", stripped, flags=re.DOTALL)
-            if "interface " in stripped or "library " in stripped:
-                continue
-            match = _SOLIDITY_CONTRACT_RE.search(stripped)
-            if not match:
-                violations.append((rel, "Solidity file does not declare a contract"))
-                continue
-            body = match.group(2)
-            if not _SOLIDITY_SUBSTANTIVE_RE.search(body):
-                violations.append(
-                    (rel, f"Empty stub Solidity contract '{match.group(1)}' without functions/events/state")
-                )
+            err = validate_solidity_file(full)
+            if err is not None:
+                violations.append((rel, err))
 
         elif suffix == ".abi":
             try:
@@ -365,25 +405,43 @@ def find_orphaned_cargo_manifests(
     files: list[str],
     orphan_allowlist: frozenset[str] = frozenset(),
 ) -> list[str]:
-    """Return tracked Cargo.toml files under crates/ or bridge/ omitted from root [workspace].members."""
+    """Return tracked package Cargo.toml files omitted from root [workspace].members/exclude."""
     root_manifest = root / "Cargo.toml"
     if not root_manifest.is_file():
         return []
 
-    data = tomllib.loads(root_manifest.read_text(encoding="utf-8"))
-    members = set(data.get("workspace", {}).get("members", []))
+    try:
+        root_data = tomllib.loads(root_manifest.read_text(encoding="utf-8"))
+    except Exception:
+        return []
+
+    workspace = root_data.get("workspace")
+    if not isinstance(workspace, dict):
+        return []
+
+    raw_members = workspace.get("members", [])
+    raw_excludes = workspace.get("exclude", [])
+    members = {str(m).rstrip("/") for m in raw_members if isinstance(m, str)}
+    excludes = {str(e).rstrip("/") for e in raw_excludes if isinstance(e, str)}
 
     orphans: list[str] = []
     for rel in files:
         if rel == "Cargo.toml" or not rel.endswith("/Cargo.toml"):
             continue
-        top = rel.split("/", 1)[0]
-        if top not in {"crates", "bridge"}:
-            continue
         if rel in orphan_allowlist:
             continue
-        crate_dir = rel.removesuffix("/Cargo.toml")
-        if crate_dir not in members:
+        full = root / rel
+        if full.is_symlink() or not full.is_file():
+            continue
+        try:
+            manifest = tomllib.loads(full.read_text(encoding="utf-8"))
+        except Exception:
+            orphans.append(rel)
+            continue
+        if not isinstance(manifest.get("package"), dict):
+            continue
+        crate_dir = str(Path(rel).parent.as_posix())
+        if crate_dir not in members and crate_dir not in excludes:
             orphans.append(rel)
 
     return orphans
@@ -417,7 +475,10 @@ def check_repo(
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
-        description="Validate repository hygiene (zero-byte files, placeholders, certs, contracts/ABIs, Cargo workspace, .gitmodules)."
+        description=(
+            "Validate repository hygiene (zero-byte files, placeholders, certs, "
+            "contracts/ABIs, Cargo workspace membership, forbidden dirs, .gitmodules)."
+        )
     )
     parser.add_argument(
         "--root",
@@ -494,7 +555,9 @@ def main(argv: list[str] | None = None) -> int:
             print(f"  - {rel}: {reason}")
 
     if empty_contracts_abis:
-        print(f"repo hygiene FAILED: found {len(empty_contracts_abis)} empty/incomplete contract or ABI file(s):")
+        print(
+            f"repo hygiene FAILED: found {len(empty_contracts_abis)} empty/incomplete contract or ABI file(s):"
+        )
         for rel, reason in empty_contracts_abis:
             print(f"::error file={rel}::{reason}")
             print(f"  - {rel}: {reason}")
@@ -502,7 +565,9 @@ def main(argv: list[str] | None = None) -> int:
     if orphaned_manifests:
         print(f"repo hygiene FAILED: found {len(orphaned_manifests)} orphaned Cargo manifest(s):")
         for rel in orphaned_manifests:
-            print(f"::error file={rel}::Orphaned Cargo.toml not registered in root [workspace].members: {rel}")
+            print(
+                f"::error file={rel}::Orphaned Cargo.toml not registered in root [workspace].members: {rel}"
+            )
             print(f"  - {rel}")
 
     return 1

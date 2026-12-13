@@ -11,7 +11,7 @@ import {
   ShieldAlert,
 } from 'lucide-react';
 import { buildSettleRoyaltyTx } from '../anchor/client';
-import { truncateAddress } from '../solana/config';
+import { hexToBytes, truncateAddress } from '../solana/config';
 import { useSolanaWorkspace } from '../solana/SolanaWorkspaceContext';
 import { ActivityFeedPanel } from '../components/ActivityFeedPanel';
 import { ConnectWalletBanner } from '../components/WalletPromptBanner';
@@ -20,7 +20,7 @@ export default function RoyaltiesSolanaBlinks() {
   const { connected, publicKey } = useWallet();
   const { works, executeAnchorTransaction } = useSolanaWorkspace();
 
-  const [workPdaInput, setWorkPdaInput] = useState('');
+  const [recordHashInput, setRecordHashInput] = useState('');
   const [recipientInput, setRecipientInput] = useState('');
   const [amountSol, setAmountSol] = useState('0.05');
   const [formError, setFormError] = useState<string | null>(null);
@@ -43,11 +43,18 @@ export default function RoyaltiesSolanaBlinks() {
       return;
     }
 
-    let workPda: PublicKey;
+    let recordHash: Uint8Array;
     try {
-      workPda = new PublicKey(workPdaInput.trim());
-    } catch {
-      setFormError('Endereço PDA da conta Work inválido.');
+      recordHash = hexToBytes(recordHashInput);
+      if (recordHash.length !== 32) {
+        throw new Error(
+          'O resumo BLAKE3 da obra deve conter exatamente 32 bytes (64 caracteres hexadecimais).'
+        );
+      }
+    } catch (err) {
+      setFormError(
+        err instanceof Error ? err.message : 'Resumo BLAKE3 da obra inválido.'
+      );
       return;
     }
 
@@ -71,7 +78,7 @@ export default function RoyaltiesSolanaBlinks() {
         summary: `Liquidação de ${amountSol} SOL para ${truncateAddress(recipient.toBase58(), 6, 4)}`,
         buildTransaction: async () => {
           const { transaction } = await buildSettleRoyaltyTx({
-            workPda,
+            recordHash,
             payer: publicKey,
             recipient,
             amountLamports: lamportsPreview,
@@ -101,9 +108,10 @@ export default function RoyaltiesSolanaBlinks() {
             Liquidação de Royalties (settleRoyalty)
           </h1>
           <p className="text-xs sm:text-sm text-on-surface-variant mt-1">
-            Teste liquidações determinísticas de royalties na Solana Devnet ou Localnet diretamente
-            contra contas <code className="font-code-sm text-primary">Work</code> PDA do programa{' '}
-            <code className="font-code-sm text-tertiary">arkhe_verify</code>.
+            Execute transferências SOL validadas via CPI do System Program no programa mínimo{' '}
+            <code className="font-code-sm text-tertiary">arkhe_verify</code>, emitindo o evento
+            on-chain <code className="font-code-sm text-primary">RoyaltySettledEvent</code>{' '}
+            vinculado ao resumo BLAKE3 da obra.
           </p>
         </div>
 
@@ -134,26 +142,26 @@ export default function RoyaltiesSolanaBlinks() {
           {works.length > 0 && (
             <div className="space-y-1.5">
               <span className="block text-xs text-on-surface-variant">
-                Selecionar rapidamente uma conta Work ancorada:
+                Selecionar rapidamente uma obra ancorada via SPL Memo:
               </span>
               <div className="flex flex-wrap gap-2">
                 {works.map((w) => (
                   <button
-                    key={w.pda}
+                    key={w.signature}
                     type="button"
                     onClick={() => {
-                      setWorkPdaInput(w.pda);
+                      setRecordHashInput(w.recordHashHex);
                       if (!recipientInput) {
                         setRecipientInput(w.authority);
                       }
                     }}
                     className={`px-2.5 py-1.5 rounded-lg border text-xs font-code-sm transition-colors ${
-                      workPdaInput === w.pda
+                      recordHashInput.replace(/^0x/i, '').toLowerCase() === w.recordHashHex
                         ? 'bg-surface-container-high border-primary text-primary'
                         : 'bg-surface-container border-outline-variant text-on-surface hover:border-outline'
                     }`}
                   >
-                    {truncateAddress(w.pda, 6, 4)}
+                    0x{w.recordHashHex.slice(0, 8)}...
                   </button>
                 ))}
               </div>
@@ -162,17 +170,17 @@ export default function RoyaltiesSolanaBlinks() {
 
           <div className="space-y-1.5">
             <label
-              htmlFor="royalty-work-pda"
+              htmlFor="royalty-record-hash"
               className="block text-xs font-medium text-on-surface-variant"
             >
-              Endereço PDA da Conta Work
+              Resumo BLAKE3 da Obra (64 caracteres hexadecimais)
             </label>
             <input
-              id="royalty-work-pda"
+              id="royalty-record-hash"
               type="text"
-              value={workPdaInput}
-              onChange={(e) => setWorkPdaInput(e.target.value)}
-              placeholder="Chave pública Base58 do PDA Work..."
+              value={recordHashInput}
+              onChange={(e) => setRecordHashInput(e.target.value)}
+              placeholder="e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
               className="w-full bg-surface-container border border-outline-variant rounded-lg px-3.5 py-2.5 text-sm font-code-sm text-on-surface placeholder:text-outline focus:outline-none focus:border-primary"
             />
           </div>

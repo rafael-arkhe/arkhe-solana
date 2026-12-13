@@ -8,7 +8,7 @@ import {
   ArrowRight,
   RefreshCw,
 } from 'lucide-react';
-import { IDL } from '../anchor/arkhe_verify';
+import { IDL, formatIdlType } from '../anchor/arkhe_verify';
 import { useSolanaWorkspace } from '../solana/SolanaWorkspaceContext';
 import { RpcErrorBanner } from '../components/WalletPromptBanner';
 
@@ -137,7 +137,7 @@ export default function FullstackArchitecture() {
                       key={arg.name}
                       className="font-code-sm text-[11px] text-primary mr-2"
                     >
-                      {arg.name}: {arg.type}
+                      {arg.name}: {formatIdlType(arg.type)}
                     </code>
                   ))}
                 </div>
@@ -151,14 +151,14 @@ export default function FullstackArchitecture() {
           <div className="flex items-center gap-2">
             <Database className="w-4 h-4 text-secondary-fixed" />
             <h2 className="font-headline-sm text-base font-semibold text-on-surface">
-              Estrutura da Conta PDA (Work)
+              Estrutura da Conta PDA ({IDL.accounts[0].name})
             </h2>
           </div>
 
           <div className="p-4 rounded-xl bg-surface-container border border-outline-variant/70 space-y-2">
             <p className="text-xs text-on-surface-variant">
-              Seeds determinísticas:{' '}
-              <code className="font-code-sm text-tertiary">[b&quot;work&quot;, record_hash]</code>
+              Seed determinística:{' '}
+              <code className="font-code-sm text-tertiary">[b&quot;mmr_root&quot;]</code>
             </p>
             <div className="divide-y divide-outline-variant/40 pt-2">
               {IDL.accounts[0].type.fields.map((field) => (
@@ -167,7 +167,7 @@ export default function FullstackArchitecture() {
                   className="py-2 flex items-center justify-between text-xs font-code-sm"
                 >
                   <span className="text-on-surface">{field.name}</span>
-                  <span className="text-primary">{field.type}</span>
+                  <span className="text-primary">{formatIdlType(field.type)}</span>
                 </div>
               ))}
             </div>

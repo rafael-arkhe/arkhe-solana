@@ -47,4 +47,4 @@ jobs:
         run: |
           cargo test -p arkhe-mmr
           cargo test -p arkhe-attestation
-          cargo test -p arkhe-solana-billing --test golden_vectors
+          cargo test -p arkhe-solana-billing
