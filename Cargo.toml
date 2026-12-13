@@ -9,3 +9,6 @@ members = [
     "crates/arkhe-boot",
 ]
 exclude = ["programs/arkhe-verify"]
+
+[profile.release]
+overflow-checks = true

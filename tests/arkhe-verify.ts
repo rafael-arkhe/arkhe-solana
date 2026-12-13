@@ -1,4 +1,5 @@
 import * as anchor from '@coral-xyz/anchor';
+import BN from 'bn.js';
 import {
   Ed25519Program,
   Keypair,
@@ -83,8 +84,8 @@ describe('arkhe_verify checkpoint authority and signed settlement vouchers', () 
       fetch(address: PublicKey): Promise<{
         authority: PublicKey;
         root: number[];
-        leafCount: anchor.BN;
-        updatedAtSlot: anchor.BN;
+        leafCount: BN;
+        updatedAtSlot: BN;
         bump: number;
         pendingAuthority: PublicKey;
       }>;
@@ -95,8 +96,8 @@ describe('arkhe_verify checkpoint authority and signed settlement vouchers', () 
         recordHash: number[];
         payer: PublicKey;
         recipient: PublicKey;
-        amount: anchor.BN;
-        settledAtSlot: anchor.BN;
+        amount: BN;
+        settledAtSlot: BN;
         bump: number;
       }>;
     };
@@ -129,7 +130,7 @@ describe('arkhe_verify checkpoint authority and signed settlement vouchers', () 
     await expectRejection(
       () =>
         program.methods
-          .postMmrRoot(rootV1, new anchor.BN(1))
+          .postMmrRoot(rootV1, new BN(1))
           .accounts({
             checkpoint: checkpointPda,
             authority: initialAuthority.publicKey,
@@ -175,7 +176,7 @@ describe('arkhe_verify checkpoint authority and signed settlement vouchers', () 
 
     // Authorized signer can post monotonically advancing MMR roots
     await program.methods
-      .postMmrRoot(rootV1, new anchor.BN(1))
+      .postMmrRoot(rootV1, new BN(1))
       .accounts({
         checkpoint: checkpointPda,
         authority: initialAuthority.publicKey,
@@ -191,7 +192,7 @@ describe('arkhe_verify checkpoint authority and signed settlement vouchers', () 
     await expectRejection(
       () =>
         program.methods
-          .postMmrRoot(Array.from(new Uint8Array(32).fill(0x99)), new anchor.BN(2))
+          .postMmrRoot(Array.from(new Uint8Array(32).fill(0x99)), new BN(2))
           .accounts({
             checkpoint: checkpointPda,
             authority: attacker.publicKey,
@@ -262,7 +263,7 @@ describe('arkhe_verify checkpoint authority and signed settlement vouchers', () 
     await expectRejection(
       () =>
         program.methods
-          .postMmrRoot(Array.from(new Uint8Array(32).fill(0x22)), new anchor.BN(2))
+          .postMmrRoot(Array.from(new Uint8Array(32).fill(0x22)), new BN(2))
           .accounts({
             checkpoint: checkpointPda,
             authority: initialAuthority.publicKey,
@@ -275,7 +276,7 @@ describe('arkhe_verify checkpoint authority and signed settlement vouchers', () 
     // New authority can update MMR root
     const rootV2 = Array.from(new Uint8Array(32).fill(0x22));
     await program.methods
-      .postMmrRoot(rootV2, new anchor.BN(2))
+      .postMmrRoot(rootV2, new BN(2))
       .accounts({
         checkpoint: checkpointPda,
         authority: rotatedAuthority.publicKey,
@@ -308,9 +309,9 @@ describe('arkhe_verify checkpoint authority and signed settlement vouchers', () 
         program.methods
           .settleRoyalty(
             Array.from(recordHash),
-            new anchor.BN(amountLamports.toString()),
+            new BN(amountLamports.toString()),
             Array.from(missingIxSettlementId),
-            new anchor.BN(validExpirySlot.toString())
+            new BN(validExpirySlot.toString())
           )
           .accounts({
             checkpoint: checkpointPda,
@@ -344,9 +345,9 @@ describe('arkhe_verify checkpoint authority and signed settlement vouchers', () 
         program.methods
           .settleRoyalty(
             Array.from(recordHash),
-            new anchor.BN(amountLamports.toString()),
+            new BN(amountLamports.toString()),
             Array.from(wrongSignerSettlementId),
-            new anchor.BN(validExpirySlot.toString())
+            new BN(validExpirySlot.toString())
           )
           .accounts({
             checkpoint: checkpointPda,
@@ -381,9 +382,9 @@ describe('arkhe_verify checkpoint authority and signed settlement vouchers', () 
         program.methods
           .settleRoyalty(
             Array.from(recordHash),
-            new anchor.BN((amountLamports + 1n).toString()),
+            new BN((amountLamports + 1n).toString()),
             Array.from(tamperedSettlementId),
-            new anchor.BN(validExpirySlot.toString())
+            new BN(validExpirySlot.toString())
           )
           .accounts({
             checkpoint: checkpointPda,
@@ -419,9 +420,9 @@ describe('arkhe_verify checkpoint authority and signed settlement vouchers', () 
         program.methods
           .settleRoyalty(
             Array.from(recordHash),
-            new anchor.BN(amountLamports.toString()),
+            new BN(amountLamports.toString()),
             Array.from(expiredSettlementId),
-            new anchor.BN(expiredSlot.toString())
+            new BN(expiredSlot.toString())
           )
           .accounts({
             checkpoint: checkpointPda,
@@ -455,12 +456,12 @@ describe('arkhe_verify checkpoint authority and signed settlement vouchers', () 
 
     const beforeBalance = await provider.connection.getBalance(recipient, 'confirmed');
 
-    await program.methods
+    const sig = await program.methods
       .settleRoyalty(
         Array.from(recordHash),
-        new anchor.BN(amountLamports.toString()),
+        new BN(amountLamports.toString()),
         Array.from(validSettlementId),
-        new anchor.BN(validExpirySlot.toString())
+        new BN(validExpirySlot.toString())
       )
       .accounts({
         checkpoint: checkpointPda,
@@ -472,6 +473,8 @@ describe('arkhe_verify checkpoint authority and signed settlement vouchers', () 
       })
       .preInstructions([validEd25519Ix])
       .rpc();
+
+    await provider.connection.confirmTransaction(sig, 'confirmed');
 
     const afterBalance = await provider.connection.getBalance(recipient, 'confirmed');
     expect(afterBalance - beforeBalance).to.equal(Number(amountLamports));
@@ -489,9 +492,9 @@ describe('arkhe_verify checkpoint authority and signed settlement vouchers', () 
         program.methods
           .settleRoyalty(
             Array.from(recordHash),
-            new anchor.BN(amountLamports.toString()),
+            new BN(amountLamports.toString()),
             Array.from(validSettlementId),
-            new anchor.BN(validExpirySlot.toString())
+            new BN(validExpirySlot.toString())
           )
           .accounts({
             checkpoint: checkpointPda,

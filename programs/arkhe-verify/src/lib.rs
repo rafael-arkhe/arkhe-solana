@@ -1,5 +1,6 @@
 #![allow(unexpected_cfgs)]
 
+use crate::program::ArkheVerify;
 use anchor_lang::prelude::*;
 use anchor_lang::solana_program::{
     ed25519_program, instruction::Instruction, sysvar::instructions as sysvar_instructions,
@@ -406,7 +407,7 @@ pub struct InitializeCheckpoint<'info> {
         constraint = program.programdata_address()? == Some(program_data.key())
             @ ArkheError::InvalidProgramData
     )]
-    pub program: Program<'info, crate::program::ArkheVerify>,
+    pub program: Program<'info, ArkheVerify>,
     #[account(
         constraint = program_data.upgrade_authority_address == Some(upgrade_authority.key())
             @ ArkheError::UnauthorizedUpgradeAuthority
