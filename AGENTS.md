@@ -86,12 +86,11 @@ cargo clippy --workspace -- -D warnings
 cargo fmt --all --check
 ```
 
-### Python e TypeScript/Node (`ptbr-hygiene` e `pt-br-localization`)
+### Python e TypeScript/Node (`ptbr-guard` e `pt-br-localization`)
 
-Workflow de CI: jobs `ptbr-hygiene` e `pt-br-localization` em `.github/workflows/ci.yml`.
+Workflows de CI: job `ptbr-guard` em `.github/workflows/ptbr-governance.yml` (fixado em `ptbr-guard-v1.3.0`) e job `pt-br-localization` em `.github/workflows/ci.yml`.
 
 ```bash
-python3 tools/scripts/check_ptbr_hygiene.py
 python3 scripts/check_pt_br_locale.py
 node scripts/check-pt-br-localization.mjs
 ```
