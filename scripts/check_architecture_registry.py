@@ -12,8 +12,9 @@ import os
 import re
 import subprocess
 import sys
-import tomllib
 from pathlib import Path
+
+import tomllib
 
 IGNORED_DIRS = {".git", "target", "node_modules", "__pycache__", ".venv"}
 
@@ -145,7 +146,9 @@ def main(argv: list[str] | None = None) -> int:
 
     repo_root = Path(args.repo_root).resolve()
     repo_name = args.repo or detect_repo_name(repo_root)
-    registry_path = Path(args.registry).resolve() if args.registry else repo_root / "architecture-registry.toml"
+    registry_path = (
+        Path(args.registry).resolve() if args.registry else repo_root / "architecture-registry.toml"
+    )
 
     try:
         errors = validate_repository(repo_root, repo_name, registry_path)
@@ -159,7 +162,9 @@ def main(argv: list[str] | None = None) -> int:
             print(f"  - {err}", file=sys.stderr)
         return 1
 
-    print(f"OK: registro arquitetural canônico validado para {repo_name} (0 duplicatas reservadas).")
+    print(
+        f"OK: registro arquitetural canônico validado para {repo_name} (0 duplicatas reservadas)."
+    )
     return 0
 
 
