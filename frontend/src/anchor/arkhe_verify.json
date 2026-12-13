@@ -1,84 +1,120 @@
 {
-  "version": "0.1.0",
-  "name": "arkhe_verify",
+  "address": "HBxaicQQ4hEUXbv4ScagBe7a9prUPUP9FpWLm2pfru5X",
+  "metadata": {
+    "name": "arkhe_verify",
+    "version": "0.1.0",
+    "spec": "0.1.0",
+    "description": "Canonical Solana Anchor program for Arkhe provenance anchoring, AKG-MMR-v2 inclusion verification, and royalty settlement"
+  },
   "instructions": [
     {
-      "name": "anchorRecord",
+      "name": "anchor_record",
+      "docs": [
+        "Anchors a 32-byte BLAKE3 work digest and its C2PA metadata URI into a deterministic PDA."
+      ],
+      "discriminator": [
+        49,
+        213,
+        61,
+        89,
+        178,
+        123,
+        20,
+        110
+      ],
       "accounts": [
         {
           "name": "work",
-          "isMut": true,
-          "isSigner": false
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  119,
+                  111,
+                  114,
+                  107
+                ]
+              },
+              {
+                "kind": "arg",
+                "path": "record_hash"
+              }
+            ]
+          }
         },
         {
           "name": "authority",
-          "isMut": true,
-          "isSigner": true
+          "writable": true,
+          "signer": true
         },
         {
-          "name": "systemProgram",
-          "isMut": false,
-          "isSigner": false
+          "name": "system_program",
+          "address": "11111111111111111111111111111111"
         }
       ],
       "args": [
         {
-          "name": "recordHash",
+          "name": "record_hash",
           "type": "bytes"
         },
         {
-          "name": "metadataUri",
+          "name": "metadata_uri",
           "type": "string"
         }
       ]
     },
     {
-      "name": "verifyInclusion",
-      "accounts": [
-        {
-          "name": "work",
-          "isMut": true,
-          "isSigner": false
-        },
-        {
-          "name": "authority",
-          "isMut": false,
-          "isSigner": true
-        }
+      "name": "settle_royalty",
+      "docs": [
+        "Settles a SOL royalty payment via System Program CPI to the anchored `Work` authority."
       ],
-      "args": [
-        {
-          "name": "recordHash",
-          "type": "bytes"
-        },
-        {
-          "name": "proof",
-          "type": "bytes"
-        }
-      ]
-    },
-    {
-      "name": "settleRoyalty",
+      "discriminator": [
+        28,
+        154,
+        0,
+        89,
+        78,
+        244,
+        168,
+        20
+      ],
       "accounts": [
         {
           "name": "work",
-          "isMut": true,
-          "isSigner": false
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  119,
+                  111,
+                  114,
+                  107
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "work.record_hash",
+                "account": "Work"
+              }
+            ]
+          }
         },
         {
           "name": "payer",
-          "isMut": true,
-          "isSigner": true
+          "writable": true,
+          "signer": true
         },
         {
           "name": "recipient",
-          "isMut": true,
-          "isSigner": false
+          "writable": true
         },
         {
-          "name": "systemProgram",
-          "isMut": false,
-          "isSigner": false
+          "name": "system_program",
+          "address": "11111111111111111111111111111111"
         }
       ],
       "args": [
@@ -87,9 +123,259 @@
           "type": "u64"
         }
       ]
+    },
+    {
+      "name": "verify_inclusion",
+      "docs": [
+        "Verifies a Borsh-serialized `AKG-MMR-v2` BLAKE3 inclusion proof against an anchored `Work` PDA."
+      ],
+      "discriminator": [
+        56,
+        218,
+        140,
+        242,
+        91,
+        5,
+        106,
+        220
+      ],
+      "accounts": [
+        {
+          "name": "work",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  119,
+                  111,
+                  114,
+                  107
+                ]
+              },
+              {
+                "kind": "arg",
+                "path": "record_hash"
+              }
+            ]
+          }
+        },
+        {
+          "name": "authority",
+          "signer": true
+        }
+      ],
+      "args": [
+        {
+          "name": "record_hash",
+          "type": "bytes"
+        },
+        {
+          "name": "proof",
+          "type": "bytes"
+        }
+      ]
     }
   ],
   "accounts": [
+    {
+      "name": "Work",
+      "discriminator": [
+        140,
+        4,
+        80,
+        230,
+        31,
+        233,
+        85,
+        175
+      ]
+    }
+  ],
+  "events": [
+    {
+      "name": "AnchorRecordEvent",
+      "discriminator": [
+        195,
+        75,
+        32,
+        45,
+        71,
+        152,
+        116,
+        28
+      ]
+    },
+    {
+      "name": "RoyaltySettledEvent",
+      "discriminator": [
+        223,
+        127,
+        25,
+        21,
+        70,
+        17,
+        87,
+        214
+      ]
+    },
+    {
+      "name": "VerifyInclusionEvent",
+      "discriminator": [
+        231,
+        194,
+        93,
+        83,
+        152,
+        117,
+        87,
+        79
+      ]
+    }
+  ],
+  "errors": [
+    {
+      "code": 6000,
+      "name": "InvalidRecordHashLength",
+      "msg": "Record hash must be exactly 32 bytes (BLAKE3 digest)."
+    },
+    {
+      "code": 6001,
+      "name": "EmptyMetadataUri",
+      "msg": "Metadata URI must not be empty."
+    },
+    {
+      "code": 6002,
+      "name": "MetadataUriTooLong",
+      "msg": "Metadata URI exceeds the maximum allowed 200 UTF-8 bytes."
+    },
+    {
+      "code": 6003,
+      "name": "RecordHashMismatch",
+      "msg": "Submitted record hash does not match the anchored Work account."
+    },
+    {
+      "code": 6004,
+      "name": "EmptyProof",
+      "msg": "Inclusion proof payload must not be empty."
+    },
+    {
+      "code": 6005,
+      "name": "MalformedProof",
+      "msg": "Inclusion proof payload is malformed or structurally invalid."
+    },
+    {
+      "code": 6006,
+      "name": "ProofTooLarge",
+      "msg": "Inclusion proof exceeds maximum allowed depth or byte size."
+    },
+    {
+      "code": 6007,
+      "name": "InvalidInclusionProof",
+      "msg": "AKG-MMR-v2 inclusion proof root does not match expected root."
+    },
+    {
+      "code": 6008,
+      "name": "InvalidRoyaltyAmount",
+      "msg": "Royalty settlement amount must be greater than zero."
+    },
+    {
+      "code": 6009,
+      "name": "UnauthorizedRecipient",
+      "msg": "Royalty recipient must match the anchored Work authority."
+    }
+  ],
+  "types": [
+    {
+      "name": "AnchorRecordEvent",
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "work",
+            "type": "pubkey"
+          },
+          {
+            "name": "authority",
+            "type": "pubkey"
+          },
+          {
+            "name": "record_hash",
+            "type": "bytes"
+          },
+          {
+            "name": "metadata_uri",
+            "type": "string"
+          },
+          {
+            "name": "bump",
+            "type": "u8"
+          }
+        ]
+      }
+    },
+    {
+      "name": "RoyaltySettledEvent",
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "work",
+            "type": "pubkey"
+          },
+          {
+            "name": "payer",
+            "type": "pubkey"
+          },
+          {
+            "name": "recipient",
+            "type": "pubkey"
+          },
+          {
+            "name": "amount",
+            "type": "u64"
+          }
+        ]
+      }
+    },
+    {
+      "name": "VerifyInclusionEvent",
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "work",
+            "type": "pubkey"
+          },
+          {
+            "name": "verifier",
+            "type": "pubkey"
+          },
+          {
+            "name": "record_hash",
+            "type": "bytes"
+          },
+          {
+            "name": "expected_root",
+            "type": {
+              "array": [
+                "u8",
+                32
+              ]
+            }
+          },
+          {
+            "name": "leaf_index",
+            "type": "u64"
+          },
+          {
+            "name": "total_leaves",
+            "type": "u64"
+          }
+        ]
+      }
+    },
     {
       "name": "Work",
       "type": {
@@ -97,14 +383,14 @@
         "fields": [
           {
             "name": "authority",
-            "type": "publicKey"
+            "type": "pubkey"
           },
           {
-            "name": "recordHash",
+            "name": "record_hash",
             "type": "bytes"
           },
           {
-            "name": "metadataUri",
+            "name": "metadata_uri",
             "type": "string"
           },
           {

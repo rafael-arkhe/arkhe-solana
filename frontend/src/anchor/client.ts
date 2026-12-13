@@ -7,7 +7,18 @@ import {
   TransactionInstruction,
 } from '@solana/web3.js';
 import { IDL } from './arkhe_verify';
-import { bytesToHex, getArkheProgramId } from '../solana/config';
+import { bytesToHex, getArkheProgramId, hexToBytes } from '../solana/config';
+
+export interface SerializedInclusionProofInput {
+  expectedRoot: Uint8Array;
+  leafIndex: bigint;
+  totalLeaves: bigint;
+  hashes: Uint8Array[];
+  directions: string[];
+}
+
+export const MIN_SERIALIZED_PROOF_BYTES = 32 + 8 + 8 + 4 + 4;
+export const MAX_INCLUSION_PROOF_HASHES = 128;
 
 export interface WorkAccount {
   pda: string;
@@ -76,6 +87,127 @@ function encodeBorshBytes(bytes: Uint8Array): Uint8Array {
 
 function encodeBorshString(str: string): Uint8Array {
   return encodeBorshBytes(textEncoder.encode(str));
+}
+
+/**
+ * Encodes an `AKG-MMR-v2` inclusion proof into the exact Borsh layout expected by
+ * `arkhe_verify::verify_inclusion` (`SerializedInclusionProof`).
+ */
+export function encodeSerializedInclusionProof(proof: SerializedInclusionProofInput): Uint8Array {
+  if (proof.expectedRoot.length !== 32) {
+    throw new Error('A raiz esperada (expectedRoot) deve ter exatamente 32 bytes.');
+  }
+  if (proof.totalLeaves <= 0n) {
+    throw new Error('totalLeaves deve ser maior que zero.');
+  }
+  if (proof.leafIndex < 0n || proof.leafIndex >= proof.totalLeaves) {
+    throw new Error('leafIndex está fora dos limites de totalLeaves.');
+  }
+  if (
+    proof.hashes.length > MAX_INCLUSION_PROOF_HASHES ||
+    proof.directions.length > MAX_INCLUSION_PROOF_HASHES
+  ) {
+    throw new Error(`A prova excede o limite máximo de ${MAX_INCLUSION_PROOF_HASHES} hashes.`);
+  }
+  if (proof.hashes.length !== proof.directions.length) {
+    throw new Error('A quantidade de hashes e direções da prova deve ser idêntica.');
+  }
+  for (const h of proof.hashes) {
+    if (h.length !== 32) {
+      throw new Error('Cada hash intermediário da prova deve ter exatamente 32 bytes.');
+    }
+  }
+
+  return concatBytes([
+    proof.expectedRoot,
+    encodeU64LE(proof.leafIndex),
+    encodeU64LE(proof.totalLeaves),
+    encodeU32LE(proof.hashes.length),
+    ...proof.hashes,
+    encodeU32LE(proof.directions.length),
+    ...proof.directions.map((dir) => encodeBorshString(dir)),
+  ]);
+}
+
+/**
+ * Parses a user-supplied serialized `AKG-MMR-v2` inclusion proof from either:
+ * - A hex-encoded Borsh `SerializedInclusionProof` payload (>= 56 bytes), or
+ * - A JSON object containing `expected_root` (or `expectedRoot`), `leaf_index` (`leafIndex`),
+ *   `total_leaves` (`totalLeaves`), `hashes`, and `directions`.
+ *
+ * Rejects empty or malformed payloads before constructing a Solana transaction.
+ */
+export function parseInclusionProofInput(rawInput: string): Uint8Array {
+  const trimmed = rawInput.trim();
+  if (!trimmed) {
+    throw new Error(
+      'Informe uma prova de inclusão AKG-MMR-v2 válida (hexadecimal Borsh ou JSON) antes de enviar verifyInclusion.'
+    );
+  }
+
+  if (trimmed.startsWith('{')) {
+    let parsed: Record<string, unknown>;
+    try {
+      parsed = JSON.parse(trimmed) as Record<string, unknown>;
+    } catch {
+      throw new Error('JSON de prova AKG-MMR-v2 inválido. Verifique a sintaxe do payload.');
+    }
+
+    const rootHex = parsed.expected_root ?? parsed.expectedRoot;
+    const leafIdxRaw = parsed.leaf_index ?? parsed.leafIndex;
+    const totalLeavesRaw = parsed.total_leaves ?? parsed.totalLeaves;
+    const hashesRaw = parsed.hashes;
+    const directionsRaw = parsed.directions;
+
+    if (
+      typeof rootHex !== 'string' ||
+      (typeof leafIdxRaw !== 'number' && typeof leafIdxRaw !== 'string') ||
+      (typeof totalLeavesRaw !== 'number' && typeof totalLeavesRaw !== 'string') ||
+      !Array.isArray(hashesRaw) ||
+      !Array.isArray(directionsRaw)
+    ) {
+      throw new Error(
+        'JSON de prova AKG-MMR-v2 incompleto. Informe expected_root, leaf_index, total_leaves, hashes e directions.'
+      );
+    }
+
+    const hashes = hashesRaw.map((entry) => {
+      if (typeof entry !== 'string') {
+        throw new Error('Todos os itens de hashes na prova JSON devem ser strings hexadecimais.');
+      }
+      return hexToBytes(entry);
+    });
+    const directions = directionsRaw.map((entry) => {
+      if (typeof entry !== 'string') {
+        throw new Error('Todos os itens de directions na prova JSON devem ser strings.');
+      }
+      return entry;
+    });
+
+    return encodeSerializedInclusionProof({
+      expectedRoot: hexToBytes(rootHex),
+      leafIndex: BigInt(leafIdxRaw),
+      totalLeaves: BigInt(totalLeavesRaw),
+      hashes,
+      directions,
+    });
+  }
+
+  const cleanedHex = trimmed.replace(/^0x/i, '');
+  if (cleanedHex.length === 0 || cleanedHex.length % 2 !== 0 || !/^[0-9a-fA-F]+$/.test(cleanedHex)) {
+    throw new Error(
+      'Formato de prova inválido. Informe bytes hexadecimais Borsh válidos ou um objeto JSON AKG-MMR-v2.'
+    );
+  }
+
+  const bytes = hexToBytes(cleanedHex);
+  if (bytes.length < MIN_SERIALIZED_PROOF_BYTES) {
+    throw new Error(
+      `Prova serializada muito curta (${bytes.length} bytes). Uma prova AKG-MMR-v2 Borsh requer no mínimo ${MIN_SERIALIZED_PROOF_BYTES} bytes.`
+    );
+  }
+
+  return bytes;
 }
 
 /**

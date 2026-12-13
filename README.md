@@ -3,7 +3,7 @@
 > Este repositório foi consolidado no monorepo Cargo unificado [**`rafael-arkhe/arkhe-chain`**](https://github.com/rafael-arkhe/arkhe-chain) preservando o histórico Git. Todo desenvolvimento ativo continua lá:
 > - Camada Solana (`crates/`, `programs/`, `frontend/`, `bridge/`) → [`solana/`](https://github.com/rafael-arkhe/arkhe-chain/tree/main/solana)
 > - Crate de faturamento renomeada de `arkhe-core` para `arkhe-solana-billing` em [`solana/crates/arkhe-solana-billing/`](https://github.com/rafael-arkhe/arkhe-chain/tree/main/solana/crates/arkhe-solana-billing) (licença `AGPL-3.0-only` preservada)
-> - Programa Anchor `arkhe-verify` → [`solana/programs/arkhe-verify/`](https://github.com/rafael-arkhe/arkhe-chain/tree/main/solana/programs/arkhe-verify)
+> - Programa Anchor `arkhe-verify` (canônico neste repositório) → [`programs/arkhe-verify/`](./programs/arkhe-verify)
 >
 > Após o merge da consolidação, este repositório deve ser arquivado em modo somente leitura.
 

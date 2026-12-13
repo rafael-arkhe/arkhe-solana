@@ -14,10 +14,11 @@ const DEFAULT_DEVNET_RPC = 'https://api.devnet.solana.com';
 const DEFAULT_LOCALNET_RPC = 'http://127.0.0.1:8899';
 
 /**
- * Valid base58 default program ID matching `programs/arkhe-verify/src/lib.rs` (`declare_id!`).
- * Override via `VITE_ARKHE_PROGRAM_ID` in deployment environments.
+ * Canonical `arkhe_verify` Program ID matching `programs/arkhe-verify/src/lib.rs` (`declare_id!`)
+ * and `Anchor.toml` (`[programs.localnet]` / `[programs.devnet]`).
+ * Override via `VITE_ARKHE_PROGRAM_ID` in custom deployment environments.
  */
-export const DEFAULT_ARKHE_PROGRAM_ID = 'ArkheVerify11111111111111111111111111111111';
+export const DEFAULT_ARKHE_PROGRAM_ID = 'HBxaicQQ4hEUXbv4ScagBe7a9prUPUP9FpWLm2pfru5X';
 
 export function getConfiguredDevnetRpc(): string {
   const fromEnv = import.meta.env.VITE_SOLANA_RPC_URL?.trim();

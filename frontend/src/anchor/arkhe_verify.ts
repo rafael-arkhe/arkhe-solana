@@ -1,5 +1,6 @@
 
 export type ArkheVerify = {
+  address: "HBxaicQQ4hEUXbv4ScagBe7a9prUPUP9FpWLm2pfru5X";
   version: "0.1.0";
   name: "arkhe_verify";
   instructions: [
@@ -56,6 +57,7 @@ export type ArkheVerify = {
 };
 
 export const IDL: ArkheVerify = {
+  "address": "HBxaicQQ4hEUXbv4ScagBe7a9prUPUP9FpWLm2pfru5X",
   "version": "0.1.0",
   "name": "arkhe_verify",
   "instructions": [

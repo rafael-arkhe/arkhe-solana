@@ -16,6 +16,7 @@ import {
   deriveWorkPda,
   fetchWorkByPda,
   formatSolanaError,
+  parseInclusionProofInput,
   type WorkAccount,
 } from '../anchor/client';
 import { getSolanaExplorerUrl, hexToBytes, truncateAddress } from '../solana/config';
@@ -134,14 +135,16 @@ export default function ProvenanceWormgraph() {
       return;
     }
 
-    const trimmedProof = proofInput.trim();
     let proofBytes: Uint8Array;
-    if (!trimmedProof) {
-      proofBytes = new Uint8Array([0]);
-    } else if (/^(0x)?[0-9a-fA-F]+$/.test(trimmedProof) && trimmedProof.replace(/^0x/i, '').length % 2 === 0) {
-      proofBytes = hexToBytes(trimmedProof);
-    } else {
-      proofBytes = new TextEncoder().encode(trimmedProof);
+    try {
+      proofBytes = parseInclusionProofInput(proofInput);
+    } catch (err) {
+      setVerifyError(
+        err instanceof Error
+          ? err.message
+          : 'Prova de inclusão AKG-MMR-v2 inválida ou ausente.'
+      );
+      return;
     }
 
     setIsVerifying(true);
@@ -337,14 +340,15 @@ export default function ProvenanceWormgraph() {
               htmlFor="verify-proof"
               className="block text-xs font-medium text-on-surface-variant"
             >
-              Prova MMR / WormGraph (bytes em hex ou texto UTF-8)
+              Prova AKG-MMR-v2 / WormGraph (hexadecimal Borsh ou JSON)
             </label>
             <textarea
               id="verify-proof"
               rows={3}
+              required
               value={proofInput}
               onChange={(e) => setProofInput(e.target.value)}
-              placeholder="0x01020304..."
+              placeholder='{"expected_root":"...","leaf_index":0,"total_leaves":1,"hashes":[],"directions":[]} ou 0x...'
               className="w-full bg-surface-container border border-outline-variant rounded-lg px-3.5 py-2 text-sm font-code-sm text-on-surface placeholder:text-outline focus:outline-none focus:border-primary"
             />
           </div>
@@ -369,7 +373,7 @@ export default function ProvenanceWormgraph() {
           <div className="flex justify-end">
             <button
               type="submit"
-              disabled={!connected || !recordHashHex.trim() || isVerifying}
+              disabled={!connected || !recordHashHex.trim() || !proofInput.trim() || isVerifying}
               className="px-4 py-2.5 rounded-lg bg-[#7c3aed] hover:bg-[#6d28d9] disabled:opacity-50 disabled:cursor-not-allowed text-white text-xs font-medium transition-colors inline-flex items-center gap-2"
             >
               {isVerifying ? (

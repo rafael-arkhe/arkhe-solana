@@ -5,6 +5,12 @@ anchor_version = "0.30.1"
 resolution = true
 skip-lint = false
 
+[programs.localnet]
+arkhe_verify = "HBxaicQQ4hEUXbv4ScagBe7a9prUPUP9FpWLm2pfru5X"
+
+[programs.devnet]
+arkhe_verify = "HBxaicQQ4hEUXbv4ScagBe7a9prUPUP9FpWLm2pfru5X"
+
 [registry]
 url = "https://api.apr.dev"
 
