@@ -49,6 +49,57 @@ jobs:
     - name: Check format
       run: cargo fmt --all --check
 
+  anchor_build_and_test:
+    name: Anchor Program Build & Test (arkhe-verify)
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "22"
+
+      - name: Run arkhe-verify Rust unit tests
+        run: cargo test --manifest-path programs/arkhe-verify/Cargo.toml
+
+      - name: Check arkhe-verify formatting
+        run: cargo fmt --manifest-path programs/arkhe-verify/Cargo.toml --check
+
+      - name: Install Solana CLI (v1.18.26)
+        run: |
+          sh -c "$(curl -sSfL https://release.anza.xyz/v1.18.26/install)"
+          echo "$HOME/.local/share/solana/install/active_release/bin" >> "$GITHUB_PATH"
+
+      - name: Install Anchor CLI (0.30.1)
+        run: |
+          cargo install --git https://github.com/coral-xyz/anchor --tag v0.30.1 anchor-cli --locked
+          anchor --version
+
+      - name: Configure localnet wallet
+        run: |
+          mkdir -p "$HOME/.config/solana"
+          solana-keygen new --no-bip39-passphrase --silent --force --outfile "$HOME/.config/solana/id.json"
+
+      - name: Install Anchor test dependencies
+        run: yarn install --frozen-lockfile
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build Anchor program
+        run: anchor build
+
+      - name: Run unified Anchor TypeScript test suite
+        run: anchor test
+
+      - name: Run frontend Anchor client unit tests
+        working-directory: frontend
+        run: |
+          npm ci --no-audit --no-fund
+          npx vitest run src/anchor/client.test.ts
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
   pt-br-localization:
     name: "localização pt-BR"
     runs-on: ubuntu-latest

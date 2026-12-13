@@ -163,8 +163,8 @@ export default function WorkRegistrationC2Pa() {
     setIsSubmitting(true);
     try {
       const result = await executeAnchorTransaction({
-        instruction: 'anchorMemo',
-        summary: `SPL Memo (${ARKHE_MEMO_VERSION}) 0x${hashHex.slice(0, 10)}... · ${trimmedUri}`,
+        instruction: 'anchorRecord',
+        summary: `Work PDA (anchor_record) 0x${hashHex.slice(0, 10)}... · ${trimmedUri}`,
         buildTransaction: async () => {
           const { transaction } = await buildAnchorRecordTx({
             authority: effectiveAuthority,

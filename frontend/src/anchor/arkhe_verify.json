@@ -6,7 +6,7 @@
   },
   "instructions": [
     {
-      "name": "postMmrRoot",
+      "name": "initializeCheckpoint",
       "accounts": [
         {
           "name": "checkpoint",
@@ -19,9 +19,72 @@
           "isSigner": true
         },
         {
+          "name": "program",
+          "isMut": false,
+          "isSigner": false
+        },
+        {
+          "name": "programData",
+          "isMut": false,
+          "isSigner": false
+        },
+        {
           "name": "systemProgram",
           "isMut": false,
           "isSigner": false
+        }
+      ],
+      "args": []
+    },
+    {
+      "name": "proposeAuthority",
+      "accounts": [
+        {
+          "name": "checkpoint",
+          "isMut": true,
+          "isSigner": false
+        },
+        {
+          "name": "authority",
+          "isMut": false,
+          "isSigner": true
+        }
+      ],
+      "args": [
+        {
+          "name": "newAuthority",
+          "type": "publicKey"
+        }
+      ]
+    },
+    {
+      "name": "acceptAuthority",
+      "accounts": [
+        {
+          "name": "checkpoint",
+          "isMut": true,
+          "isSigner": false
+        },
+        {
+          "name": "newAuthority",
+          "isMut": false,
+          "isSigner": true
+        }
+      ],
+      "args": []
+    },
+    {
+      "name": "postMmrRoot",
+      "accounts": [
+        {
+          "name": "checkpoint",
+          "isMut": true,
+          "isSigner": false
+        },
+        {
+          "name": "authority",
+          "isMut": false,
+          "isSigner": true
         }
       ],
       "args": [
@@ -41,8 +104,53 @@
       ]
     },
     {
+      "name": "anchorRecord",
+      "accounts": [
+        {
+          "name": "work",
+          "isMut": true,
+          "isSigner": false
+        },
+        {
+          "name": "authority",
+          "isMut": true,
+          "isSigner": true
+        },
+        {
+          "name": "systemProgram",
+          "isMut": false,
+          "isSigner": false
+        }
+      ],
+      "args": [
+        {
+          "name": "recordHash",
+          "type": {
+            "array": [
+              "u8",
+              32
+            ]
+          }
+        },
+        {
+          "name": "metadataUri",
+          "type": "string"
+        }
+      ]
+    },
+    {
       "name": "settleRoyalty",
       "accounts": [
+        {
+          "name": "work",
+          "isMut": false,
+          "isSigner": false
+        },
+        {
+          "name": "receipt",
+          "isMut": true,
+          "isSigner": false
+        },
         {
           "name": "payer",
           "isMut": true,
@@ -70,6 +178,15 @@
           }
         },
         {
+          "name": "settlementId",
+          "type": {
+            "array": [
+              "u8",
+              32
+            ]
+          }
+        },
+        {
           "name": "amount",
           "type": "u64"
         }
@@ -84,6 +201,10 @@
         "fields": [
           {
             "name": "authority",
+            "type": "publicKey"
+          },
+          {
+            "name": "pendingAuthority",
             "type": "publicKey"
           },
           {
@@ -109,9 +230,143 @@
           }
         ]
       }
+    },
+    {
+      "name": "Work",
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "authority",
+            "type": "publicKey"
+          },
+          {
+            "name": "recordHash",
+            "type": {
+              "array": [
+                "u8",
+                32
+              ]
+            }
+          },
+          {
+            "name": "metadataUri",
+            "type": "string"
+          },
+          {
+            "name": "anchoredAtSlot",
+            "type": "u64"
+          },
+          {
+            "name": "bump",
+            "type": "u8"
+          }
+        ]
+      }
+    },
+    {
+      "name": "RoyaltyReceipt",
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "recordHash",
+            "type": {
+              "array": [
+                "u8",
+                32
+              ]
+            }
+          },
+          {
+            "name": "settlementId",
+            "type": {
+              "array": [
+                "u8",
+                32
+              ]
+            }
+          },
+          {
+            "name": "payer",
+            "type": "publicKey"
+          },
+          {
+            "name": "recipient",
+            "type": "publicKey"
+          },
+          {
+            "name": "amount",
+            "type": "u64"
+          },
+          {
+            "name": "settledAtSlot",
+            "type": "u64"
+          },
+          {
+            "name": "bump",
+            "type": "u8"
+          }
+        ]
+      }
     }
   ],
   "events": [
+    {
+      "name": "CheckpointInitializedEvent",
+      "fields": [
+        {
+          "name": "authority",
+          "type": "publicKey",
+          "index": false
+        },
+        {
+          "name": "slot",
+          "type": "u64",
+          "index": false
+        }
+      ]
+    },
+    {
+      "name": "AuthorityProposedEvent",
+      "fields": [
+        {
+          "name": "currentAuthority",
+          "type": "publicKey",
+          "index": false
+        },
+        {
+          "name": "pendingAuthority",
+          "type": "publicKey",
+          "index": false
+        },
+        {
+          "name": "slot",
+          "type": "u64",
+          "index": false
+        }
+      ]
+    },
+    {
+      "name": "AuthorityAcceptedEvent",
+      "fields": [
+        {
+          "name": "previousAuthority",
+          "type": "publicKey",
+          "index": false
+        },
+        {
+          "name": "newAuthority",
+          "type": "publicKey",
+          "index": false
+        },
+        {
+          "name": "slot",
+          "type": "u64",
+          "index": false
+        }
+      ]
+    },
     {
       "name": "MmrRootPostedEvent",
       "fields": [
@@ -143,10 +398,50 @@
       ]
     },
     {
+      "name": "WorkAnchoredEvent",
+      "fields": [
+        {
+          "name": "authority",
+          "type": "publicKey",
+          "index": false
+        },
+        {
+          "name": "recordHash",
+          "type": {
+            "array": [
+              "u8",
+              32
+            ]
+          },
+          "index": false
+        },
+        {
+          "name": "metadataUri",
+          "type": "string",
+          "index": false
+        },
+        {
+          "name": "slot",
+          "type": "u64",
+          "index": false
+        }
+      ]
+    },
+    {
       "name": "RoyaltySettledEvent",
       "fields": [
         {
           "name": "recordHash",
+          "type": {
+            "array": [
+              "u8",
+              32
+            ]
+          },
+          "index": false
+        },
+        {
+          "name": "settlementId",
           "type": {
             "array": [
               "u8",
@@ -186,33 +481,83 @@
     },
     {
       "code": 6001,
+      "name": "UnauthorizedUpgradeAuthority",
+      "msg": "Apenas a autoridade de atualização do programa pode inicializar o checkpoint MMR."
+    },
+    {
+      "code": 6002,
+      "name": "InvalidProgramData",
+      "msg": "Conta ProgramData inválida para o programa arkhe_verify."
+    },
+    {
+      "code": 6003,
+      "name": "InvalidPendingAuthority",
+      "msg": "Nova autoridade pendente inválida para rotação do checkpoint MMR."
+    },
+    {
+      "code": 6004,
+      "name": "NoPendingAuthority",
+      "msg": "Nenhuma autoridade pendente foi proposta para este checkpoint MMR."
+    },
+    {
+      "code": 6005,
+      "name": "UnauthorizedPendingAuthority",
+      "msg": "Apenas a autoridade pendente proposta pode aceitar a transferência."
+    },
+    {
+      "code": 6006,
       "name": "InvalidMmrRoot",
       "msg": "Raiz MMR inválida: o resumo BLAKE3 de 32 bytes não pode ser nulo."
     },
     {
-      "code": 6002,
+      "code": 6007,
       "name": "InvalidLeafCount",
       "msg": "Contagem de folhas MMR deve ser maior que zero."
     },
     {
-      "code": 6003,
+      "code": 6008,
       "name": "NonMonotonicLeafCount",
       "msg": "Contagem de folhas MMR não pode regredir em relação ao checkpoint atual."
     },
     {
-      "code": 6004,
+      "code": 6009,
+      "name": "EmptyMetadataUri",
+      "msg": "A URI de metadados C2PA não pode estar vazia."
+    },
+    {
+      "code": 6010,
+      "name": "MetadataUriTooLong",
+      "msg": "A URI de metadados C2PA excede o limite máximo de 200 bytes UTF-8."
+    },
+    {
+      "code": 6011,
+      "name": "InvalidMetadataUri",
+      "msg": "A URI de metadados C2PA contém caracteres de controle inválidos."
+    },
+    {
+      "code": 6012,
       "name": "ZeroRoyaltyAmount",
       "msg": "O valor do royalty deve ser maior que zero lamports."
     },
     {
-      "code": 6005,
+      "code": 6013,
       "name": "InvalidRecordHash",
       "msg": "Resumo BLAKE3 da obra inválido: não pode ser nulo."
     },
     {
-      "code": 6006,
+      "code": 6014,
+      "name": "InvalidSettlementId",
+      "msg": "Identificador de liquidação inválido: não pode ser nulo."
+    },
+    {
+      "code": 6015,
       "name": "InvalidRecipient",
       "msg": "Destinatário de royalty inválido."
+    },
+    {
+      "code": 6016,
+      "name": "UnauthorizedRecipient",
+      "msg": "O destinatário do royalty deve corresponder à autoridade registrada da obra."
     }
   ]
 }

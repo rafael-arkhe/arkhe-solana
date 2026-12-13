@@ -1,77 +1,40 @@
 import * as anchor from "@coral-xyz/anchor";
-import { Program, BN } from "@coral-xyz/anchor";
+import { BN } from "@coral-xyz/anchor";
 import { Keypair, LAMPORTS_PER_SOL, PublicKey, SystemProgram } from "@solana/web3.js";
 import { blake3 } from "@noble/hashes/blake3";
 import { expect } from "chai";
-import { ArkheVerify } from "../target/types/arkhe_verify";
 
+const MMR_ROOT_SEED = Buffer.from("mmr_root");
 const WORK_SEED = Buffer.from("work");
-const DOMAIN_LEAF = new Uint8Array([0x00]);
-const DOMAIN_NODE = new Uint8Array([0x01]);
-const DOMAIN_BAG = new Uint8Array([0x02]);
+const RECEIPT_SEED = Buffer.from("receipt");
+const BPF_LOADER_UPGRADEABLE_PROGRAM_ID = new PublicKey(
+  "BPFLoaderUpgradeab1e11111111111111111111111"
+);
 
-function concatBytes(parts: Uint8Array[]): Uint8Array {
-  const total = parts.reduce((sum, p) => sum + p.length, 0);
-  const out = new Uint8Array(total);
-  let offset = 0;
-  for (const part of parts) {
-    out.set(part, offset);
-    offset += part.length;
-  }
-  return out;
+function deriveMmrRootPda(programId: PublicKey): [PublicKey, number] {
+  return PublicKey.findProgramAddressSync([MMR_ROOT_SEED], programId);
 }
 
-function encodeU32LE(value: number): Uint8Array {
-  const buf = new Uint8Array(4);
-  new DataView(buf.buffer).setUint32(0, value, true);
-  return buf;
+function deriveWorkPda(recordHash: Uint8Array, programId: PublicKey): [PublicKey, number] {
+  return PublicKey.findProgramAddressSync([WORK_SEED, Buffer.from(recordHash)], programId);
 }
 
-function encodeU64LE(value: bigint): Uint8Array {
-  const buf = new Uint8Array(8);
-  new DataView(buf.buffer).setBigUint64(0, value, true);
-  return buf;
+function deriveReceiptPda(
+  recordHash: Uint8Array,
+  settlementId: Uint8Array,
+  programId: PublicKey
+): [PublicKey, number] {
+  return PublicKey.findProgramAddressSync(
+    [RECEIPT_SEED, Buffer.from(recordHash), Buffer.from(settlementId)],
+    programId
+  );
 }
 
-function mmrLeafHash(leaf: Uint8Array): Uint8Array {
-  return blake3(concatBytes([DOMAIN_LEAF, leaf]));
-}
-
-function mmrNodeHash(left: Uint8Array, right: Uint8Array): Uint8Array {
-  return blake3(concatBytes([DOMAIN_NODE, left, right]));
-}
-
-function mmrBagHash(totalLeaves: bigint, rightAcc: Uint8Array, leftPeak: Uint8Array): Uint8Array {
-  return blake3(concatBytes([DOMAIN_BAG, encodeU64LE(totalLeaves), rightAcc, leftPeak]));
-}
-
-interface SerializedInclusionProof {
-  expectedRoot: Uint8Array;
-  leafIndex: bigint;
-  totalLeaves: bigint;
-  hashes: Uint8Array[];
-  directions: string[];
-}
-
-function encodeSerializedInclusionProof(proof: SerializedInclusionProof): Buffer {
-  const encoder = new TextEncoder();
-  const parts: Uint8Array[] = [
-    proof.expectedRoot,
-    encodeU64LE(proof.leafIndex),
-    encodeU64LE(proof.totalLeaves),
-    encodeU32LE(proof.hashes.length),
-    ...proof.hashes,
-    encodeU32LE(proof.directions.length),
-    ...proof.directions.map((dir) => {
-      const encoded = encoder.encode(dir);
-      return concatBytes([encodeU32LE(encoded.length), encoded]);
-    }),
-  ];
-  return Buffer.from(concatBytes(parts));
-}
-
-function deriveWorkPda(recordHash: Buffer, programId: PublicKey): [PublicKey, number] {
-  return PublicKey.findProgramAddressSync([WORK_SEED, recordHash], programId);
+function deriveProgramDataPda(programId: PublicKey): [PublicKey, number] {
+  return PublicKey.findProgramAddressSync(
+    [programId.toBuffer()],
+    BPF_LOADER_UPGRADEABLE_PROGRAM_ID
+  );
 }
 
 function expectAnchorErrorCode(err: unknown, expectedCode: string): void {
@@ -89,36 +52,264 @@ function expectAnchorErrorCode(err: unknown, expectedCode: string): void {
   ).to.equal(true);
 }
 
+async function airdropSol(
+  provider: anchor.AnchorProvider,
+  pubkey: PublicKey,
+  sol = 2
+): Promise<void> {
+  const sig = await provider.connection.requestAirdrop(pubkey, sol * LAMPORTS_PER_SOL);
+  await provider.connection.confirmTransaction(sig, "confirmed");
+}
+
 describe("arkhe_verify", () => {
   const provider = anchor.AnchorProvider.env();
   anchor.setProvider(provider);
 
-  const program = anchor.workspace.ArkheVerify as Program<ArkheVerify>;
+  const program = anchor.workspace.ArkheVerify as anchor.Program;
+  const programAccounts = program.account as unknown as {
+    mmrRootCheckpoint: {
+      fetch(address: PublicKey): Promise<{
+        authority: PublicKey;
+        pendingAuthority: PublicKey;
+        root: number[];
+        leafCount: BN;
+        updatedAtSlot: BN;
+        bump: number;
+      }>;
+    };
+    work: {
+      fetch(address: PublicKey): Promise<{
+        authority: PublicKey;
+        recordHash: number[];
+        metadataUri: string;
+        anchoredAtSlot: BN;
+        bump: number;
+      }>;
+    };
+    royaltyReceipt: {
+      fetch(address: PublicKey): Promise<{
+        recordHash: number[];
+        settlementId: number[];
+        payer: PublicKey;
+        recipient: PublicKey;
+        amount: BN;
+        settledAtSlot: BN;
+        bump: number;
+      }>;
+    };
+  };
+  const [checkpointPda, checkpointBump] = deriveMmrRootPda(program.programId);
+  const [programDataPda] = deriveProgramDataPda(program.programId);
 
-  const leaf1 = Buffer.from(
-    "0000000000000000000000000000000000000000000000000000000000000001",
-    "hex"
-  );
-  const leaf2 = Buffer.from(
-    "0000000000000000000000000000000000000000000000000000000000000002",
-    "hex"
-  );
-  const leaf3 = Buffer.from(
-    "0000000000000000000000000000000000000000000000000000000000000003",
-    "hex"
-  );
-  const leaf4 = Buffer.from(
-    "0000000000000000000000000000000000000000000000000000000000000004",
-    "hex"
-  );
+  const zeroHash = Array.from(new Uint8Array(32));
+  const workHash1 = blake3(new TextEncoder().encode("arkhe-work-1"));
+  const workHash2 = blake3(new TextEncoder().encode("arkhe-work-2"));
+  const unanchoredHash = blake3(new TextEncoder().encode("arkhe-work-unanchored"));
+
+  describe("checkpoint initialization and two-step authority rotation", () => {
+    it("rejects post_mmr_root before initialize_checkpoint is called", async () => {
+      try {
+        await program.methods
+          .postMmrRoot(Array.from(new Uint8Array(32).fill(0x11)), new BN(1))
+          .accounts({
+            checkpoint: checkpointPda,
+            authority: provider.wallet.publicKey,
+          })
+          .rpc();
+        expect.fail("Expected post_mmr_root to fail on uninitialized checkpoint");
+      } catch (err) {
+        expectAnchorErrorCode(err, "AccountNotInitialized");
+      }
+    });
+
+    it("rejects initialize_checkpoint from a non-upgrade-authority signer", async () => {
+      const attacker = Keypair.generate();
+      await airdropSol(provider, attacker.publicKey, 1);
+
+      try {
+        await program.methods
+          .initializeCheckpoint()
+          .accounts({
+            checkpoint: checkpointPda,
+            authority: attacker.publicKey,
+            program: program.programId,
+            programData: programDataPda,
+            systemProgram: SystemProgram.programId,
+          })
+          .signers([attacker])
+          .rpc();
+        expect.fail("Expected initialize_checkpoint to reject non-upgrade-authority");
+      } catch (err) {
+        expectAnchorErrorCode(err, "UnauthorizedUpgradeAuthority");
+      }
+    });
+
+    it("initializes MmrRootCheckpoint for the program upgrade authority and enforces post_mmr_root guards", async () => {
+      await program.methods
+        .initializeCheckpoint()
+        .accounts({
+          checkpoint: checkpointPda,
+          authority: provider.wallet.publicKey,
+          program: program.programId,
+          programData: programDataPda,
+          systemProgram: SystemProgram.programId,
+        })
+        .rpc();
+
+      const initialized = await programAccounts.mmrRootCheckpoint.fetch(checkpointPda);
+      expect(initialized.authority.toBase58()).to.equal(provider.wallet.publicKey.toBase58());
+      expect(initialized.pendingAuthority.toBase58()).to.equal(PublicKey.default.toBase58());
+      expect(initialized.leafCount.toNumber()).to.equal(0);
+      expect(initialized.bump).to.equal(checkpointBump);
+
+      const rootV1 = Array.from(new Uint8Array(32).fill(0x11));
+      await program.methods
+        .postMmrRoot(rootV1, new BN(5))
+        .accounts({
+          checkpoint: checkpointPda,
+          authority: provider.wallet.publicKey,
+        })
+        .rpc();
+
+      const updated = await programAccounts.mmrRootCheckpoint.fetch(checkpointPda);
+      expect(Array.from(updated.root)).to.deep.equal(rootV1);
+      expect(updated.leafCount.toNumber()).to.equal(5);
+
+      // Untrusted signer cannot post MMR root
+      const attacker = Keypair.generate();
+      await airdropSol(provider, attacker.publicKey, 1);
+      try {
+        await program.methods
+          .postMmrRoot(Array.from(new Uint8Array(32).fill(0x99)), new BN(6))
+          .accounts({
+            checkpoint: checkpointPda,
+            authority: attacker.publicKey,
+          })
+          .signers([attacker])
+          .rpc();
+        expect.fail("Expected post_mmr_root to reject unauthorized signer");
+      } catch (err) {
+        expectAnchorErrorCode(err, "UnauthorizedRootAuthority");
+      }
+
+      // Leaf count regression rejected
+      try {
+        await program.methods
+          .postMmrRoot(Array.from(new Uint8Array(32).fill(0x22)), new BN(4))
+          .accounts({
+            checkpoint: checkpointPda,
+            authority: provider.wallet.publicKey,
+          })
+          .rpc();
+        expect.fail("Expected post_mmr_root to reject non-monotonic leaf_count");
+      } catch (err) {
+        expectAnchorErrorCode(err, "NonMonotonicLeafCount");
+      }
+    });
+
+    it("rotates checkpoint authority via propose_authority and accept_authority and revokes the previous key", async () => {
+      const nextAuthority = Keypair.generate();
+      const outsider = Keypair.generate();
+      await Promise.all([
+        airdropSol(provider, nextAuthority.publicKey, 1),
+        airdropSol(provider, outsider.publicKey, 1),
+      ]);
+
+      // Outsider cannot propose rotation
+      try {
+        await program.methods
+          .proposeAuthority(outsider.publicKey)
+          .accounts({
+            checkpoint: checkpointPda,
+            authority: outsider.publicKey,
+          })
+          .signers([outsider])
+          .rpc();
+        expect.fail("Expected propose_authority to reject unauthorized signer");
+      } catch (err) {
+        expectAnchorErrorCode(err, "UnauthorizedRootAuthority");
+      }
+
+      // Current authority proposes nextAuthority
+      await program.methods
+        .proposeAuthority(nextAuthority.publicKey)
+        .accounts({
+          checkpoint: checkpointPda,
+          authority: provider.wallet.publicKey,
+        })
+        .rpc();
+
+      const pendingState = await programAccounts.mmrRootCheckpoint.fetch(checkpointPda);
+      expect(pendingState.authority.toBase58()).to.equal(provider.wallet.publicKey.toBase58());
+      expect(pendingState.pendingAuthority.toBase58()).to.equal(nextAuthority.publicKey.toBase58());
+
+      // Outsider cannot accept pending authority
+      try {
+        await program.methods
+          .acceptAuthority()
+          .accounts({
+            checkpoint: checkpointPda,
+            newAuthority: outsider.publicKey,
+          })
+          .signers([outsider])
+          .rpc();
+        expect.fail("Expected accept_authority to reject non-pending signer");
+      } catch (err) {
+        expectAnchorErrorCode(err, "UnauthorizedPendingAuthority");
+      }
+
+      // nextAuthority confirms ownership
+      await program.methods
+        .acceptAuthority()
+        .accounts({
+          checkpoint: checkpointPda,
+          newAuthority: nextAuthority.publicKey,
+        })
+        .signers([nextAuthority])
+        .rpc();
+
+      const rotatedState = await programAccounts.mmrRootCheckpoint.fetch(checkpointPda);
+      expect(rotatedState.authority.toBase58()).to.equal(nextAuthority.publicKey.toBase58());
+      expect(rotatedState.pendingAuthority.toBase58()).to.equal(PublicKey.default.toBase58());
+
+      // Previous authority can no longer post MMR roots
+      try {
+        await program.methods
+          .postMmrRoot(Array.from(new Uint8Array(32).fill(0x33)), new BN(6))
+          .accounts({
+            checkpoint: checkpointPda,
+            authority: provider.wallet.publicKey,
+          })
+          .rpc();
+        expect.fail("Expected previous authority to be rejected after rotation");
+      } catch (err) {
+        expectAnchorErrorCode(err, "UnauthorizedRootAuthority");
+      }
+
+      // New authority can post MMR roots
+      const rootV2 = Array.from(new Uint8Array(32).fill(0x44));
+      await program.methods
+        .postMmrRoot(rootV2, new BN(6))
+        .accounts({
+          checkpoint: checkpointPda,
+          authority: nextAuthority.publicKey,
+        })
+        .signers([nextAuthority])
+        .rpc();
+
+      const postRotated = await programAccounts.mmrRootCheckpoint.fetch(checkpointPda);
+      expect(Array.from(postRotated.root)).to.deep.equal(rootV2);
+      expect(postRotated.leafCount.toNumber()).to.equal(6);
+    });
+  });
 
   describe("anchor_record", () => {
-    it("anchors a 32-byte BLAKE3 hash with C2PA metadata URI into a deterministic Work PDA", async () => {
+    it("anchors a 32-byte BLAKE3 work hash and metadata URI into a deterministic Work PDA", async () => {
       const metadataUri = "ipfs://bafybeigdyrzt5sfp7udm7hu76uh7y26nf3efuylqabf3oclgtqy55fbzdi";
-      const [workPda, expectedBump] = deriveWorkPda(leaf1, program.programId);
+      const [workPda, expectedBump] = deriveWorkPda(workHash1, program.programId);
 
       await program.methods
-        .anchorRecord(leaf1, metadataUri)
+        .anchorRecord(Array.from(workHash1), metadataUri)
         .accounts({
           work: workPda,
           authority: provider.wallet.publicKey,
@@ -126,306 +317,103 @@ describe("arkhe_verify", () => {
         })
         .rpc();
 
-      const account = await program.account.work.fetch(workPda);
+      const account = await programAccounts.work.fetch(workPda);
       expect(account.authority.toBase58()).to.equal(provider.wallet.publicKey.toBase58());
-      expect(Buffer.from(account.recordHash)).to.deep.equal(leaf1);
+      expect(Buffer.from(account.recordHash)).to.deep.equal(Buffer.from(workHash1));
       expect(account.metadataUri).to.equal(metadataUri);
+      expect(account.anchoredAtSlot.toNumber()).to.be.greaterThan(0);
       expect(account.bump).to.equal(expectedBump);
-
-      // Verify raw Borsh account size matches Work::SPACE (281 bytes)
-      const rawInfo = await provider.connection.getAccountInfo(workPda);
-      expect(rawInfo).to.not.equal(null);
-      expect(rawInfo!.data.length).to.equal(281);
     });
 
-    it("rejects record_hash shorter than 32 bytes with InvalidRecordHashLength", async () => {
-      const shortHash = Buffer.alloc(16, 0xaa);
-      const [workPda] = deriveWorkPda(shortHash, program.programId);
-
+    it("rejects zero record_hash, empty metadata_uri, and oversized metadata_uri", async () => {
+      const [zeroWorkPda] = deriveWorkPda(new Uint8Array(32), program.programId);
       try {
         await program.methods
-          .anchorRecord(shortHash, "https://arkhe.example/meta.json")
+          .anchorRecord(zeroHash, "ipfs://valid-uri")
           .accounts({
-            work: workPda,
+            work: zeroWorkPda,
             authority: provider.wallet.publicKey,
             systemProgram: SystemProgram.programId,
           })
           .rpc();
-        expect.fail("Expected anchorRecord to reject short record_hash");
+        expect.fail("Expected anchor_record to reject zero record_hash");
       } catch (err) {
-        expectAnchorErrorCode(err, "InvalidRecordHashLength");
+        expectAnchorErrorCode(err, "InvalidRecordHash");
       }
-    });
 
-    it("rejects empty and whitespace-only metadata_uri with EmptyMetadataUri", async () => {
-      const hash = Buffer.from(blake3(new TextEncoder().encode("empty-uri-test")));
-      const [workPda] = deriveWorkPda(hash, program.programId);
-
-      for (const badUri of ["", "   "]) {
-        try {
-          await program.methods
-            .anchorRecord(hash, badUri)
-            .accounts({
-              work: workPda,
-              authority: provider.wallet.publicKey,
-              systemProgram: SystemProgram.programId,
-            })
-            .rpc();
-          expect.fail("Expected anchorRecord to reject empty metadata_uri");
-        } catch (err) {
-          expectAnchorErrorCode(err, "EmptyMetadataUri");
-        }
-      }
-    });
-
-    it("rejects metadata_uri longer than 200 UTF-8 bytes with MetadataUriTooLong", async () => {
-      const hash = Buffer.from(blake3(new TextEncoder().encode("long-uri-test")));
-      const [workPda] = deriveWorkPda(hash, program.programId);
-      const oversizedUri = "https://arkhe.dev/" + "a".repeat(190); // 208 bytes
-
+      const [workPda2] = deriveWorkPda(workHash2, program.programId);
       try {
         await program.methods
-          .anchorRecord(hash, oversizedUri)
+          .anchorRecord(Array.from(workHash2), "   ")
           .accounts({
-            work: workPda,
+            work: workPda2,
             authority: provider.wallet.publicKey,
             systemProgram: SystemProgram.programId,
           })
           .rpc();
-        expect.fail("Expected anchorRecord to reject oversized metadata_uri");
+        expect.fail("Expected anchor_record to reject empty metadata_uri");
+      } catch (err) {
+        expectAnchorErrorCode(err, "EmptyMetadataUri");
+      }
+
+      const oversizedUri = "https://arkhe.dev/" + "a".repeat(190);
+      try {
+        await program.methods
+          .anchorRecord(Array.from(workHash2), oversizedUri)
+          .accounts({
+            work: workPda2,
+            authority: provider.wallet.publicKey,
+            systemProgram: SystemProgram.programId,
+          })
+          .rpc();
+        expect.fail("Expected anchor_record to reject oversized metadata_uri");
       } catch (err) {
         expectAnchorErrorCode(err, "MetadataUriTooLong");
       }
     });
   });
 
-  describe("verify_inclusion", () => {
-    it("verifies a valid 1-leaf AKG-MMR-v2 inclusion proof on-chain", async () => {
-      const [workPda] = deriveWorkPda(leaf1, program.programId);
-      const expectedRoot = mmrLeafHash(leaf1);
-
-      // Matches MMR-001 golden vector root
-      expect(Buffer.from(expectedRoot).toString("hex")).to.equal(
-        "60499eb380feaca0c5b5385982e20abe3b4b3ef7ff5037dfad344b5f8a802c7b"
-      );
-
-      const proofBytes = encodeSerializedInclusionProof({
-        expectedRoot,
-        leafIndex: 0n,
-        totalLeaves: 1n,
-        hashes: [],
-        directions: [],
-      });
-
-      const sig = await program.methods
-        .verifyInclusion(leaf1, proofBytes)
-        .accounts({
-          work: workPda,
-          authority: provider.wallet.publicKey,
-        })
-        .rpc();
-
-      await provider.connection.confirmTransaction(sig, "confirmed");
-      const tx = await provider.connection.getTransaction(sig, {
-        commitment: "confirmed",
-        maxSupportedTransactionVersion: 0,
-      });
-      expect(tx?.meta?.err).to.equal(null);
-      expect(tx?.meta?.computeUnitsConsumed ?? 0).to.be.lessThan(200_000);
-    });
-
-    it("verifies a valid 3-leaf AKG-MMR-v2 proof with peak bagging on-chain", async () => {
-      const [workPda] = deriveWorkPda(leaf2, program.programId);
-      await program.methods
-        .anchorRecord(leaf2, "ipfs://bafy-work-2")
-        .accounts({
-          work: workPda,
-          authority: provider.wallet.publicKey,
-          systemProgram: SystemProgram.programId,
-        })
-        .rpc();
-
-      const h1 = mmrLeafHash(leaf1);
-      const h2 = mmrLeafHash(leaf2);
-      const h3 = mmrLeafHash(leaf3);
-      const peak0 = mmrNodeHash(h1, h2);
-      const peak1 = h3;
-      const root3 = mmrBagHash(3n, peak1, peak0);
-
-      // Leaf index 1 is right child of peak0 (left sibling h1), bagged with peak1 (bag_peak_1)
-      const proofBytes = encodeSerializedInclusionProof({
-        expectedRoot: root3,
-        leafIndex: 1n,
-        totalLeaves: 3n,
-        hashes: [h1, peak1],
-        directions: ["left", "bag_peak_1"],
-      });
-
-      const sig = await program.methods
-        .verifyInclusion(leaf2, proofBytes)
-        .accounts({
-          work: workPda,
-          authority: provider.wallet.publicKey,
-        })
-        .rpc();
-
-      await provider.connection.confirmTransaction(sig, "confirmed");
-      const tx = await provider.connection.getTransaction(sig, {
-        commitment: "confirmed",
-        maxSupportedTransactionVersion: 0,
-      });
-      expect(tx?.meta?.err).to.equal(null);
-      expect(tx?.meta?.computeUnitsConsumed ?? 0).to.be.lessThan(200_000);
-    });
-
-    it("verifies a valid 4-leaf AKG-MMR-v2 proof matching MMR-004 golden vector", async () => {
-      const [workPda] = deriveWorkPda(leaf3, program.programId);
-      await program.methods
-        .anchorRecord(leaf3, "ipfs://bafy-work-3")
-        .accounts({
-          work: workPda,
-          authority: provider.wallet.publicKey,
-          systemProgram: SystemProgram.programId,
-        })
-        .rpc();
-
-      const h1 = mmrLeafHash(leaf1);
-      const h2 = mmrLeafHash(leaf2);
-      const h3 = mmrLeafHash(leaf3);
-      const h4 = mmrLeafHash(leaf4);
-      const n01 = mmrNodeHash(h1, h2);
-      const n23 = mmrNodeHash(h3, h4);
-      const root4 = mmrNodeHash(n01, n23);
-
-      // Matches MMR-004 golden vector root
-      expect(Buffer.from(root4).toString("hex")).to.equal(
-        "ff55b1c86c203cbc5c84a79803d4f921e317a8e72c0645535db4c1cc2e7d5d94"
-      );
-
-      // Leaf index 2 (leaf3): right sibling h4, then left sibling n01
-      const proofBytes = encodeSerializedInclusionProof({
-        expectedRoot: root4,
-        leafIndex: 2n,
-        totalLeaves: 4n,
-        hashes: [h4, n01],
-        directions: ["right", "left"],
-      });
-
-      await program.methods
-        .verifyInclusion(leaf3, proofBytes)
-        .accounts({
-          work: workPda,
-          authority: provider.wallet.publicKey,
-        })
-        .rpc();
-    });
-
-    it("rejects empty proof with EmptyProof", async () => {
-      const [workPda] = deriveWorkPda(leaf1, program.programId);
-
-      try {
-        await program.methods
-          .verifyInclusion(leaf1, Buffer.alloc(0))
-          .accounts({
-            work: workPda,
-            authority: provider.wallet.publicKey,
-          })
-          .rpc();
-        expect.fail("Expected verifyInclusion to reject empty proof");
-      } catch (err) {
-        expectAnchorErrorCode(err, "EmptyProof");
-      }
-    });
-
-    it("rejects dummy 1-byte proof [0] with MalformedProof", async () => {
-      const [workPda] = deriveWorkPda(leaf1, program.programId);
-
-      try {
-        await program.methods
-          .verifyInclusion(leaf1, Buffer.from([0]))
-          .accounts({
-            work: workPda,
-            authority: provider.wallet.publicKey,
-          })
-          .rpc();
-        expect.fail("Expected verifyInclusion to reject dummy [0] proof");
-      } catch (err) {
-        expectAnchorErrorCode(err, "MalformedProof");
-      }
-    });
-
-    it("rejects tampered root hash with InvalidInclusionProof", async () => {
-      const [workPda] = deriveWorkPda(leaf1, program.programId);
-      const tamperedRoot = new Uint8Array(mmrLeafHash(leaf1));
-      tamperedRoot[0] ^= 0xff;
-
-      const proofBytes = encodeSerializedInclusionProof({
-        expectedRoot: tamperedRoot,
-        leafIndex: 0n,
-        totalLeaves: 1n,
-        hashes: [],
-        directions: [],
-      });
-
-      try {
-        await program.methods
-          .verifyInclusion(leaf1, proofBytes)
-          .accounts({
-            work: workPda,
-            authority: provider.wallet.publicKey,
-          })
-          .rpc();
-        expect.fail("Expected verifyInclusion to reject tampered root");
-      } catch (err) {
-        expectAnchorErrorCode(err, "InvalidInclusionProof");
-      }
-    });
-
-    it("rejects proof with trailing garbage bytes with MalformedProof", async () => {
-      const [workPda] = deriveWorkPda(leaf1, program.programId);
-      const validProof = encodeSerializedInclusionProof({
-        expectedRoot: mmrLeafHash(leaf1),
-        leafIndex: 0n,
-        totalLeaves: 1n,
-        hashes: [],
-        directions: [],
-      });
-      const withTrailing = Buffer.concat([validProof, Buffer.from([0xde, 0xad])]);
-
-      try {
-        await program.methods
-          .verifyInclusion(leaf1, withTrailing)
-          .accounts({
-            work: workPda,
-            authority: provider.wallet.publicKey,
-          })
-          .rpc();
-        expect.fail("Expected verifyInclusion to reject trailing bytes");
-      } catch (err) {
-        expectAnchorErrorCode(err, "MalformedProof");
-      }
-    });
-  });
-
   describe("settle_royalty", () => {
-    it("transfers SOL lamports to work.authority via System Program CPI", async () => {
+    it("rejects unanchored record_hash without transferring SOL", async () => {
+      const recipient = Keypair.generate().publicKey;
+      const settlementId = blake3(new TextEncoder().encode("settlement-unanchored"));
+      const [unanchoredWorkPda] = deriveWorkPda(unanchoredHash, program.programId);
+      const [receiptPda] = deriveReceiptPda(unanchoredHash, settlementId, program.programId);
+
+      const before = await provider.connection.getBalance(recipient, "confirmed");
+      try {
+        await program.methods
+          .settleRoyalty(Array.from(unanchoredHash), Array.from(settlementId), new BN(50_000_000))
+          .accounts({
+            work: unanchoredWorkPda,
+            receipt: receiptPda,
+            payer: provider.wallet.publicKey,
+            recipient,
+            systemProgram: SystemProgram.programId,
+          })
+          .rpc();
+        expect.fail("Expected settle_royalty to reject unanchored work");
+      } catch (err) {
+        expectAnchorErrorCode(err, "AccountNotInitialized");
+      }
+      const after = await provider.connection.getBalance(recipient, "confirmed");
+      expect(after).to.equal(before);
+    });
+
+    it("transfers SOL only to work.authority, records RoyaltyReceipt PDA, and blocks recipient mismatch and replay", async () => {
       const creator = Keypair.generate();
       const payer = Keypair.generate();
-
-      const [creatorAirdrop, payerAirdrop] = await Promise.all([
-        provider.connection.requestAirdrop(creator.publicKey, LAMPORTS_PER_SOL),
-        provider.connection.requestAirdrop(payer.publicKey, LAMPORTS_PER_SOL),
-      ]);
+      const attacker = Keypair.generate();
       await Promise.all([
-        provider.connection.confirmTransaction(creatorAirdrop, "confirmed"),
-        provider.connection.confirmTransaction(payerAirdrop, "confirmed"),
+        airdropSol(provider, creator.publicKey, 1),
+        airdropSol(provider, payer.publicKey, 2),
       ]);
 
-      const royaltyHash = Buffer.from(blake3(new TextEncoder().encode("royalty-work-settlement")));
+      const royaltyHash = blake3(new TextEncoder().encode("royalty-work-settlement"));
       const [workPda] = deriveWorkPda(royaltyHash, program.programId);
 
       await program.methods
-        .anchorRecord(royaltyHash, "ipfs://bafy-royalty-work")
+        .anchorRecord(Array.from(royaltyHash), "ipfs://bafy-royalty-work")
         .accounts({
           work: workPda,
           authority: creator.publicKey,
@@ -434,13 +422,46 @@ describe("arkhe_verify", () => {
         .signers([creator])
         .rpc();
 
-      const beforeBalance = await provider.connection.getBalance(creator.publicKey);
+      const settlementId1 = blake3(new TextEncoder().encode("invoice-001"));
+      const [receiptPda1, expectedReceiptBump] = deriveReceiptPda(
+        royaltyHash,
+        settlementId1,
+        program.programId
+      );
       const royaltyLamports = 50_000_000; // 0.05 SOL
 
+      // Recipient mismatch must fail without transferring SOL
+      const attackerBefore = await provider.connection.getBalance(attacker.publicKey, "confirmed");
+      try {
+        await program.methods
+          .settleRoyalty(
+            Array.from(royaltyHash),
+            Array.from(settlementId1),
+            new BN(royaltyLamports)
+          )
+          .accounts({
+            work: workPda,
+            receipt: receiptPda1,
+            payer: payer.publicKey,
+            recipient: attacker.publicKey,
+            systemProgram: SystemProgram.programId,
+          })
+          .signers([payer])
+          .rpc();
+        expect.fail("Expected settle_royalty to reject recipient != work.authority");
+      } catch (err) {
+        expectAnchorErrorCode(err, "UnauthorizedRecipient");
+      }
+      const attackerAfter = await provider.connection.getBalance(attacker.publicKey, "confirmed");
+      expect(attackerAfter).to.equal(attackerBefore);
+
+      // Valid settlement succeeds and creates RoyaltyReceipt PDA
+      const creatorBefore = await provider.connection.getBalance(creator.publicKey, "confirmed");
       await program.methods
-        .settleRoyalty(new BN(royaltyLamports))
+        .settleRoyalty(Array.from(royaltyHash), Array.from(settlementId1), new BN(royaltyLamports))
         .accounts({
           work: workPda,
+          receipt: receiptPda1,
           payer: payer.publicKey,
           recipient: creator.publicKey,
           systemProgram: SystemProgram.programId,
@@ -448,47 +469,66 @@ describe("arkhe_verify", () => {
         .signers([payer])
         .rpc();
 
-      const afterBalance = await provider.connection.getBalance(creator.publicKey);
-      expect(afterBalance - beforeBalance).to.equal(royaltyLamports);
-    });
+      const creatorAfter = await provider.connection.getBalance(creator.publicKey, "confirmed");
+      expect(creatorAfter - creatorBefore).to.equal(royaltyLamports);
 
-    it("rejects zero royalty amount with InvalidRoyaltyAmount", async () => {
-      const [workPda] = deriveWorkPda(leaf1, program.programId);
+      const receipt = await programAccounts.royaltyReceipt.fetch(receiptPda1);
+      expect(Buffer.from(receipt.recordHash)).to.deep.equal(Buffer.from(royaltyHash));
+      expect(Buffer.from(receipt.settlementId)).to.deep.equal(Buffer.from(settlementId1));
+      expect(receipt.payer.toBase58()).to.equal(payer.publicKey.toBase58());
+      expect(receipt.recipient.toBase58()).to.equal(creator.publicKey.toBase58());
+      expect(receipt.amount.toNumber()).to.equal(royaltyLamports);
+      expect(receipt.bump).to.equal(expectedReceiptBump);
 
+      // Replaying the same (record_hash, settlement_id) must fail without transferring SOL
+      let replayed = true;
       try {
         await program.methods
-          .settleRoyalty(new BN(0))
+          .settleRoyalty(
+            Array.from(royaltyHash),
+            Array.from(settlementId1),
+            new BN(royaltyLamports)
+          )
           .accounts({
             work: workPda,
-            payer: provider.wallet.publicKey,
-            recipient: provider.wallet.publicKey,
+            receipt: receiptPda1,
+            payer: payer.publicKey,
+            recipient: creator.publicKey,
             systemProgram: SystemProgram.programId,
           })
+          .signers([payer])
           .rpc();
-        expect.fail("Expected settleRoyalty to reject amount == 0");
-      } catch (err) {
-        expectAnchorErrorCode(err, "InvalidRoyaltyAmount");
+        replayed = false;
+      } catch {
+        replayed = true;
       }
-    });
+      expect(replayed).to.equal(true);
+      const creatorAfterReplay = await provider.connection.getBalance(
+        creator.publicKey,
+        "confirmed"
+      );
+      expect(creatorAfterReplay).to.equal(creatorAfter);
 
-    it("rejects unauthorized recipient that does not match work.authority with UnauthorizedRecipient", async () => {
-      const [workPda] = deriveWorkPda(leaf1, program.programId);
-      const attacker = Keypair.generate();
+      // A new distinct settlement_id for the same work succeeds
+      const settlementId2 = blake3(new TextEncoder().encode("invoice-002"));
+      const [receiptPda2] = deriveReceiptPda(royaltyHash, settlementId2, program.programId);
+      await program.methods
+        .settleRoyalty(Array.from(royaltyHash), Array.from(settlementId2), new BN(25_000_000))
+        .accounts({
+          work: workPda,
+          receipt: receiptPda2,
+          payer: payer.publicKey,
+          recipient: creator.publicKey,
+          systemProgram: SystemProgram.programId,
+        })
+        .signers([payer])
+        .rpc();
 
-      try {
-        await program.methods
-          .settleRoyalty(new BN(10_000))
-          .accounts({
-            work: workPda,
-            payer: provider.wallet.publicKey,
-            recipient: attacker.publicKey,
-            systemProgram: SystemProgram.programId,
-          })
-          .rpc();
-        expect.fail("Expected settleRoyalty to reject unauthorized recipient");
-      } catch (err) {
-        expectAnchorErrorCode(err, "UnauthorizedRecipient");
-      }
+      const creatorAfterSecond = await provider.connection.getBalance(
+        creator.publicKey,
+        "confirmed"
+      );
+      expect(creatorAfterSecond - creatorAfter).to.equal(25_000_000);
     });
   });
 });

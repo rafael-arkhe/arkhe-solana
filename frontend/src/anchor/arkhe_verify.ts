@@ -2,6 +2,24 @@ import idlJson from './arkhe_verify.json';
 
 export type IdlFieldType = 'publicKey' | 'u64' | 'u8' | 'bytes' | 'string' | { array: ['u8', 32] };
 
+export type ArkheIdlInstructionName =
+  | 'initializeCheckpoint'
+  | 'proposeAuthority'
+  | 'acceptAuthority'
+  | 'postMmrRoot'
+  | 'anchorRecord'
+  | 'settleRoyalty';
+
+export type ArkheIdlAccountName = 'MmrRootCheckpoint' | 'Work' | 'RoyaltyReceipt';
+
+export type ArkheIdlEventName =
+  | 'CheckpointInitializedEvent'
+  | 'AuthorityProposedEvent'
+  | 'AuthorityAcceptedEvent'
+  | 'MmrRootPostedEvent'
+  | 'WorkAnchoredEvent'
+  | 'RoyaltySettledEvent';
+
 export type ArkheVerify = {
   version: '0.1.0';
   name: 'arkhe_verify';
@@ -9,7 +27,7 @@ export type ArkheVerify = {
     address: string;
   };
   instructions: Array<{
-    name: 'postMmrRoot' | 'settleRoyalty';
+    name: ArkheIdlInstructionName;
     accounts: Array<{
       name: string;
       isMut: boolean;
@@ -21,7 +39,7 @@ export type ArkheVerify = {
     }>;
   }>;
   accounts: Array<{
-    name: 'MmrRootCheckpoint';
+    name: ArkheIdlAccountName;
     type: {
       kind: 'struct';
       fields: Array<{
@@ -31,7 +49,7 @@ export type ArkheVerify = {
     };
   }>;
   events: Array<{
-    name: 'MmrRootPostedEvent' | 'RoyaltySettledEvent';
+    name: ArkheIdlEventName;
     fields: Array<{
       name: string;
       type: IdlFieldType;
