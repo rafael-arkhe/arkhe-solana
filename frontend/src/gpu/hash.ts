@@ -43,7 +43,7 @@ export async function computeHash(data: Uint8Array): Promise<{ hash: Uint8Array;
     try {
       hash = await computeHashWebGPU(data);
     } catch (e) {
-      console.warn("WebGPU hashing failed, falling back to WASM", e);
+      console.warn('Falha no hash via WebGPU; alternando para WASM.', e);
       hash = await computeHashWasm(data);
     }
   } else if (backend === 'wasm') {

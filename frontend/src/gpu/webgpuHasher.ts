@@ -127,7 +127,7 @@ export class WebGPUHasher {
   private async ensureResources(): Promise<PooledResources> {
     const gpu = await initWebGPU();
     if (!gpu) {
-      throw new Error('WebGPU not available');
+      throw new Error('WebGPU não disponível neste navegador.');
     }
 
     const { device } = gpu;

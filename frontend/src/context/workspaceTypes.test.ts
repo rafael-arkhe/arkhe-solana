@@ -12,7 +12,7 @@ describe('workspaceTypes helpers and initial state', () => {
     expect(
       formatShortHash('8f4a7b2c91d0e3f5a6b8c4d2e1f0a9b8c7d6e5f4a3b2c1d0e9f8a7b6c5d492c1'),
     ).toBe('8f4a...92c1');
-    expect(formatMmrLeaf(40192)).toBe('#40,192');
+    expect(formatMmrLeaf(40192)).toBe('#40.192');
     expect(formatUsdc(142.8)).toBe('+142.80 USDC');
   });
 
