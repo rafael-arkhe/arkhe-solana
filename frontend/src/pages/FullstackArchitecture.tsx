@@ -64,7 +64,7 @@ export default function FullstackArchitecture() {
             <span>Slot Atual (getSlot)</span>
           </div>
           <p className="font-code-lg text-lg font-semibold tabular-nums text-on-surface mt-2">
-            {telemetry.slot !== null ? telemetry.slot.toLocaleString('en-US') : '—'}
+            {telemetry.slot !== null ? telemetry.slot.toLocaleString('pt-BR') : '—'}
           </p>
           <p className="text-[11px] text-outline mt-1">Compromisso: confirmed</p>
         </div>

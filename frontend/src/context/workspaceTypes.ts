@@ -286,7 +286,7 @@ export function formatShortHash(hex: string): string {
 }
 
 export function formatMmrLeaf(leaf: number): string {
-  return `#${leaf.toLocaleString('en-US')}`;
+  return `#${leaf.toLocaleString('pt-BR')}`;
 }
 
 export function formatUsdc(amount: number): string {

@@ -228,7 +228,7 @@ export default function RoyaltiesSolanaBlinks() {
               <span>Montante codificado (u64 lamports):</span>
             </span>
             <code className="font-code-sm tabular-nums text-secondary-fixed">
-              {lamportsPreview.toLocaleString('en-US')} lamports
+              {lamportsPreview.toLocaleString('pt-BR')} lamports
             </code>
           </div>
 
