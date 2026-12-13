@@ -6,7 +6,7 @@ A arquitetura do Arkhe é composta por uma abordagem híbrida que separa a verif
 
 ## Camada de Liquidação (Solana)
 
-A Solana é a camada primária de liquidação. O programa `arkhe-verify` (Anchor) verifica provas de inclusão de Merkle Mountain Range (MMR) provenientes do `WormGraph`. Os royalties são executados utilizando Token Extensions (Transfer Hooks) e integrados a gateways de pagamento como o Pay.sh. Essa camada de liquidação é otimizada para finalidade em menos de um segundo e taxas de transação muito baixas, tornando-a ideal para microrroyalties. Ela utiliza x402 e MPP para viabilizar pagamentos HTTP máquina-a-máquina padronizados.
+A Solana é a camada primária de liquidação, verificando provas de inclusão de Merkle Mountain Range (MMR) provenientes do `WormGraph`. Os royalties são executados utilizando Token Extensions (Transfer Hooks) e integrados a gateways de pagamento como o Pay.sh. Essa camada de liquidação é otimizada para finalidade em menos de um segundo e taxas de transação muito baixas, tornando-a ideal para microrroyalties. Ela utiliza x402 e MPP para viabilizar pagamentos HTTP máquina-a-máquina padronizados.
 
 **Mitigação de `sol_blake3`:** Como a chamada de sistema `sol_blake3` ainda não está ativa na mainnet da Solana, o Arkhe utiliza um fallback controlado por feature gate para `SHA-256` ou executa em L2s customizadas (como a SOON Network) e no `solana-test-validator` para testes locais.
 

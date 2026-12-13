@@ -7,7 +7,7 @@ Arkhe's architecture is composed of a hybrid approach that separates provenance 
 
 ## Settlement Layer (Solana)
 
-Solana is the primary settlement layer. The `arkhe-verify` (Anchor) program verifies Merkle Mountain Range (MMR) inclusion proofs coming from WormGraph. Royalties are executed using Token Extensions (Transfer Hooks) and integrated with payment gateways such as Pay.sh. This settlement layer is optimized for sub-second finality and very low transaction fees, making it ideal for micro-royalties. It leverages x402 and MPP to facilitate standard HTTP machine-to-machine payments.
+Solana is the primary settlement layer, verifying Merkle Mountain Range (MMR) inclusion proofs coming from WormGraph. Royalties are executed using Token Extensions (Transfer Hooks) and integrated with payment gateways such as Pay.sh. This settlement layer is optimized for sub-second finality and very low transaction fees, making it ideal for micro-royalties. It leverages x402 and MPP to facilitate standard HTTP machine-to-machine payments.
 
 **sol_blake3 Mitigation:** Since the `sol_blake3` system call is not yet active on the Solana mainnet, Arkhe uses a feature-gated fallback to `SHA-256` or runs on custom L2s (such as the SOON Network) and the `solana-test-validator` for local testing.
 

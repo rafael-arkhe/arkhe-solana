@@ -17,13 +17,15 @@ env:
 
 jobs:
   zero-byte-guard:
-    name: Zero-Byte File Guard
+    name: Repository Hygiene & Zero-Byte Guard
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Run zero-byte file guard
         run: python3 tools/scripts/check_zero_byte_files.py
+      - name: Run repository hygiene guard
+        run: python3 tools/scripts/check_repo_hygiene.py
 
   ptbr-hygiene:
     name: pt-BR Hygiene Baseline Check

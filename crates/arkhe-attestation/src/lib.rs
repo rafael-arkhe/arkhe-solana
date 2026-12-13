@@ -9,11 +9,23 @@
 //!   - Dual-hash SHA-256 + BLAKE3 verificado em AMBAS as direcções.
 //!   - Fail-closed: sem freshness.json, claims de código ficam compromised.
 
+pub mod envelope;
 pub mod graph;
 pub mod hash;
 pub mod junit;
+pub mod pqc;
 pub mod types;
 
+pub use envelope::{
+    decode_and_verify_receipt_envelope, dual_hash_digest, issue_attestation_envelope,
+    verify_attestation_envelope, verify_attestation_envelope_default, verify_receipt_envelope,
+    EnvelopeError, Fips204Context, MmrProofRef, ReceiptEnvelope, SuiteId, SuitePolicy,
+    RECEIPT_ENVELOPE_VERSION_V1,
+};
 pub use graph::{build_graph, detect_cycles, propagate_compromised};
 pub use hash::{aggregate_hash, compute_source_hashes};
+pub use pqc::{
+    encode_akg_cbor_v1, verify_attestation_pqc, verify_mldsa65_strict, MLDSA65_PK_LEN,
+    MLDSA65_SIG_LEN,
+};
 pub use types::{Claim, ClaimStatus, DualHash, Freshness, GateDecision};
