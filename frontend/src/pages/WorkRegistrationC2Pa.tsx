@@ -9,17 +9,30 @@ import {
   AlertCircle,
   CheckCircle2,
   Send,
+  ExternalLink,
 } from 'lucide-react';
 import { computeHash } from '../gpu/hash';
-import { buildAnchorRecordTx, deriveWorkPda } from '../anchor/client';
-import { bytesToHex, getArkheProgramId } from '../solana/config';
+import {
+  ARKHE_MEMO_VERSION,
+  MAX_METADATA_URI_BYTES,
+  MAX_SPL_MEMO_BYTES,
+  SOLANA_TX_PACKET_LIMIT_BYTES,
+  buildAnchorRecordTx,
+  encodeArkheMemoPayload,
+} from '../anchor/client';
+import {
+  SPL_MEMO_PROGRAM_ID,
+  bytesToHex,
+  getSolanaExplorerUrl,
+  truncateAddress,
+} from '../solana/config';
 import { useSolanaWorkspace } from '../solana/SolanaWorkspaceContext';
 import { ActivityFeedPanel } from '../components/ActivityFeedPanel';
 import { ConnectWalletBanner } from '../components/WalletPromptBanner';
 
 export default function WorkRegistrationC2Pa() {
   const { connected, publicKey } = useWallet();
-  const { executeAnchorTransaction } = useSolanaWorkspace();
+  const { works, network, executeAnchorTransaction } = useSolanaWorkspace();
 
   const [selectedFileName, setSelectedFileName] = useState<string | null>(null);
   const [selectedFileSize, setSelectedFileSize] = useState<number | null>(null);
@@ -37,15 +50,27 @@ export default function WorkRegistrationC2Pa() {
 
   const hashHex = useMemo(() => (hashBytes ? bytesToHex(hashBytes) : ''), [hashBytes]);
 
-  const derivedPda = useMemo(() => {
-    if (!hashBytes) return null;
+  const memoPreview = useMemo(() => {
+    if (!hashBytes || !publicKey || !metadataUri.trim()) return null;
     try {
-      const [pda, bump] = deriveWorkPda(hashBytes, getArkheProgramId());
-      return { address: pda.toBase58(), bump };
-    } catch {
-      return null;
+      const encoded = encodeArkheMemoPayload({
+        authority: publicKey,
+        recordHash: hashBytes,
+        metadataUri,
+      });
+      return {
+        bytesLength: encoded.bytes.byteLength,
+        serialized: encoded.serialized,
+        error: null as string | null,
+      };
+    } catch (err) {
+      return {
+        bytesLength: 0,
+        serialized: '',
+        error: err instanceof Error ? err.message : 'Payload SPL Memo inválido.',
+      };
     }
-  }, [hashBytes]);
+  }, [hashBytes, publicKey, metadataUri]);
 
   const runHash = async (bytes: Uint8Array, label: string) => {
     setIsHashing(true);
@@ -89,7 +114,7 @@ export default function WorkRegistrationC2Pa() {
     setLastSignature(null);
 
     if (!connected || !publicKey) {
-      setSubmitError('Conecte sua carteira Solana antes de assinar a transação anchorRecord.');
+      setSubmitError('Conecte sua carteira Solana antes de assinar a ancoragem SPL Memo.');
       return;
     }
     if (!hashBytes) {
@@ -102,11 +127,22 @@ export default function WorkRegistrationC2Pa() {
       return;
     }
 
+    try {
+      encodeArkheMemoPayload({
+        authority: publicKey,
+        recordHash: hashBytes,
+        metadataUri: trimmedUri,
+      });
+    } catch (err) {
+      setSubmitError(err instanceof Error ? err.message : 'Payload SPL Memo inválido.');
+      return;
+    }
+
     setIsSubmitting(true);
     try {
       const result = await executeAnchorTransaction({
-        instruction: 'anchorRecord',
-        summary: `Ancoragem BLAKE3 0x${hashHex.slice(0, 10)}... · ${trimmedUri}`,
+        instruction: 'anchorMemo',
+        summary: `SPL Memo (${ARKHE_MEMO_VERSION}) 0x${hashHex.slice(0, 10)}... · ${trimmedUri}`,
         buildTransaction: async () => {
           const { transaction } = await buildAnchorRecordTx({
             authority: publicKey,
@@ -121,7 +157,7 @@ export default function WorkRegistrationC2Pa() {
       });
       if (!result) {
         setSubmitError(
-          'A transação não foi confirmada. Consulte o painel Atividade Anchor & RPC ao lado para detalhes ou tentar novamente.'
+          'A transação SPL Memo não foi confirmada. Consulte o painel Atividade Anchor & RPC ao lado para detalhes ou tentar novamente.'
         );
       }
     } finally {
@@ -131,21 +167,22 @@ export default function WorkRegistrationC2Pa() {
 
   return (
     <div className="flex flex-col lg:flex-row gap-5 items-start">
-      {/* Left Column (65%): BLAKE3 Hashing + Anchor Record Form */}
+      {/* Left Column (65%): BLAKE3 Hashing + SPL Memo Anchoring Form */}
       <section className="w-full lg:w-[65%] flex flex-col gap-4 min-w-0">
         <div className="bg-surface-container-low border border-outline-variant rounded-xl p-5 sm:p-6">
           <h1 className="font-headline-md text-2xl font-semibold text-on-surface tracking-tight">
-            Registrar Obra e Ancorar Proveniência
+            Registrar Obra e Ancorar via SPL Memo
           </h1>
           <p className="text-xs sm:text-sm text-on-surface-variant mt-1">
-            Calcule o resumo criptográfico BLAKE3 localmente (WebGPU / WASM) e registre o PDA
-            determinístico no programa <code className="font-code-sm text-primary">arkhe_verify</code>{' '}
-            via <code className="font-code-sm text-tertiary">anchorRecord</code>.
+            Calcule o resumo criptográfico BLAKE3 localmente (WebGPU / WASM) e registre o manifesto
+            canônico <code className="font-code-sm text-primary">{ARKHE_MEMO_VERSION}</code> via{' '}
+            <code className="font-code-sm text-tertiary">SPL Memo v2</code> — sem depósito de aluguel
+            (rent) por conta PDA.
           </p>
         </div>
 
         {!connected && (
-          <ConnectWalletBanner actionLabel="assinar e enviar transações anchorRecord na Solana" />
+          <ConnectWalletBanner actionLabel="assinar e enviar ancoragens SPL Memo na Solana" />
         )}
 
         {/* Step 1: Local BLAKE3 Hash Computation */}
@@ -166,8 +203,8 @@ export default function WorkRegistrationC2Pa() {
                 : 'Clique para selecionar um arquivo (imagem, áudio, modelo ou documento)'}
             </p>
             <p className="text-xs text-on-surface-variant mt-1">
-              O arquivo não sai do seu dispositivo — apenas o resumo BLAKE3 de 32 bytes é enviado à
-              Solana.
+              O arquivo não sai do seu dispositivo — apenas o resumo BLAKE3 de 32 bytes é gravado no
+              SPL Memo.
             </p>
           </label>
 
@@ -232,19 +269,18 @@ export default function WorkRegistrationC2Pa() {
               <div className="font-code-sm text-xs text-tertiary break-all bg-surface-container-lowest/80 rounded-lg p-2.5 border border-outline-variant/40">
                 0x{hashHex}
               </div>
-              {derivedPda && (
-                <div className="text-xs text-on-surface-variant flex flex-wrap items-center gap-x-2 gap-y-1">
-                  <span>PDA derivado (bump {derivedPda.bump}):</span>
-                  <code className="font-code-sm text-on-surface break-all">
-                    {derivedPda.address}
-                  </code>
-                </div>
-              )}
+              <div className="text-xs text-on-surface-variant flex flex-wrap items-center gap-x-2 gap-y-1">
+                <span>Programa SPL Memo:</span>
+                <code className="font-code-sm text-on-surface break-all">
+                  {SPL_MEMO_PROGRAM_ID.toBase58()}
+                </code>
+                <span className="text-secondary-fixed">· 0 lamports de rent PDA</span>
+              </div>
             </div>
           )}
         </div>
 
-        {/* Step 2: Metadata URI & Submit anchorRecord */}
+        {/* Step 2: Metadata URI & Submit SPL Memo */}
         <form
           onSubmit={handleSubmit}
           className="bg-surface-container-low border border-outline-variant rounded-xl p-5 sm:p-6 space-y-4"
@@ -252,7 +288,7 @@ export default function WorkRegistrationC2Pa() {
           <div className="flex items-center gap-2">
             <ShieldCheck className="w-4 h-4 text-primary" />
             <h2 className="font-headline-sm text-base font-semibold text-on-surface">
-              2. Metadados C2PA e Assinatura On-Chain
+              2. Metadados C2PA e Assinatura SPL Memo
             </h2>
           </div>
 
@@ -261,7 +297,7 @@ export default function WorkRegistrationC2Pa() {
               htmlFor="metadata-uri"
               className="block text-xs font-medium text-on-surface-variant"
             >
-              URI de Metadados (IPFS, Arweave ou HTTPS)
+              URI de Metadados (IPFS, Arweave ou HTTPS — máx. {MAX_METADATA_URI_BYTES} bytes UTF-8)
             </label>
             <input
               id="metadata-uri"
@@ -273,6 +309,28 @@ export default function WorkRegistrationC2Pa() {
             />
           </div>
 
+          {memoPreview && !memoPreview.error && (
+            <div className="p-3 rounded-lg bg-surface-container border border-outline-variant/60 space-y-1.5 text-xs">
+              <div className="flex items-center justify-between gap-2 text-on-surface-variant">
+                <span>Payload canônico ({ARKHE_MEMO_VERSION}):</span>
+                <code className="font-code-sm text-secondary-fixed tabular-nums">
+                  {memoPreview.bytesLength} / {MAX_SPL_MEMO_BYTES} bytes (pacote máx.{' '}
+                  {SOLANA_TX_PACKET_LIMIT_BYTES} B)
+                </code>
+              </div>
+              <p className="font-code-sm text-[11px] text-outline break-all">
+                {memoPreview.serialized}
+              </p>
+            </div>
+          )}
+
+          {memoPreview?.error && (
+            <div className="flex items-start gap-2 p-3 rounded-lg bg-error-container/25 border border-error/40 text-xs text-error">
+              <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+              <span>{memoPreview.error}</span>
+            </div>
+          )}
+
           {submitError && (
             <div className="flex items-start gap-2 p-3 rounded-lg bg-error-container/25 border border-error/40 text-xs text-error">
               <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
@@ -281,19 +339,30 @@ export default function WorkRegistrationC2Pa() {
           )}
 
           {lastSignature && (
-            <div className="flex items-start gap-2 p-3 rounded-lg bg-secondary-fixed/10 border border-secondary-fixed/30 text-xs text-secondary-fixed">
-              <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5" />
-              <span>
-                Obra ancorada com sucesso! Assinatura:{' '}
-                <code className="font-code-sm break-all">{lastSignature}</code>
-              </span>
+            <div className="flex items-start justify-between gap-2 p-3 rounded-lg bg-secondary-fixed/10 border border-secondary-fixed/30 text-xs text-secondary-fixed">
+              <div className="flex items-start gap-2 min-w-0">
+                <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5" />
+                <span>
+                  Obra ancorada via SPL Memo! Assinatura:{' '}
+                  <code className="font-code-sm break-all">{lastSignature}</code>
+                </span>
+              </div>
+              <a
+                href={getSolanaExplorerUrl('tx', lastSignature, network)}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center gap-1 text-xs font-medium text-tertiary hover:underline shrink-0"
+              >
+                <span>Explorer</span>
+                <ExternalLink className="w-3.5 h-3.5" />
+              </a>
             </div>
           )}
 
           <div className="flex items-center justify-end gap-3 pt-1">
             <button
               type="submit"
-              disabled={!connected || !hashBytes || isSubmitting}
+              disabled={!connected || !hashBytes || isSubmitting || Boolean(memoPreview?.error)}
               className="px-4 py-2.5 rounded-lg bg-[#7c3aed] hover:bg-[#6d28d9] disabled:opacity-50 disabled:cursor-not-allowed text-white text-xs font-medium transition-colors inline-flex items-center gap-2"
             >
               {isSubmitting ? (
@@ -304,12 +373,46 @@ export default function WorkRegistrationC2Pa() {
               ) : (
                 <>
                   <Send className="w-4 h-4" />
-                  <span>Assinar e Ancorar (anchorRecord)</span>
+                  <span>Assinar e Ancorar (SPL Memo)</span>
                 </>
               )}
             </button>
           </div>
         </form>
+
+        {/* Recent Wallet-Scoped Anchored Memos */}
+        {works.length > 0 && (
+          <div className="bg-surface-container-low border border-outline-variant rounded-xl p-5 space-y-3">
+            <h2 className="font-headline-sm text-sm font-semibold text-on-surface">
+              Ancoragens SPL Memo Recentes da Carteira ({works.length})
+            </h2>
+            <div className="divide-y divide-outline-variant/50">
+              {works.slice(0, 5).map((item) => (
+                <div
+                  key={item.signature}
+                  className="py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs"
+                >
+                  <div className="min-w-0">
+                    <p className="font-code-sm text-on-surface truncate">{item.metadataUri}</p>
+                    <p className="font-code-sm text-[11px] text-tertiary">
+                      0x{item.recordHashHex.slice(0, 16)}... · tx{' '}
+                      {truncateAddress(item.signature, 6, 6)}
+                    </p>
+                  </div>
+                  <a
+                    href={getSolanaExplorerUrl('tx', item.signature, network)}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1 text-xs text-tertiary hover:underline shrink-0"
+                  >
+                    <span>Explorer</span>
+                    <ExternalLink className="w-3.5 h-3.5" />
+                  </a>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
       </section>
 
       {/* Right Column (35%): Anchor & RPC Activity */}
