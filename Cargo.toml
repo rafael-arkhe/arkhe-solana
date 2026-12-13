@@ -7,5 +7,5 @@ members = [
     "crates/arkhe-attestation",
     "crates/arkhe-finance",
     "crates/arkhe-boot",
+    "programs/arkhe-verify",
 ]
-exclude = ["programs/arkhe-verify"]
