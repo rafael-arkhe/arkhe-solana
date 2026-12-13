@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { NavLink, Outlet, useLocation } from 'react-router-dom';
 import { useWallet } from '@solana/wallet-adapter-react';
 import { WalletMultiButton } from '@solana/wallet-adapter-react-ui';
+import { ThemeToggle } from '@arkhe/ui/shell';
 import { Box, Check, ChevronDown, Menu, Radio, X } from 'lucide-react';
 import { useSolanaWorkspace } from '../solana/SolanaWorkspaceContext';
 import { getNetworkOptions, type SolanaNetworkId } from '../solana/config';
@@ -164,9 +165,6 @@ export function AppShell() {
                 })}
               </div>
             )}
-
-            {/* Global Solana Wallet Connect Button */}
-            <WalletMultiButton className="arkhe-wallet-btn" />
           </div>
 
           {/* Connected SOL balance pill */}
@@ -175,6 +173,9 @@ export function AppShell() {
               {balanceSol.toFixed(3)} SOL
             </div>
           )}
+
+          {/* Theme Toggle */}
+          <ThemeToggle />
 
           {/* Real Solana Wallet Adapter Button */}
           <WalletMultiButton className="arkhe-wallet-btn" />
@@ -189,6 +190,7 @@ export function AppShell() {
             {mobileNavOpen ? <X className="w-4 h-4" /> : <Menu className="w-4 h-4" />}
           </button>
         </div>
+      </header>
 
       {/* Responsive Navigation Drawer */}
       {mobileNavOpen && (
