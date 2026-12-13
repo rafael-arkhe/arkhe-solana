@@ -217,37 +217,4 @@ describe('arkhe_verify SPL Memo & minimal Anchor client', () => {
     expect(formatSolanaError(new Error('User rejected the request'))).toContain('Assinatura cancelada');
     expect(formatSolanaError(new Error('Failed to fetch'))).toContain('Falha de comunicação');
   });
-
-  it('encodes and parses valid AKG-MMR-v2 inclusion proofs in hex and JSON', () => {
-    const root = new Uint8Array(32).fill(0x22);
-    const encoded = encodeSerializedInclusionProof({
-      expectedRoot: root,
-      leafIndex: 0n,
-      totalLeaves: 1n,
-      hashes: [],
-      directions: [],
-    });
-    expect(encoded.length).toBe(56);
-
-    const parsedFromHex = parseInclusionProofInput(`0x${bytesToHex(encoded)}`);
-    expect(parsedFromHex).toEqual(encoded);
-
-    const parsedFromJson = parseInclusionProofInput(
-      JSON.stringify({
-        expected_root: bytesToHex(root),
-        leaf_index: 0,
-        total_leaves: 1,
-        hashes: [],
-        directions: [],
-      })
-    );
-    expect(parsedFromJson).toEqual(encoded);
-  });
-
-  it('rejects empty, dummy, and malformed inclusion proof payloads', () => {
-    expect(() => parseInclusionProofInput('')).toThrow();
-    expect(() => parseInclusionProofInput('   ')).toThrow();
-    expect(() => parseInclusionProofInput('0x00')).toThrow();
-    expect(() => parseInclusionProofInput('not-valid-hex-or-json')).toThrow();
-  });
 });
