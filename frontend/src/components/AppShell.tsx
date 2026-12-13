@@ -164,6 +164,9 @@ export function AppShell() {
                 })}
               </div>
             )}
+
+            {/* Global Solana Wallet Connect Button */}
+            <WalletMultiButton className="arkhe-wallet-btn" />
           </div>
 
           {/* Connected SOL balance pill */}
@@ -186,7 +189,6 @@ export function AppShell() {
             {mobileNavOpen ? <X className="w-4 h-4" /> : <Menu className="w-4 h-4" />}
           </button>
         </div>
-      </header>
 
       {/* Responsive Navigation Drawer */}
       {mobileNavOpen && (
@@ -223,3 +225,5 @@ export function AppShell() {
     </div>
   );
 }
+
+export default AppShell;
