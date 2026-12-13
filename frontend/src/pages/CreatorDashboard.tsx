@@ -36,16 +36,17 @@ function WorkRowSkeleton() {
 
 export default function CreatorDashboard() {
   const { connected, publicKey } = useWallet();
-  const { works, isLoadingWorks, worksError, refreshWorks, network, programId } =
+  const { mode, works, isLoadingWorks, worksError, refreshWorks, network, programId } =
     useSolanaWorkspace();
-  const [copiedSig, setCopiedSig] = useState<string | null>(null);
+  const [copiedValue, setCopiedValue] = useState<string | null>(null);
+  const isDemo = mode === 'demo';
 
   const handleCopy = async (value: string) => {
     try {
       await navigator.clipboard.writeText(value);
-      setCopiedSig(value);
+      setCopiedValue(value);
       window.setTimeout(() => {
-        setCopiedSig((prev) => (prev === value ? null : prev));
+        setCopiedValue((prev) => (prev === value ? null : prev));
       }, 1800);
     } catch {
       // Ignore clipboard failures in restricted contexts
@@ -66,14 +67,18 @@ export default function CreatorDashboard() {
               Ancoragem de proveniência C2PA sem aluguel via SPL Memo, verificação local AKG-MMR-v2
               em WASM e liquidação mínima de royalties em SOL.
             </p>
-            <p className="font-code-sm text-[11px] text-outline mt-2 truncate">
-              Programa <code className="text-primary">{truncateAddress(programId, 8, 8)}</code>
-              {connected && publicKey && (
-                <>
-                  {' '}
+            <p className="font-code-sm text-[11px] text-outline mt-2 flex flex-wrap items-center gap-x-1.5 gap-y-0.5">
+              <span>
+                Programa <code className="text-primary">{truncateAddress(programId, 8, 8)}</code>
+              </span>
+              {!isDemo && connected && publicKey && (
+                <span>
                   · Autoridade{' '}
                   <code className="text-secondary">{truncateAddress(publicKey.toBase58(), 6, 6)}</code>
-                </>
+                </span>
+              )}
+              {isDemo && (
+                <span className="text-amber-300">· Workspace Local (Demo Offline)</span>
               )}
             </p>
           </div>
@@ -83,27 +88,29 @@ export default function CreatorDashboard() {
               className="px-3.5 py-2 rounded-lg bg-surface-container border border-outline-variant hover:border-outline text-on-surface text-xs font-medium transition-colors duration-150 inline-flex items-center gap-1.5"
             >
               <Banknote className="w-4 h-4 text-secondary-fixed" />
-              <span>Liquidar Royalty (settleRoyalty)</span>
+              <span>Liquidar Royalty</span>
             </Link>
             <Link
               to="/registration"
               className="px-3.5 py-2 rounded-lg bg-[#7c3aed] hover:bg-[#6d28d9] text-white text-xs font-medium transition-colors duration-150 inline-flex items-center gap-1.5"
             >
               <PlusCircle className="w-4 h-4" />
-              <span>Ancorar Nova Obra (SPL Memo)</span>
+              <span>Ancorar Nova Obra</span>
             </Link>
           </div>
         </div>
 
-        {/* Inline Connect Wallet Prompt when disconnected */}
-        {!connected && (
+        {/* Inline Connect Wallet Prompt when disconnected in live mode */}
+        {!isDemo && !connected && (
           <ConnectWalletBanner actionLabel="listar suas ancoragens SPL Memo, registrar novas obras e liquidar royalties" />
         )}
 
-        {/* Inline RPC Error Banner with Retry */}
-        {worksError && <RpcErrorBanner message={worksError} onRetry={() => void refreshWorks()} />}
+        {/* Inline RPC Error Banner with Retry in live mode */}
+        {!isDemo && worksError && (
+          <RpcErrorBanner message={worksError} onRetry={() => void refreshWorks()} />
+        )}
 
-        {/* On-Chain SPL Memo Rows */}
+        {/* On-Chain SPL Memo Rows or Seeded Demo Work Cards */}
         {isLoadingWorks ? (
           <div className="flex flex-col gap-3" aria-label="Carregando registros SPL Memo on-chain">
             <WorkRowSkeleton />
@@ -150,7 +157,7 @@ export default function CreatorDashboard() {
                   ? `0x${work.recordHashHex.slice(0, 12)}...${work.recordHashHex.slice(-8)}`
                   : `0x${work.recordHashHex}`;
               const displayTitle =
-                work.metadataUri || `SPL Memo ${truncateAddress(work.signature, 6, 6)}`;
+                work.title || work.metadataUri || `SPL Memo ${truncateAddress(work.signature, 6, 6)}`;
 
               return (
                 <article
@@ -167,45 +174,68 @@ export default function CreatorDashboard() {
                           <h2 className="font-headline-sm text-base font-semibold text-on-surface truncate max-w-full">
                             {displayTitle}
                           </h2>
+                          {work.isDemo && (
+                            <span className="px-2 py-0.5 rounded bg-amber-500/15 border border-amber-400/35 text-amber-300 font-code-sm text-[11px] shrink-0">
+                              Demo Local
+                            </span>
+                          )}
                           <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-secondary-fixed/10 border border-secondary-fixed/30 text-secondary-fixed text-xs font-medium shrink-0">
                             <BadgeCheck className="w-3.5 h-3.5" />
-                            <span>SPL Memo · {work.version}</span>
+                            <span>{work.isDemo ? 'C2PA Verificado' : `SPL Memo · ${work.version}`}</span>
                           </span>
                         </div>
                         <div className="flex flex-wrap items-center gap-y-1.5 gap-x-4 text-xs">
                           <div className="flex items-center gap-1.5 min-w-0">
-                            <span className="text-on-surface-variant font-medium">Tx:</span>
-                            <code className="font-code-sm tabular-nums text-on-surface">
-                              {truncateAddress(work.signature, 10, 8)}
+                            <span className="text-on-surface-variant font-medium">BLAKE3:</span>
+                            <code className="font-code-sm tabular-nums text-tertiary">
+                              {shortHash}
                             </code>
                             <button
                               type="button"
-                              onClick={() => void handleCopy(work.signature)}
+                              onClick={() => void handleCopy(work.recordHashHex)}
                               className="text-on-surface-variant hover:text-on-surface transition-colors"
-                              title="Copiar assinatura da transação"
+                              title="Copiar hash BLAKE3"
                             >
-                              {copiedSig === work.signature ? (
+                              {copiedValue === work.recordHashHex ? (
                                 <Check className="w-3.5 h-3.5 text-secondary-fixed" />
                               ) : (
                                 <Copy className="w-3.5 h-3.5" />
                               )}
                             </button>
-                            <a
-                              href={getSolanaExplorerUrl('tx', work.signature, network)}
-                              target="_blank"
-                              rel="noopener noreferrer"
-                              className="text-on-surface-variant hover:text-tertiary transition-colors"
-                              title="Abrir transação no Solana Explorer"
-                            >
-                              <ExternalLink className="w-3.5 h-3.5" />
-                            </a>
                           </div>
-                          <div className="flex items-center gap-1.5">
-                            <span className="text-on-surface-variant font-medium">BLAKE3:</span>
-                            <code className="font-code-sm tabular-nums text-tertiary">
-                              {shortHash}
-                            </code>
-                          </div>
+                          {work.isDemo && work.royaltyPercent !== undefined ? (
+                            <div className="font-code-sm text-xs text-on-surface-variant">
+                              Royalty: <span className="text-on-surface">{work.royaltyPercent.toFixed(1)}%</span>
+                            </div>
+                          ) : (
+                            <div className="flex items-center gap-1.5 min-w-0">
+                              <span className="text-on-surface-variant font-medium">Tx:</span>
+                              <code className="font-code-sm tabular-nums text-on-surface">
+                                {truncateAddress(work.signature, 10, 8)}
+                              </code>
+                              <button
+                                type="button"
+                                onClick={() => void handleCopy(work.signature)}
+                                className="text-on-surface-variant hover:text-on-surface transition-colors"
+                                title="Copiar assinatura da transação"
+                              >
+                                {copiedValue === work.signature ? (
+                                  <Check className="w-3.5 h-3.5 text-secondary-fixed" />
+                                ) : (
+                                  <Copy className="w-3.5 h-3.5" />
+                                )}
+                              </button>
+                              <a
+                                href={getSolanaExplorerUrl('tx', work.signature, network)}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="text-on-surface-variant hover:text-tertiary transition-colors"
+                                title="Abrir transação no Solana Explorer"
+                              >
+                                <ExternalLink className="w-3.5 h-3.5" />
+                              </a>
+                            </div>
+                          )}
                         </div>
                       </div>
                     </div>

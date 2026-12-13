@@ -15,12 +15,13 @@
         },
         {
           "name": "authority",
-          "writable": true,
-          "signer": true
+          "isMut": true,
+          "isSigner": true
         },
         {
-          "name": "system_program",
-          "address": "11111111111111111111111111111111"
+          "name": "systemProgram",
+          "isMut": false,
+          "isSigner": false
         }
       ],
       "args": [
@@ -40,20 +41,7 @@
       ]
     },
     {
-      "name": "verify_inclusion",
-      "docs": [
-        "Verifies a Borsh-serialized `AKG-MMR-v2` BLAKE3 inclusion proof against an anchored `Work` PDA."
-      ],
-      "discriminator": [
-        56,
-        218,
-        140,
-        242,
-        91,
-        5,
-        106,
-        220
-      ],
+      "name": "settleRoyalty",
       "accounts": [
         {
           "name": "payer",
@@ -66,8 +54,9 @@
           "isSigner": false
         },
         {
-          "name": "authority",
-          "signer": true
+          "name": "systemProgram",
+          "isMut": false,
+          "isSigner": false
         }
       ],
       "args": [
@@ -95,7 +84,7 @@
         "fields": [
           {
             "name": "authority",
-            "type": "pubkey"
+            "type": "publicKey"
           },
           {
             "name": "root",
