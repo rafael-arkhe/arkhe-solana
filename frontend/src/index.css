@@ -61,7 +61,7 @@
 
 .wallet-adapter-modal-wrapper {
   background-color: #141b2c !important;
-  border: 1px solid #4c4355 !important;
+  border: 1px solid #867b93 !important;
   color: #dce2f9 !important;
   border-radius: 0.75rem !important;
 }
@@ -73,7 +73,7 @@
 
 .wallet-adapter-modal-list .wallet-adapter-button {
   background-color: #181f30 !important;
-  border: 1px solid #4c4355 !important;
+  border: 1px solid #867b93 !important;
   border-radius: 0.5rem !important;
   margin-bottom: 0.5rem !important;
 }

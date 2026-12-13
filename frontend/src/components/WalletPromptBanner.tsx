@@ -9,7 +9,11 @@ export function ConnectWalletBanner({ actionLabel }: ConnectWalletBannerProps) {
   const { setVisible } = useWalletModal();
 
   return (
-    <div className="bg-surface-container border border-primary/40 rounded-xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+    <div
+      role="status"
+      aria-live="polite"
+      className="bg-surface-container border border-primary/40 rounded-xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+    >
       <div className="flex items-start gap-3">
         <div className="w-9 h-9 rounded-lg bg-[#7c3aed]/20 border border-primary/30 flex items-center justify-center text-primary shrink-0">
           <Wallet className="w-4 h-4" />
@@ -42,7 +46,10 @@ interface RpcErrorBannerProps {
 
 export function RpcErrorBanner({ message, onRetry }: RpcErrorBannerProps) {
   return (
-    <div className="bg-error-container/25 border border-error/40 rounded-xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+    <div
+      role="alert"
+      className="bg-error-container/25 border border-error/40 rounded-xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+    >
       <div className="flex items-start gap-3">
         <AlertCircle className="w-5 h-5 text-error shrink-0 mt-0.5" />
         <div>

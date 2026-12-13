@@ -216,7 +216,7 @@ export default function WorkRegistrationC2Pa() {
             </h2>
           </div>
 
-          <label className="block border border-dashed border-outline-variant hover:border-tertiary rounded-xl p-6 text-center cursor-pointer bg-surface-container/60 transition-colors">
+          <label className="block border border-dashed border-outline-variant hover:border-tertiary focus-within:border-tertiary focus-within:ring-2 focus-within:ring-tertiary/70 rounded-xl p-6 text-center cursor-pointer bg-surface-container/60 transition-colors">
             <input type="file" onChange={handleFileChange} className="sr-only" />
             <Upload className="w-6 h-6 text-tertiary mx-auto" />
             <p className="text-sm font-medium text-on-surface mt-2">
@@ -268,14 +268,21 @@ export default function WorkRegistrationC2Pa() {
           </div>
 
           {hashError && (
-            <div className="flex items-start gap-2 p-3 rounded-lg bg-error-container/25 border border-error/40 text-xs text-error">
+            <div
+              role="alert"
+              className="flex items-start gap-2 p-3 rounded-lg bg-error-container/25 border border-error/40 text-xs text-error"
+            >
               <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
               <span>{hashError}</span>
             </div>
           )}
 
           {hashBytes && (
-            <div className="p-4 rounded-xl bg-surface-container border border-secondary-fixed/30 space-y-2">
+            <div
+              role="status"
+              aria-live="polite"
+              className="p-4 rounded-xl bg-surface-container border border-secondary-fixed/30 space-y-2"
+            >
               <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
                 <span className="inline-flex items-center gap-1.5 text-secondary-fixed font-medium">
                   <CheckCircle2 className="w-4 h-4" />
@@ -347,21 +354,31 @@ export default function WorkRegistrationC2Pa() {
           )}
 
           {memoPreview?.error && (
-            <div className="flex items-start gap-2 p-3 rounded-lg bg-error-container/25 border border-error/40 text-xs text-error">
+            <div
+              role="alert"
+              className="flex items-start gap-2 p-3 rounded-lg bg-error-container/25 border border-error/40 text-xs text-error"
+            >
               <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
               <span>{memoPreview.error}</span>
             </div>
           )}
 
           {submitError && (
-            <div className="flex items-start gap-2 p-3 rounded-lg bg-error-container/25 border border-error/40 text-xs text-error">
+            <div
+              role="alert"
+              className="flex items-start gap-2 p-3 rounded-lg bg-error-container/25 border border-error/40 text-xs text-error"
+            >
               <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
               <span>{submitError}</span>
             </div>
           )}
 
           {lastSignature && (
-            <div className="flex items-start justify-between gap-2 p-3 rounded-lg bg-secondary-fixed/10 border border-secondary-fixed/30 text-xs text-secondary-fixed">
+            <div
+              role="status"
+              aria-live="polite"
+              className="flex items-start justify-between gap-2 p-3 rounded-lg bg-secondary-fixed/10 border border-secondary-fixed/30 text-xs text-secondary-fixed"
+            >
               <div className="flex items-start gap-2 min-w-0">
                 <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5" />
                 <span>

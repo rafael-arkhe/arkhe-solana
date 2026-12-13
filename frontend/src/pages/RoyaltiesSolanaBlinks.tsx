@@ -248,14 +248,21 @@ export default function RoyaltiesSolanaBlinks() {
           </div>
 
           {formError && (
-            <div className="flex items-start gap-2 p-3 rounded-lg bg-error-container/25 border border-error/40 text-xs text-error">
+            <div
+              role="alert"
+              className="flex items-start gap-2 p-3 rounded-lg bg-error-container/25 border border-error/40 text-xs text-error"
+            >
               <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
               <span>{formError}</span>
             </div>
           )}
 
           {lastSig && (
-            <div className="flex items-start gap-2 p-3 rounded-lg bg-secondary-fixed/10 border border-secondary-fixed/30 text-xs text-secondary-fixed">
+            <div
+              role="status"
+              aria-live="polite"
+              className="flex items-start gap-2 p-3 rounded-lg bg-secondary-fixed/10 border border-secondary-fixed/30 text-xs text-secondary-fixed"
+            >
               <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5" />
               <span>
                 {isDemo

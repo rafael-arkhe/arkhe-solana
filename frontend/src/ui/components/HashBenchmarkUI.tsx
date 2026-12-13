@@ -85,7 +85,10 @@ export default function HashBenchmarkUI() {
       </div>
 
       {error && (
-        <div className="flex items-start gap-2 p-3 rounded-lg bg-error-container/25 border border-error/40 text-xs text-error">
+        <div
+          role="alert"
+          className="flex items-start gap-2 p-3 rounded-lg bg-error-container/25 border border-error/40 text-xs text-error"
+        >
           <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
           <span>{error}</span>
         </div>
@@ -112,7 +115,18 @@ export default function HashBenchmarkUI() {
 
       {results.length > 0 && (
         <div className="pt-2 overflow-x-auto">
-          <h3 className="text-sm font-semibold text-on-surface mb-3">Resultados</h3>
+          <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
+            <h3 className="text-sm font-semibold text-on-surface">Resultados</h3>
+            <p
+              role="status"
+              aria-live="polite"
+              className="text-xs font-code-sm tabular-nums text-on-surface-variant"
+            >
+              Último benchmark ({results[0].backend.toUpperCase()}): {results[0].sizeMb} MB em{' '}
+              {results[0].timeMs.toFixed(2)} ms (
+              {(results[0].sizeMb / Math.max(0.001, results[0].timeMs / 1000)).toFixed(2)} MB/s)
+            </p>
+          </div>
           <table className="min-w-full divide-y divide-outline-variant/60 text-xs">
             <thead className="bg-surface-container">
               <tr>

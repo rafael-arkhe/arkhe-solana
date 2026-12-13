@@ -79,7 +79,12 @@ export function ActivityFeedPanel() {
       </div>
 
       {/* Live / Demo Transaction Feed */}
-      <div className="divide-y divide-outline-variant/60 max-h-[520px] overflow-y-auto custom-scrollbar">
+      <div
+        role="log"
+        aria-live="polite"
+        aria-label="Atividade Anchor e RPC"
+        className="divide-y divide-outline-variant/60 max-h-[520px] overflow-y-auto custom-scrollbar"
+      >
         {activities.length === 0 ? (
           <div className="p-6 text-center">
             <p className="text-sm text-on-surface-variant">
@@ -203,7 +208,7 @@ export function ActivityFeedPanel() {
         data-testid="activity-rpc-footer"
         className="px-5 py-3.5 bg-surface-container border-t border-outline-variant flex items-center justify-between gap-3 mt-auto"
       >
-        <div className="flex items-center gap-2 min-w-0">
+        <div role="status" aria-live="polite" className="flex items-center gap-2 min-w-0">
           <span className={`w-2 h-2 rounded-full shrink-0 ${healthDotClass}`} />
           <span className="font-code-sm text-xs tabular-nums text-on-surface-variant truncate">
             {healthText}

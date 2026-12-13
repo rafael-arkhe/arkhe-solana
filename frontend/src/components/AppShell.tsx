@@ -189,6 +189,7 @@ export function AppShell() {
             {mobileNavOpen ? <X className="w-4 h-4" /> : <Menu className="w-4 h-4" />}
           </button>
         </div>
+      </header>
 
       {/* Responsive Navigation Drawer */}
       {mobileNavOpen && (

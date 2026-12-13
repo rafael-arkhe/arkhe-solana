@@ -276,31 +276,40 @@ export default function ProvenanceWormgraph() {
             </h2>
           </div>
 
-          <form onSubmit={handleLookupSubmit} className="flex flex-col sm:flex-row gap-2">
-            <input
-              type="text"
-              value={lookupInput}
-              onChange={(e) => setLookupInput(e.target.value)}
-              placeholder="Assinatura da transação SPL Memo ou hash BLAKE3 (carteira conectada)..."
-              className="flex-1 bg-surface-container border border-outline-variant rounded-lg px-3.5 py-2 text-sm font-code-sm text-on-surface placeholder:text-outline focus:outline-none focus:border-tertiary"
-            />
-            <button
-              type="submit"
-              disabled={isSearching || !lookupInput.trim()}
-              className="px-4 py-2 rounded-lg bg-surface-container-high border border-outline-variant hover:border-tertiary text-on-surface text-xs font-medium transition-colors inline-flex items-center justify-center gap-1.5 disabled:opacity-50"
+          <form onSubmit={handleLookupSubmit} className="space-y-2">
+            <label
+              htmlFor="spl-memo-lookup"
+              className="block text-xs font-medium text-on-surface-variant"
             >
-              {isSearching ? (
-                <>
-                  <Loader2 className="w-4 h-4 animate-spin" />
-                  <span>Consultando...</span>
-                </>
-              ) : (
-                <>
-                  <Search className="w-4 h-4 text-tertiary" />
-                  <span>Buscar Memo</span>
-                </>
-              )}
-            </button>
+              Assinatura da transação SPL Memo ou hash BLAKE3
+            </label>
+            <div className="flex flex-col sm:flex-row gap-2">
+              <input
+                id="spl-memo-lookup"
+                type="text"
+                value={lookupInput}
+                onChange={(e) => setLookupInput(e.target.value)}
+                placeholder="Assinatura da transação SPL Memo ou hash BLAKE3 (carteira conectada)..."
+                className="flex-1 bg-surface-container border border-outline-variant rounded-lg px-3.5 py-2 text-sm font-code-sm text-on-surface placeholder:text-outline focus:outline-none focus:border-tertiary"
+              />
+              <button
+                type="submit"
+                disabled={isSearching || !lookupInput.trim()}
+                className="px-4 py-2 rounded-lg bg-surface-container-high border border-outline-variant hover:border-tertiary text-on-surface text-xs font-medium transition-colors inline-flex items-center justify-center gap-1.5 disabled:opacity-50"
+              >
+                {isSearching ? (
+                  <>
+                    <Loader2 className="w-4 h-4 animate-spin" />
+                    <span>Consultando...</span>
+                  </>
+                ) : (
+                  <>
+                    <Search className="w-4 h-4 text-tertiary" />
+                    <span>Buscar Memo</span>
+                  </>
+                )}
+              </button>
+            </div>
           </form>
 
           {works.length > 0 && (
@@ -325,7 +334,10 @@ export default function ProvenanceWormgraph() {
           )}
 
           {searchError && (
-            <div className="flex items-start gap-2 p-3 rounded-lg bg-error-container/25 border border-error/40 text-xs text-error">
+            <div
+              role="alert"
+              className="flex items-start gap-2 p-3 rounded-lg bg-error-container/25 border border-error/40 text-xs text-error"
+            >
               <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
               <span>{searchError}</span>
             </div>
@@ -455,14 +467,21 @@ export default function ProvenanceWormgraph() {
           </div>
 
           {verifyError && (
-            <div className="flex items-start gap-2 p-3 rounded-lg bg-error-container/25 border border-error/40 text-xs text-error">
+            <div
+              role="alert"
+              className="flex items-start gap-2 p-3 rounded-lg bg-error-container/25 border border-error/40 text-xs text-error"
+            >
               <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
               <span>{verifyError}</span>
             </div>
           )}
 
           {verificationResult?.valid && (
-            <div className="flex items-start gap-2 p-3 rounded-lg bg-secondary-fixed/10 border border-secondary-fixed/30 text-xs text-secondary-fixed">
+            <div
+              role="status"
+              aria-live="polite"
+              className="flex items-start gap-2 p-3 rounded-lg bg-secondary-fixed/10 border border-secondary-fixed/30 text-xs text-secondary-fixed"
+            >
               <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5" />
               <span>
                 Prova <code className="font-code-sm">{verificationResult.profile}</code> verificada
