@@ -1,5 +1,6 @@
 import { useWalletModal } from '@solana/wallet-adapter-react-ui';
-import { Wallet, AlertCircle, RotateCcw } from 'lucide-react';
+import { Wallet, AlertCircle, RotateCcw, CloudOff } from 'lucide-react';
+import { useSolanaWorkspace } from '../solana/SolanaWorkspaceContext';
 
 interface ConnectWalletBannerProps {
   actionLabel: string;
@@ -7,6 +8,7 @@ interface ConnectWalletBannerProps {
 
 export function ConnectWalletBanner({ actionLabel }: ConnectWalletBannerProps) {
   const { setVisible } = useWalletModal();
+  const { setMode } = useSolanaWorkspace();
 
   return (
     <div className="bg-surface-container border border-primary/40 rounded-xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
@@ -24,13 +26,24 @@ export function ConnectWalletBanner({ actionLabel }: ConnectWalletBannerProps) {
           </p>
         </div>
       </div>
-      <button
-        type="button"
-        onClick={() => setVisible(true)}
-        className="px-3.5 py-2 rounded-lg bg-[#7c3aed] hover:bg-[#6d28d9] text-white text-xs font-medium transition-colors shrink-0 self-start sm:self-center"
-      >
-        Conectar Carteira
-      </button>
+      <div className="flex flex-wrap items-center gap-2 shrink-0 self-start sm:self-center">
+        <button
+          type="button"
+          data-testid="banner-demo-btn"
+          onClick={() => setMode('demo')}
+          className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-amber-500/10 hover:bg-amber-500/20 border border-amber-400/40 text-amber-300 text-xs font-medium transition-colors"
+        >
+          <CloudOff className="w-3.5 h-3.5" />
+          <span>Usar Demo Offline</span>
+        </button>
+        <button
+          type="button"
+          onClick={() => setVisible(true)}
+          className="px-3.5 py-2 rounded-lg bg-[#7c3aed] hover:bg-[#6d28d9] text-white text-xs font-medium transition-colors"
+        >
+          Conectar Carteira
+        </button>
+      </div>
     </div>
   );
 }
