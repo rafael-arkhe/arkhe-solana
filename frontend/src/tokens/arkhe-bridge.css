@@ -1,0 +1,131 @@
+@import '@arkhe/design-system/tokens.css';
+
+/* Thin CSS bridge: maps @arkhe/design-system semantic tokens into Tailwind v4 @theme inline
+ * for arkhe-solana/frontend. Every declared font family (Inter, Space Grotesk, JetBrains Mono)
+ * is loaded in index.html; unloaded Geist mappings are removed. */
+@theme inline {
+  /* Core dark surfaces bridged from @arkhe/design-system */
+  --color-background: var(--arkhe-bg);
+  --color-surface: var(--arkhe-bg);
+  --color-surface-dim: var(--arkhe-bg);
+  --color-surface-container-lowest: var(--arkhe-surface-lowest);
+  --color-surface-container-low: var(--arkhe-surface-low);
+  --color-surface-container: var(--arkhe-surface-container);
+  --color-surface-container-high: var(--arkhe-surface-high);
+  --color-surface-container-highest: var(--arkhe-surface-highest);
+  --color-surface-variant: var(--arkhe-surface-highest);
+  --color-surface-bright: #32394b;
+
+  /* Text and outline bridged from @arkhe/design-system */
+  --color-on-surface: var(--arkhe-on-surface);
+  --color-on-surface-variant: var(--arkhe-on-surface-variant);
+  --color-on-background: var(--arkhe-on-surface);
+  --color-inverse-surface: var(--arkhe-on-surface);
+  --color-inverse-on-surface: var(--arkhe-surface-high);
+  --color-outline: var(--arkhe-outline);
+  --color-outline-variant: var(--arkhe-outline-variant);
+
+  /* Semantic accents & Solana status tokens */
+  --color-primary: var(--arkhe-focus-ring);
+  --color-primary-container: #9945ff;
+  --color-primary-fixed: #eddcff;
+  --color-primary-fixed-dim: #d8b9ff;
+  --color-on-primary: #290055;
+  --color-on-primary-container: #ffffff;
+  --color-on-primary-fixed: #290055;
+  --color-on-primary-fixed-variant: #6300bb;
+  --color-inverse-primary: #7f21e5;
+  --color-surface-tint: var(--arkhe-focus-ring);
+
+  --color-secondary: var(--arkhe-pass);
+  --color-secondary-container: #00ec91;
+  --color-secondary-fixed: #56ffa8;
+  --color-secondary-fixed-dim: #00e38b;
+  --color-on-secondary: #00391f;
+  --color-on-secondary-container: #00653b;
+  --color-on-secondary-fixed: #002110;
+  --color-on-secondary-fixed-variant: #00522f;
+
+  --color-tertiary: #00dbe9;
+  --color-tertiary-container: #00838c;
+  --color-tertiary-fixed: #7df4ff;
+  --color-tertiary-fixed-dim: #00dbe9;
+  --color-on-tertiary: #00363a;
+  --color-on-tertiary-container: #ffffff;
+  --color-on-tertiary-fixed: #002022;
+  --color-on-tertiary-fixed-variant: #004f54;
+
+  --color-error: var(--arkhe-error);
+  --color-on-error: #690005;
+  --color-on-error-container: var(--arkhe-on-error-container);
+
+  /* Typography — aligned with loaded index.html fonts and @arkhe/design-system stacks */
+  --font-sans: var(--arkhe-font-sans);
+  --font-mono: 'JetBrains Mono', var(--arkhe-font-mono);
+  --font-body-sm: var(--arkhe-font-sans);
+  --font-body-md: var(--arkhe-font-sans);
+  --font-body-lg: var(--arkhe-font-sans);
+  --font-display-lg: 'Space Grotesk', var(--arkhe-font-display);
+  --font-display-lg-mobile: 'Space Grotesk', var(--arkhe-font-display);
+  --font-headline-sm: 'Space Grotesk', var(--arkhe-font-display);
+  --font-headline-md: 'Space Grotesk', var(--arkhe-font-display);
+  --font-headline-lg: 'Space Grotesk', var(--arkhe-font-display);
+  --font-headline-lg-mobile: 'Space Grotesk', var(--arkhe-font-display);
+  --font-label-sm: 'JetBrains Mono', var(--arkhe-font-mono);
+  --font-label-md: 'JetBrains Mono', var(--arkhe-font-mono);
+  --font-code-sm: 'JetBrains Mono', var(--arkhe-font-mono);
+  --font-code-md: 'JetBrains Mono', var(--arkhe-font-mono);
+  --font-code-lg: 'JetBrains Mono', var(--arkhe-font-mono);
+
+  /* Type scale */
+  --text-label-md: 0.75rem;
+  --text-label-md--line-height: 1rem;
+  --text-label-md--letter-spacing: 0.06em;
+  --text-label-md--font-weight: 600;
+  --text-label-sm: 0.625rem;
+  --text-label-sm--line-height: 0.875rem;
+  --text-label-sm--letter-spacing: 0.08em;
+  --text-label-sm--font-weight: 600;
+  --text-code-sm: 0.6875rem;
+  --text-code-sm--line-height: 1rem;
+  --text-code-sm--letter-spacing: 0.02em;
+  --text-code-sm--font-weight: 400;
+  --text-code-md: 0.8125rem;
+  --text-code-md--line-height: 1.375rem;
+  --text-code-md--font-weight: 400;
+  --text-code-lg: 0.9375rem;
+  --text-code-lg--line-height: 1.5rem;
+  --text-code-lg--font-weight: 500;
+  --text-body-sm: 0.8125rem;
+  --text-body-sm--line-height: 1.25rem;
+  --text-body-sm--font-weight: 400;
+  --text-body-md: 0.9375rem;
+  --text-body-md--line-height: 1.5rem;
+  --text-body-md--font-weight: 400;
+  --text-body-lg: 1.125rem;
+  --text-body-lg--line-height: 1.75rem;
+  --text-body-lg--font-weight: 400;
+  --text-headline-sm: 1rem;
+  --text-headline-sm--line-height: 1.5rem;
+  --text-headline-sm--font-weight: 600;
+  --text-headline-md: 1.25rem;
+  --text-headline-md--line-height: 1.75rem;
+  --text-headline-md--letter-spacing: -0.01em;
+  --text-headline-md--font-weight: 600;
+  --text-headline-lg: 2rem;
+  --text-headline-lg--line-height: 2.5rem;
+  --text-headline-lg--letter-spacing: -0.02em;
+  --text-headline-lg--font-weight: 600;
+  --text-headline-lg-mobile: 1.5rem;
+  --text-headline-lg-mobile--line-height: 2rem;
+  --text-headline-lg-mobile--letter-spacing: -0.01em;
+  --text-headline-lg-mobile--font-weight: 600;
+  --text-display-lg: 3rem;
+  --text-display-lg--line-height: 3.5rem;
+  --text-display-lg--letter-spacing: -0.03em;
+  --text-display-lg--font-weight: 700;
+  --text-display-lg-mobile: 2rem;
+  --text-display-lg-mobile--line-height: 2.5rem;
+  --text-display-lg-mobile--letter-spacing: -0.02em;
+  --text-display-lg-mobile--font-weight: 700;
+}
