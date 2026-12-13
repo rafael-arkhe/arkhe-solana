@@ -3,7 +3,7 @@
 
 Valida:
 1. Parsing estrito (fail-closed) de todos os `Cargo.toml` e `foundry.toml` do repositório.
-2. Propriedade e caminho canônico de todos os crates em `[reserved_crates]` e `[domain_crates]`.
+2. Propriedade e caminho canônico de todos os crates em `[reserved_crates]`, `[transversal_crates]` e `[domain_crates]`.
 3. Ausência de duplicatas intra-repositório e entre repositórios fora de `[deprecated_duplicates]`.
 4. Integridade do manifesto constitucional, catálogos de idioma (`quadratic-agi`) e pinos Cargo de `arkhe-core`.
 5. Fronteiras de espelhos `solana/` e `os/` (incluindo detecção de submódulo Git canônico via `.gitmodules`).
@@ -26,8 +26,8 @@ from pathlib import Path
 
 import tomllib
 
-IGNORED_DIRS = {".git", "target", "node_modules", "__pycache__", ".venv"}
-IGNORED_SOLIDITY_DIRS = IGNORED_DIRS | {"lib", "out", "cache"}
+IGNORED_DIRS = {".git", "target", "node_modules", "__pycache__", ".venv", "archive"}
+IGNORED_SOLIDITY_DIRS = (IGNORED_DIRS - {"archive"}) | {"lib", "out", "cache"}
 SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
 GIT_REV_RE = re.compile(r"^[0-9a-f]{40}$")
 SEMVER_TAG_RE = re.compile(r"^v[0-9]+\.[0-9]+\.[0-9]+(?:[-+][0-9A-Za-z.-]+)?$")
@@ -88,6 +88,17 @@ def load_registry(registry_path: Path) -> dict:
         for field in ("owner_repo", "canonical_path", "min_rev"):
             if not isinstance(entry.get(field), str) or not entry[field].strip():
                 raise ValueError(f"Crate reservado {crate_name!r} sem campo obrigatório {field!r}")
+    transversal = data.get("transversal_crates", {})
+    if not isinstance(transversal, dict):
+        raise ValueError("Seção [transversal_crates] inválida em architecture-registry.toml")
+    for crate_name, entry in transversal.items():
+        if not isinstance(entry, dict):
+            raise ValueError(f"Entrada inválida em [transversal_crates.{crate_name}]")
+        for field in ("owner_repo", "canonical_path", "min_rev"):
+            if not isinstance(entry.get(field), str) or not entry[field].strip():
+                raise ValueError(
+                    f"Crate transversal {crate_name!r} sem campo obrigatório {field!r}"
+                )
 
     domain_crates = data.get("domain_crates", {})
     if not isinstance(domain_crates, dict):
@@ -126,7 +137,6 @@ def load_registry(registry_path: Path) -> dict:
                         f"Entrada [deprecated_duplicates.{crate_name}].legacy_paths[{idx}] "
                         f"sem campo obrigatório {lfield!r}"
                     )
-
     solidity_tc = data.get("toolchain", {}).get("solidity")
     if not isinstance(solidity_tc, dict):
         raise ValueError(
@@ -271,7 +281,7 @@ def scan_cargo_manifests_strict(
             manifest = tomllib.loads(raw_text)
         except tomllib.TOMLDecodeError as exc:
             parse_errors.append(
-                f"Manifesto Cargo.toml inválido em {rel_file}: erro de parsing TOML ({exc})"
+                f"Erro de parsing TOML em {rel_file}: manifesto Cargo.toml inválido (erro de parsing TOML: {exc})"
             )
             continue
         pkg = manifest.get("package")
@@ -567,6 +577,11 @@ def validate_constitutional_manifest(
     extra_allowed = cm.get("allowed_arkhe_core_revs")
     if isinstance(extra_allowed, list):
         allowed_revs.update(str(r) for r in extra_allowed)
+    legacy_by_repo = cm.get("allowed_legacy_arkhe_core_revs")
+    if isinstance(legacy_by_repo, dict):
+        repo_legacy = legacy_by_repo.get(repo_name)
+        if isinstance(repo_legacy, list):
+            allowed_revs.update(str(r) for r in repo_legacy)
 
     if parsed_manifests is None:
         parsed_manifests, _ = scan_cargo_manifests_strict(repo_root)
@@ -593,7 +608,7 @@ def validate_constitutional_manifest(
                 errors.append(
                     f"{rel_path}: dependência arkhe-core deve fixar 'rev' Git completo de 40 hex (obtido: {rev!r})"
                 )
-            elif repo_name == QUADRATIC_AGI_REPO and rev not in allowed_revs:
+            elif rev not in allowed_revs:
                 errors.append(
                     f"{rel_path}: pino obsoleto ou divergente de arkhe-core (rev={rev}); "
                     f"esperado mínimo/canônico {min_core_rev}"
@@ -612,6 +627,7 @@ def validate_repository(
     errors: list[str] = []
     registry = load_registry(registry_path)
     reserved: dict[str, dict] = registry["reserved_crates"]
+    transversal: dict[str, dict] = registry.get("transversal_crates", {})
     domain_crates: dict[str, dict] = registry.get("domain_crates", {})
     deprecated: dict[str, dict] = registry.get("deprecated_duplicates", {})
 
@@ -677,6 +693,37 @@ def validate_repository(
         if spec["owner_repo"] == repo_name and crate_name not in seen_reserved:
             errors.append(
                 f"Crate canônico {crate_name!r} ausente em {repo_name}:{spec['canonical_path']}/Cargo.toml"
+            )
+
+    # 1b. Validar todos os [transversal_crates].
+    seen_transversal: set[str] = set()
+    for crate_name, rel_dir in manifests:
+        if crate_name not in transversal:
+            continue
+        spec = transversal[crate_name]
+        owner_repo = spec["owner_repo"]
+        canonical_path = spec["canonical_path"]
+        allowed_legacy = set(spec.get("allowed_legacy_paths", []))
+        current_loc = f"{repo_name}:{rel_dir}"
+        if repo_name == owner_repo and rel_dir == canonical_path:
+            seen_transversal.add(crate_name)
+        elif current_loc in allowed_legacy:
+            continue
+        elif repo_name != owner_repo:
+            errors.append(
+                f"Crate transversal protegido {crate_name!r} proibido em {repo_name} ({rel_dir}/Cargo.toml); "
+                f"proprietário canônico: {owner_repo}:{canonical_path}"
+            )
+        else:
+            errors.append(
+                f"Crate transversal protegido {crate_name!r} fora do caminho canônico em {repo_name}: "
+                f"encontrado em {rel_dir}/Cargo.toml, esperado em {canonical_path}/Cargo.toml"
+            )
+
+    for crate_name, spec in transversal.items():
+        if spec["owner_repo"] == repo_name and crate_name not in seen_transversal:
+            errors.append(
+                f"Crate transversal canônico {crate_name!r} ausente em {repo_name}:{spec['canonical_path']}/Cargo.toml"
             )
 
     # 2. Validar todos os [domain_crates] (respeitando transições explícitas em [deprecated_duplicates]).
@@ -1312,7 +1359,10 @@ def main(argv: list[str] | None = None) -> int:
             print(f"  - {err}", file=sys.stderr)
         return 1
 
-    print(f"OK: registro arquitetural canônico validado para {target_label} (modo fail-closed).")
+    print(
+        f"OK: registro arquitetural canônico validado para {target_label} "
+        "(modo fail-closed: 0 duplicatas não autorizadas, 0 manifestos Cargo inválidos)."
+    )
     return 0
 
 

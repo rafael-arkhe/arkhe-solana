@@ -49,6 +49,9 @@ jobs:
     - name: Check format
       run: cargo fmt --all --check
 
+    - name: Check exception workspace (programs/arkhe-verify)
+      run: cargo check --locked --manifest-path programs/arkhe-verify/Cargo.toml
+
   pt-br-localization:
     name: "localização pt-BR"
     runs-on: ubuntu-latest
