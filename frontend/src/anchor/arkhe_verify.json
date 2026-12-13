@@ -6,6 +6,74 @@
   },
   "instructions": [
     {
+      "name": "initializeCheckpoint",
+      "accounts": [
+        {
+          "name": "checkpoint",
+          "isMut": true,
+          "isSigner": false
+        },
+        {
+          "name": "program",
+          "isMut": false,
+          "isSigner": false
+        },
+        {
+          "name": "programData",
+          "isMut": false,
+          "isSigner": false
+        },
+        {
+          "name": "upgradeAuthority",
+          "isMut": true,
+          "isSigner": true
+        },
+        {
+          "name": "systemProgram",
+          "isMut": false,
+          "isSigner": false
+        }
+      ],
+      "args": []
+    },
+    {
+      "name": "proposeAuthority",
+      "accounts": [
+        {
+          "name": "checkpoint",
+          "isMut": true,
+          "isSigner": false
+        },
+        {
+          "name": "authority",
+          "isMut": false,
+          "isSigner": true
+        }
+      ],
+      "args": [
+        {
+          "name": "newAuthority",
+          "type": "publicKey"
+        }
+      ]
+    },
+    {
+      "name": "acceptAuthority",
+      "accounts": [
+        {
+          "name": "checkpoint",
+          "isMut": true,
+          "isSigner": false
+        },
+        {
+          "name": "newAuthority",
+          "isMut": false,
+          "isSigner": true
+        }
+      ],
+      "args": []
+    },
+    {
       "name": "postMmrRoot",
       "accounts": [
         {
@@ -15,13 +83,8 @@
         },
         {
           "name": "authority",
-          "isMut": true,
-          "isSigner": true
-        },
-        {
-          "name": "systemProgram",
           "isMut": false,
-          "isSigner": false
+          "isSigner": true
         }
       ],
       "args": [
@@ -43,6 +106,16 @@
     {
       "name": "settleRoyalty",
       "accounts": [
+        {
+          "name": "checkpoint",
+          "isMut": false,
+          "isSigner": false
+        },
+        {
+          "name": "receipt",
+          "isMut": true,
+          "isSigner": false
+        },
         {
           "name": "payer",
           "isMut": true,
@@ -72,6 +145,19 @@
         {
           "name": "amount",
           "type": "u64"
+        },
+        {
+          "name": "settlementId",
+          "type": {
+            "array": [
+              "u8",
+              32
+            ]
+          }
+        },
+        {
+          "name": "proof",
+          "type": "bytes"
         }
       ]
     }
@@ -84,6 +170,10 @@
         "fields": [
           {
             "name": "authority",
+            "type": "publicKey"
+          },
+          {
+            "name": "pendingAuthority",
             "type": "publicKey"
           },
           {
@@ -104,6 +194,83 @@
             "type": "u64"
           },
           {
+            "name": "rootHistory",
+            "type": {
+              "array": [
+                {
+                  "array": [
+                    "u8",
+                    32
+                  ]
+                },
+                16
+              ]
+            }
+          },
+          {
+            "name": "rootHistoryIndex",
+            "type": "u8"
+          },
+          {
+            "name": "rootHistoryLen",
+            "type": "u8"
+          },
+          {
+            "name": "bump",
+            "type": "u8"
+          }
+        ]
+      }
+    },
+    {
+      "name": "RoyaltyReceipt",
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "recordHash",
+            "type": {
+              "array": [
+                "u8",
+                32
+              ]
+            }
+          },
+          {
+            "name": "settlementId",
+            "type": {
+              "array": [
+                "u8",
+                32
+              ]
+            }
+          },
+          {
+            "name": "payer",
+            "type": "publicKey"
+          },
+          {
+            "name": "recipient",
+            "type": "publicKey"
+          },
+          {
+            "name": "amount",
+            "type": "u64"
+          },
+          {
+            "name": "root",
+            "type": {
+              "array": [
+                "u8",
+                32
+              ]
+            }
+          },
+          {
+            "name": "settledAtSlot",
+            "type": "u64"
+          },
+          {
             "name": "bump",
             "type": "u8"
           }
@@ -112,6 +279,61 @@
     }
   ],
   "events": [
+    {
+      "name": "CheckpointInitializedEvent",
+      "fields": [
+        {
+          "name": "authority",
+          "type": "publicKey",
+          "index": false
+        },
+        {
+          "name": "slot",
+          "type": "u64",
+          "index": false
+        }
+      ]
+    },
+    {
+      "name": "AuthorityProposedEvent",
+      "fields": [
+        {
+          "name": "currentAuthority",
+          "type": "publicKey",
+          "index": false
+        },
+        {
+          "name": "pendingAuthority",
+          "type": "publicKey",
+          "index": false
+        },
+        {
+          "name": "slot",
+          "type": "u64",
+          "index": false
+        }
+      ]
+    },
+    {
+      "name": "AuthorityTransferredEvent",
+      "fields": [
+        {
+          "name": "previousAuthority",
+          "type": "publicKey",
+          "index": false
+        },
+        {
+          "name": "newAuthority",
+          "type": "publicKey",
+          "index": false
+        },
+        {
+          "name": "slot",
+          "type": "u64",
+          "index": false
+        }
+      ]
+    },
     {
       "name": "MmrRootPostedEvent",
       "fields": [
@@ -156,6 +378,16 @@
           "index": false
         },
         {
+          "name": "settlementId",
+          "type": {
+            "array": [
+              "u8",
+              32
+            ]
+          },
+          "index": false
+        },
+        {
           "name": "payer",
           "type": "publicKey",
           "index": false
@@ -168,6 +400,16 @@
         {
           "name": "amount",
           "type": "u64",
+          "index": false
+        },
+        {
+          "name": "root",
+          "type": {
+            "array": [
+              "u8",
+              32
+            ]
+          },
           "index": false
         },
         {
@@ -213,6 +455,61 @@
       "code": 6006,
       "name": "InvalidRecipient",
       "msg": "Destinatário de royalty inválido."
+    },
+    {
+      "code": 6007,
+      "name": "UnauthorizedUpgradeAuthority",
+      "msg": "Apenas a autoridade de atualização BPF do programa pode inicializar o checkpoint MMR."
+    },
+    {
+      "code": 6008,
+      "name": "InvalidProgramData",
+      "msg": "Conta ProgramData inválida para o programa arkhe_verify."
+    },
+    {
+      "code": 6009,
+      "name": "CheckpointNotInitialized",
+      "msg": "Checkpoint MMR ainda não foi inicializado."
+    },
+    {
+      "code": 6010,
+      "name": "InvalidAuthority",
+      "msg": "Nova autoridade inválida para rotação do checkpoint MMR."
+    },
+    {
+      "code": 6011,
+      "name": "NoPendingAuthority",
+      "msg": "Nenhuma autoridade pendente configurada para aceitação."
+    },
+    {
+      "code": 6012,
+      "name": "UnauthorizedPendingAuthority",
+      "msg": "Apenas a autoridade pendente nomeada pode aceitar a rotação."
+    },
+    {
+      "code": 6013,
+      "name": "InvalidSettlementId",
+      "msg": "Identificador de liquidação inválido: não pode ser nulo."
+    },
+    {
+      "code": 6014,
+      "name": "EmptyProof",
+      "msg": "A prova de inclusão AKG-MMR-v2 não pode estar vazia."
+    },
+    {
+      "code": 6015,
+      "name": "MalformedProof",
+      "msg": "Prova de inclusão AKG-MMR-v2 malformada ou com bytes excedentes."
+    },
+    {
+      "code": 6016,
+      "name": "InvalidInclusionProof",
+      "msg": "Prova de inclusão AKG-MMR-v2 inválida para a obra e destinatário informados."
+    },
+    {
+      "code": 6017,
+      "name": "UnknownOrStaleMmrRoot",
+      "msg": "Raiz MMR desconhecida ou expirada fora do buffer circular do checkpoint."
     }
   ]
 }

@@ -10,14 +10,18 @@ import {
   ARKHE_MEMO_VERSION,
   MAX_METADATA_URI_BYTES,
   MAX_SPL_MEMO_BYTES,
+  MMR_ROOT_CHECKPOINT_SIZE,
+  SOLANA_TX_PACKET_LIMIT_BYTES,
   buildAnchorRecordTx,
   buildPostMmrRootTx,
   buildSettleRoyaltyTx,
   computeAnchorDiscriminator,
   decodeMmrRootCheckpointData,
   deriveMmrRootPda,
+  deriveRoyaltyReceiptPda,
   encodeArkheMemoPayload,
   encodeMmrRootCheckpointData,
+  encodeSerializedInclusionProof,
   extractAnchoredMemoFromParsedTx,
   fetchAnchoredMemoBySignature,
   fetchAnchoredMemoRecords,
@@ -29,8 +33,11 @@ import { DEFAULT_ARKHE_PROGRAM_ID, SPL_MEMO_PROGRAM_ID } from '../solana/config'
 
 const TEST_PROGRAM_ID = new PublicKey(DEFAULT_ARKHE_PROGRAM_ID);
 
-describe('arkhe_verify SPL Memo & minimal Anchor client', () => {
+describe('arkhe_verify SPL Memo & Anchor client', () => {
   it('converts camelCase IDL names to snake_case discriminators', () => {
+    expect(toSnakeCase('initializeCheckpoint')).toBe('initialize_checkpoint');
+    expect(toSnakeCase('proposeAuthority')).toBe('propose_authority');
+    expect(toSnakeCase('acceptAuthority')).toBe('accept_authority');
     expect(toSnakeCase('postMmrRoot')).toBe('post_mmr_root');
     expect(toSnakeCase('settleRoyalty')).toBe('settle_royalty');
   });
@@ -121,7 +128,6 @@ describe('arkhe_verify SPL Memo & minimal Anchor client', () => {
         },
       }) as unknown as ParsedTransactionWithMeta;
 
-    // Spoofed authority (not in signers) must be rejected
     expect(extractAnchoredMemoFromParsedTx('sig-spoof', makeParsedTx(spoofedMemo, creator))).toBeNull();
 
     const mockConnection = {
@@ -145,72 +151,147 @@ describe('arkhe_verify SPL Memo & minimal Anchor client', () => {
     expect(list[0].signature).toBe('sig-valid');
   });
 
-  it('round-trips MmrRootCheckpoint PDA encoding and builds postMmrRoot transaction', async () => {
+  it('round-trips 635-byte MmrRootCheckpoint ring buffer encoding and builds postMmrRoot transaction', async () => {
     const authority = Keypair.generate().publicKey;
-    const root = new Uint8Array(32).fill(0x77);
+    const pendingAuthority = Keypair.generate().publicKey;
+    const root1 = new Uint8Array(32).fill(0x77);
+    const root2 = new Uint8Array(32).fill(0x88);
     const [pda, bump] = deriveMmrRootPda(TEST_PROGRAM_ID);
 
     const encoded = await encodeMmrRootCheckpointData({
       authority,
-      root,
+      pendingAuthority,
+      root: root2,
       leafCount: 12n,
       updatedAtSlot: 99_001n,
+      rootHistory: [root1, root2],
+      rootHistoryIndex: 2,
+      rootHistoryLen: 2,
       bump,
     });
-    expect(encoded.length).toBe(89);
+    expect(encoded.length).toBe(MMR_ROOT_CHECKPOINT_SIZE);
 
     const decoded = decodeMmrRootCheckpointData(pda, encoded);
     expect(decoded.pda).toBe(pda.toBase58());
     expect(decoded.authority).toBe(authority.toBase58());
-    expect(decoded.rootHex).toBe('77'.repeat(32));
+    expect(decoded.pendingAuthority).toBe(pendingAuthority.toBase58());
+    expect(decoded.rootHex).toBe('88'.repeat(32));
     expect(decoded.leafCount).toBe(12n);
     expect(decoded.updatedAtSlot).toBe(99_001n);
+    expect(decoded.rootHistoryLen).toBe(2);
+    expect(decoded.rootHistoryIndex).toBe(2);
+    expect(decoded.rootHistoryHex).toEqual(['77'.repeat(32), '88'.repeat(32)]);
     expect(decoded.bump).toBe(bump);
 
     const { transaction, checkpointPda } = await buildPostMmrRootTx({
       authority,
-      root,
+      root: root2,
       leafCount: 12n,
       programId: TEST_PROGRAM_ID,
     });
     expect(checkpointPda.equals(pda)).toBe(true);
     const ix = transaction.instructions[0];
     expect(ix.programId.equals(TEST_PROGRAM_ID)).toBe(true);
-    expect(ix.keys).toHaveLength(3);
+    expect(ix.keys).toHaveLength(2);
+    expect(ix.keys[0].pubkey.equals(pda)).toBe(true);
+    expect(ix.keys[1].pubkey.equals(authority)).toBe(true);
     expect(ix.data.length).toBe(48); // 8 disc + 32 root + 8 u64
   });
 
-  it('builds minimal settleRoyalty transaction and rejects zero-amount transfers', async () => {
+  it('builds settleRoyalty transaction with checkpoint, receipt PDA, and inclusion proof within 1232-byte budget', async () => {
     const payer = Keypair.generate().publicKey;
     const recipient = Keypair.generate().publicKey;
     const recordHash = new Uint8Array(32).fill(0x55);
+    const settlementId = new Uint8Array(32).fill(0x66);
+    const [expectedCheckpoint] = deriveMmrRootPda(TEST_PROGRAM_ID);
+    const [expectedReceipt] = deriveRoyaltyReceiptPda(recordHash, settlementId, TEST_PROGRAM_ID);
 
-    const { transaction } = await buildSettleRoyaltyTx({
-      recordHash,
-      payer,
-      recipient,
-      amountLamports: 150_000_000n,
-      programId: TEST_PROGRAM_ID,
-    });
+    // Multi-peak 7-leaf proof (4 hashes: 2 internal + 2 bagged peaks)
+    const inclusionProof = {
+      expectedRoot: new Uint8Array(32).fill(0x99),
+      leafIndex: 2n,
+      totalLeaves: 7n,
+      hashes: [
+        new Uint8Array(32).fill(0x11),
+        new Uint8Array(32).fill(0x22),
+        new Uint8Array(32).fill(0x33),
+        new Uint8Array(32).fill(0x44),
+      ],
+      directions: ['right', 'left', 'bag_peak_1', 'bag_peak_2'],
+    };
+
+    const encodedProof = encodeSerializedInclusionProof(inclusionProof);
+
+    const { transaction, checkpointPda, receiptPda, proofBytes, serializedTxBytes } =
+      await buildSettleRoyaltyTx({
+        recordHash,
+        payer,
+        recipient,
+        amountLamports: 150_000_000n,
+        settlementId,
+        inclusionProof,
+        programId: TEST_PROGRAM_ID,
+      });
+
+    expect(checkpointPda.equals(expectedCheckpoint)).toBe(true);
+    expect(receiptPda.equals(expectedReceipt)).toBe(true);
+    expect(proofBytes).toEqual(encodedProof);
+    expect(serializedTxBytes).toBeLessThanOrEqual(SOLANA_TX_PACKET_LIMIT_BYTES);
 
     const ix = transaction.instructions[0];
     expect(ix.programId.equals(TEST_PROGRAM_ID)).toBe(true);
-    expect(ix.keys).toHaveLength(3);
-    expect(ix.keys[0].pubkey.equals(payer)).toBe(true);
-    expect(ix.keys[0].isSigner).toBe(true);
-    expect(ix.keys[1].pubkey.equals(recipient)).toBe(true);
-    expect(ix.keys[2].pubkey.equals(SystemProgram.programId)).toBe(true);
-    expect(ix.data.length).toBe(48); // 8 disc + 32 record_hash + 8 u64
+    expect(ix.keys).toHaveLength(5);
+    expect(ix.keys[0].pubkey.equals(expectedCheckpoint)).toBe(true);
+    expect(ix.keys[0].isWritable).toBe(false);
+    expect(ix.keys[1].pubkey.equals(expectedReceipt)).toBe(true);
+    expect(ix.keys[1].isWritable).toBe(true);
+    expect(ix.keys[2].pubkey.equals(payer)).toBe(true);
+    expect(ix.keys[2].isSigner).toBe(true);
+    expect(ix.keys[3].pubkey.equals(recipient)).toBe(true);
+    expect(ix.keys[3].isWritable).toBe(true);
+    expect(ix.keys[4].pubkey.equals(SystemProgram.programId)).toBe(true);
 
+    // 8 disc + 32 record_hash + 8 u64 amount + 32 settlement_id + 4 u32 vec len + proofBytes
+    expect(ix.data.length).toBe(8 + 32 + 8 + 32 + 4 + encodedProof.byteLength);
+
+    // Zero-amount must be rejected
     await expect(
       buildSettleRoyaltyTx({
         recordHash,
         payer,
         recipient,
         amountLamports: 0n,
+        settlementId,
+        inclusionProof,
         programId: TEST_PROGRAM_ID,
       })
     ).rejects.toThrow(/maior que zero/);
+
+    // Empty proof must be rejected
+    await expect(
+      buildSettleRoyaltyTx({
+        recordHash,
+        payer,
+        recipient,
+        amountLamports: 150_000_000n,
+        settlementId,
+        inclusionProof: new Uint8Array(0),
+        programId: TEST_PROGRAM_ID,
+      })
+    ).rejects.toThrow(/não pode estar vazia/);
+
+    // Oversized proof exceeding Solana's 1,232-byte packet limit must be rejected
+    await expect(
+      buildSettleRoyaltyTx({
+        recordHash,
+        payer,
+        recipient,
+        amountLamports: 150_000_000n,
+        settlementId,
+        inclusionProof: new Uint8Array(1000).fill(0xab),
+        programId: TEST_PROGRAM_ID,
+      })
+    ).rejects.toThrow(/excede o limite de pacote Solana/);
   });
 
   it('formats user rejection and RPC timeout errors clearly in pt-BR', () => {

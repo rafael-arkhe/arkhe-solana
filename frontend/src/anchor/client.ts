@@ -21,6 +21,16 @@ export const ARKHE_MEMO_VERSION = 'arkhe-memo-v1' as const;
 export const MAX_METADATA_URI_BYTES = 512;
 export const MAX_SPL_MEMO_BYTES = 800;
 export const SOLANA_TX_PACKET_LIMIT_BYTES = 1232;
+export const MMR_ROOT_HISTORY_LEN = 16;
+export const MMR_ROOT_CHECKPOINT_SIZE = 635;
+
+export interface SerializedInclusionProof {
+  expectedRoot: Uint8Array;
+  leafIndex: bigint;
+  totalLeaves: bigint;
+  hashes: Uint8Array[];
+  directions: string[];
+}
 
 export interface ArkheMemoPayload {
   v: typeof ARKHE_MEMO_VERSION;
@@ -43,16 +53,23 @@ export interface AnchoredMemoRecord {
 export interface MmrRootCheckpointAccount {
   pda: string;
   authority: string;
+  pendingAuthority: string;
   root: Uint8Array;
   rootHex: string;
   leafCount: bigint;
   updatedAtSlot: bigint;
+  rootHistory: Uint8Array[];
+  rootHistoryHex: string[];
+  rootHistoryIndex: number;
+  rootHistoryLen: number;
   bump: number;
 }
 
 export type AnchorInstructionName = 'anchorMemo' | 'postMmrRoot' | 'settleRoyalty';
 
 const MMR_ROOT_SEED = new TextEncoder().encode('mmr_root');
+const RECEIPT_SEED = new TextEncoder().encode('receipt');
+const PLACEHOLDER_BLOCKHASH = '11111111111111111111111111111111';
 const textEncoder = new TextEncoder();
 const textDecoder = new TextDecoder('utf-8', { fatal: true });
 
@@ -85,6 +102,15 @@ function concatBytes(parts: Uint8Array[]): Uint8Array {
     offset += part.length;
   }
   return out;
+}
+
+function encodeU32LE(value: number): Uint8Array {
+  if (!Number.isInteger(value) || value < 0 || value > 0xffff_ffff) {
+    throw new Error('Valor u32 inválido.');
+  }
+  const buf = new Uint8Array(4);
+  new DataView(buf.buffer).setUint32(0, value, true);
+  return buf;
 }
 
 function encodeU64LE(value: bigint): Uint8Array {
@@ -389,35 +415,109 @@ export function deriveMmrRootPda(
 }
 
 /**
- * Decodes an on-chain Anchor `MmrRootCheckpoint` account buffer:
+ * Derives the deterministic `RoyaltyReceipt` replay-protection PDA:
+ * seeds = [b"receipt", record_hash, settlement_id].
+ */
+export function deriveRoyaltyReceiptPda(
+  recordHash: Uint8Array,
+  settlementId: Uint8Array,
+  programId: PublicKey = getArkheProgramId()
+): [PublicKey, number] {
+  assertValid32ByteHash(recordHash, 'Resumo BLAKE3 da obra');
+  assertValid32ByteHash(settlementId, 'Identificador de liquidação');
+  return PublicKey.findProgramAddressSync(
+    [RECEIPT_SEED, recordHash, settlementId],
+    programId
+  );
+}
+
+/**
+ * Serializes an `AKG-MMR-v2` inclusion proof into the Borsh binary layout
+ * expected by `arkhe_verify::SerializedInclusionProof`.
+ */
+export function encodeSerializedInclusionProof(proof: SerializedInclusionProof): Uint8Array {
+  assertValid32ByteHash(proof.expectedRoot, 'Raiz MMR esperada');
+  if (proof.totalLeaves <= 0n) {
+    throw new Error('A contagem total de folhas MMR deve ser maior que zero.');
+  }
+  if (proof.leafIndex < 0n || proof.leafIndex >= proof.totalLeaves) {
+    throw new Error('Índice de folha MMR fora dos limites.');
+  }
+  if (proof.hashes.length !== proof.directions.length) {
+    throw new Error('Quantidade de hashes e direções da prova MMR deve coincidir.');
+  }
+  for (const hash of proof.hashes) {
+    if (hash.length !== 32) {
+      throw new Error('Cada hash da prova MMR deve conter exatamente 32 bytes.');
+    }
+  }
+
+  const parts: Uint8Array[] = [
+    proof.expectedRoot,
+    encodeU64LE(proof.leafIndex),
+    encodeU64LE(proof.totalLeaves),
+    encodeU32LE(proof.hashes.length),
+    ...proof.hashes,
+    encodeU32LE(proof.directions.length),
+    ...proof.directions.map((dir) => {
+      const encoded = textEncoder.encode(dir);
+      return concatBytes([encodeU32LE(encoded.length), encoded]);
+    }),
+  ];
+  return concatBytes(parts);
+}
+
+/**
+ * Decodes an on-chain Anchor `MmrRootCheckpoint` account buffer (635 bytes):
  * - [0..8]: 8-byte Anchor account discriminator
  * - [8..40]: authority (Pubkey, 32 bytes)
- * - [40..72]: root ([u8; 32], 32 bytes)
- * - [72..80]: leaf_count (u64 LE)
- * - [80..88]: updated_at_slot (u64 LE)
- * - [88]: bump (u8)
+ * - [40..72]: pending_authority (Pubkey, 32 bytes)
+ * - [72..104]: root ([u8; 32], 32 bytes)
+ * - [104..112]: leaf_count (u64 LE)
+ * - [112..120]: updated_at_slot (u64 LE)
+ * - [120..632]: root_history ([[u8; 32]; 16], 512 bytes)
+ * - [632]: root_history_index (u8)
+ * - [633]: root_history_len (u8)
+ * - [634]: bump (u8)
  */
 export function decodeMmrRootCheckpointData(
   pda: PublicKey,
   raw: Uint8Array
 ): MmrRootCheckpointAccount {
-  if (raw.length < 89) {
+  if (raw.length < MMR_ROOT_CHECKPOINT_SIZE) {
     throw new Error('Dados da conta MmrRootCheckpoint truncados ou inválidos.');
   }
   const view = new DataView(raw.buffer, raw.byteOffset, raw.byteLength);
   const authority = new PublicKey(raw.slice(8, 40)).toBase58();
-  const root = raw.slice(40, 72);
-  const leafCount = view.getBigUint64(72, true);
-  const updatedAtSlot = view.getBigUint64(80, true);
-  const bump = raw[88];
+  const pendingAuthority = new PublicKey(raw.slice(40, 72)).toBase58();
+  const root = raw.slice(72, 104);
+  const leafCount = view.getBigUint64(104, true);
+  const updatedAtSlot = view.getBigUint64(112, true);
+  const rootHistoryIndex = raw[632];
+  const rootHistoryLen = Math.min(raw[633], MMR_ROOT_HISTORY_LEN);
+  const bump = raw[634];
+
+  const rootHistory: Uint8Array[] = [];
+  const rootHistoryHex: string[] = [];
+  for (let i = 0; i < rootHistoryLen; i++) {
+    const start = 120 + i * 32;
+    const entry = raw.slice(start, start + 32);
+    rootHistory.push(entry);
+    rootHistoryHex.push(bytesToHex(entry));
+  }
 
   return {
     pda: pda.toBase58(),
     authority,
+    pendingAuthority,
     root,
     rootHex: bytesToHex(root),
     leafCount,
     updatedAtSlot,
+    rootHistory,
+    rootHistoryHex,
+    rootHistoryIndex,
+    rootHistoryLen,
     bump,
   };
 }
@@ -427,20 +527,39 @@ export function decodeMmrRootCheckpointData(
  */
 export async function encodeMmrRootCheckpointData(checkpoint: {
   authority: PublicKey;
+  pendingAuthority?: PublicKey;
   root: Uint8Array;
   leafCount: bigint;
   updatedAtSlot: bigint;
+  rootHistory?: Uint8Array[];
+  rootHistoryIndex?: number;
+  rootHistoryLen?: number;
   bump: number;
 }): Promise<Uint8Array> {
   assertValid32ByteHash(checkpoint.root, 'Raiz MMR');
   const discriminator = await computeAnchorDiscriminator('account', IDL.accounts[0].name);
+  const pending = checkpoint.pendingAuthority ?? PublicKey.default;
+  const historyInput = checkpoint.rootHistory ?? [checkpoint.root];
+  const historyLen = checkpoint.rootHistoryLen ?? Math.min(historyInput.length, MMR_ROOT_HISTORY_LEN);
+  const historyIndex = checkpoint.rootHistoryIndex ?? historyLen % MMR_ROOT_HISTORY_LEN;
+
+  const historyBuf = new Uint8Array(MMR_ROOT_HISTORY_LEN * 32);
+  for (let i = 0; i < Math.min(historyInput.length, MMR_ROOT_HISTORY_LEN); i++) {
+    if (historyInput[i].length !== 32) {
+      throw new Error('Cada entrada do buffer circular MMR deve ter 32 bytes.');
+    }
+    historyBuf.set(historyInput[i], i * 32);
+  }
+
   return concatBytes([
     discriminator,
     checkpoint.authority.toBytes(),
+    pending.toBytes(),
     checkpoint.root,
     encodeU64LE(checkpoint.leafCount),
     encodeU64LE(checkpoint.updatedAtSlot),
-    new Uint8Array([checkpoint.bump & 0xff]),
+    historyBuf,
+    new Uint8Array([historyIndex & 0xff, historyLen & 0xff, checkpoint.bump & 0xff]),
   ]);
 }
 
@@ -454,7 +573,7 @@ export async function fetchMmrRootCheckpoint(
 ): Promise<MmrRootCheckpointAccount | null> {
   const [checkpointPda] = deriveMmrRootPda(programId);
   const info = await connection.getAccountInfo(checkpointPda, 'confirmed');
-  if (!info || info.data.length < 89) return null;
+  if (!info || info.data.length < MMR_ROOT_CHECKPOINT_SIZE) return null;
 
   const data = new Uint8Array(info.data);
   const discriminator = await computeAnchorDiscriminator('account', IDL.accounts[0].name);
@@ -466,7 +585,14 @@ export async function fetchMmrRootCheckpoint(
   return decodeMmrRootCheckpointData(checkpointPda, data);
 }
 
-function getIdlInstruction(name: 'postMmrRoot' | 'settleRoyalty') {
+function getIdlInstruction(
+  name:
+    | 'initializeCheckpoint'
+    | 'proposeAuthority'
+    | 'acceptAuthority'
+    | 'postMmrRoot'
+    | 'settleRoyalty'
+) {
   const ix = IDL.instructions.find((item) => item.name === name);
   if (!ix) {
     throw new Error(`Instrução ${name} não encontrada no IDL arkhe_verify.`);
@@ -475,7 +601,7 @@ function getIdlInstruction(name: 'postMmrRoot' | 'settleRoyalty') {
 }
 
 /**
- * Builds an unsigned `postMmrRoot` transaction for the minimal `arkhe_verify` Anchor program.
+ * Builds an unsigned `postMmrRoot` transaction for `arkhe_verify`.
  */
 export async function buildPostMmrRootTx(params: {
   authority: PublicKey;
@@ -499,8 +625,7 @@ export async function buildPostMmrRootTx(params: {
     programId,
     keys: [
       { pubkey: checkpointPda, isSigner: false, isWritable: true },
-      { pubkey: params.authority, isSigner: true, isWritable: true },
-      { pubkey: SystemProgram.programId, isSigner: false, isWritable: false },
+      { pubkey: params.authority, isSigner: true, isWritable: false },
     ],
     data: Buffer.from(data),
   });
@@ -510,35 +635,64 @@ export async function buildPostMmrRootTx(params: {
 }
 
 /**
- * Builds an unsigned `settleRoyalty` transaction for the minimal `arkhe_verify` Anchor program.
- * Transfers SOL from `payer` to `recipient` via System Program CPI and emits a
- * `RoyaltySettledEvent` bound to `recordHash`.
+ * Builds an unsigned `settleRoyalty` transaction for `arkhe_verify`.
+ * Passes `checkpoint`, `receipt`, `settlement_id`, and the serialized `AKG-MMR-v2`
+ * inclusion proof, and enforces Solana's 1,232-byte transaction packet limit.
  */
 export async function buildSettleRoyaltyTx(params: {
   recordHash: Uint8Array;
   payer: PublicKey;
   recipient: PublicKey;
   amountLamports: bigint;
+  settlementId: Uint8Array;
+  inclusionProof: Uint8Array | SerializedInclusionProof;
   programId?: PublicKey;
-}): Promise<{ transaction: Transaction }> {
+}): Promise<{
+  transaction: Transaction;
+  checkpointPda: PublicKey;
+  receiptPda: PublicKey;
+  receiptBump: number;
+  proofBytes: Uint8Array;
+  serializedTxBytes: number;
+}> {
   assertValid32ByteHash(params.recordHash, 'Resumo BLAKE3 da obra');
+  assertValid32ByteHash(params.settlementId, 'Identificador de liquidação');
   if (params.amountLamports <= 0n) {
     throw new Error('O valor do royalty deve ser maior que zero lamports.');
+  }
+
+  const proofBytes =
+    params.inclusionProof instanceof Uint8Array
+      ? params.inclusionProof
+      : encodeSerializedInclusionProof(params.inclusionProof);
+  if (proofBytes.byteLength === 0) {
+    throw new Error('A prova de inclusão AKG-MMR-v2 não pode estar vazia.');
   }
 
   const programId = params.programId ?? getArkheProgramId();
   const idlIx = getIdlInstruction('settleRoyalty');
   const discriminator = await computeAnchorDiscriminator('global', toSnakeCase(idlIx.name));
+  const [checkpointPda] = deriveMmrRootPda(programId);
+  const [receiptPda, receiptBump] = deriveRoyaltyReceiptPda(
+    params.recordHash,
+    params.settlementId,
+    programId
+  );
 
   const data = concatBytes([
     discriminator,
     params.recordHash,
     encodeU64LE(params.amountLamports),
+    params.settlementId,
+    encodeU32LE(proofBytes.byteLength),
+    proofBytes,
   ]);
 
   const instruction = new TransactionInstruction({
     programId,
     keys: [
+      { pubkey: checkpointPda, isSigner: false, isWritable: false },
+      { pubkey: receiptPda, isSigner: false, isWritable: true },
       { pubkey: params.payer, isSigner: true, isWritable: true },
       { pubkey: params.recipient, isSigner: false, isWritable: true },
       { pubkey: SystemProgram.programId, isSigner: false, isWritable: false },
@@ -547,7 +701,30 @@ export async function buildSettleRoyaltyTx(params: {
   });
 
   const transaction = new Transaction().add(instruction);
-  return { transaction };
+
+  // Measure serialized Solana packet size against the 1,232-byte UDP MTU limit.
+  const sizingTx = new Transaction({
+    feePayer: params.payer,
+    recentBlockhash: PLACEHOLDER_BLOCKHASH,
+  }).add(instruction);
+  const messageBytes = sizingTx.serializeMessage();
+  // Wire format: compact-u16 signature count (1 byte for 1 signer) + 64-byte Ed25519 signature + message
+  const serializedTxBytes = 1 + 64 + messageBytes.length;
+
+  if (serializedTxBytes > SOLANA_TX_PACKET_LIMIT_BYTES) {
+    throw new Error(
+      `Transação settleRoyalty excede o limite de pacote Solana de ${SOLANA_TX_PACKET_LIMIT_BYTES} bytes (${serializedTxBytes} bytes).`
+    );
+  }
+
+  return {
+    transaction,
+    checkpointPda,
+    receiptPda,
+    receiptBump,
+    proofBytes,
+    serializedTxBytes,
+  };
 }
 
 /**

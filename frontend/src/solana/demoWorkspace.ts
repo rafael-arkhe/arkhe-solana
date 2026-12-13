@@ -190,13 +190,19 @@ export function toWorkspaceWorkRecords(works: PersistedDemoWork[]): WorkspaceWor
 export function toDemoMmrCheckpoint(
   state: PersistedDemoWorkspaceState
 ): MmrRootCheckpointAccount {
+  const rootBytes = hexToBytes(state.mmrRootHex);
   return {
     pda: 'DemoMmrRootCheckpointPDA11111111111111111111',
     authority: DEMO_AUTHORITY_ADDRESS,
-    root: hexToBytes(state.mmrRootHex),
+    pendingAuthority: '11111111111111111111111111111111',
+    root: rootBytes,
     rootHex: state.mmrRootHex,
     leafCount: BigInt(state.leafCount),
     updatedAtSlot: BigInt(state.checkpointSlot),
+    rootHistory: [rootBytes],
+    rootHistoryHex: [state.mmrRootHex],
+    rootHistoryIndex: 1,
+    rootHistoryLen: 1,
     bump: 255,
   };
 }

@@ -24,6 +24,8 @@ export default function RoyaltiesSolanaBlinks() {
   const [recordHashInput, setRecordHashInput] = useState('');
   const [recipientInput, setRecipientInput] = useState('');
   const [amountSol, setAmountSol] = useState('0.05');
+  const [settlementIdInput, setSettlementIdInput] = useState('');
+  const [proofHexInput, setProofHexInput] = useState('');
   const [formError, setFormError] = useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [lastSig, setLastSig] = useState<string | null>(null);
@@ -86,6 +88,43 @@ export default function RoyaltiesSolanaBlinks() {
       return;
     }
 
+    let settlementId: Uint8Array;
+    try {
+      if (settlementIdInput.trim()) {
+        settlementId = hexToBytes(settlementIdInput);
+        if (settlementId.length !== 32) {
+          throw new Error(
+            'O identificador de liquidação deve conter exatamente 32 bytes (64 caracteres hexadecimais).'
+          );
+        }
+      } else {
+        settlementId = crypto.getRandomValues(new Uint8Array(32));
+      }
+    } catch (err) {
+      setFormError(
+        err instanceof Error ? err.message : 'Identificador de liquidação inválido.'
+      );
+      return;
+    }
+
+    let inclusionProof: Uint8Array;
+    try {
+      if (!proofHexInput.trim()) {
+        throw new Error(
+          'Informe a prova de inclusão AKG-MMR-v2 serializada em hexadecimal.'
+        );
+      }
+      inclusionProof = hexToBytes(proofHexInput);
+      if (inclusionProof.length === 0) {
+        throw new Error('A prova de inclusão AKG-MMR-v2 não pode estar vazia.');
+      }
+    } catch (err) {
+      setFormError(
+        err instanceof Error ? err.message : 'Prova de inclusão AKG-MMR-v2 inválida.'
+      );
+      return;
+    }
+
     setIsSubmitting(true);
     try {
       const result = await executeAnchorTransaction({
@@ -97,6 +136,8 @@ export default function RoyaltiesSolanaBlinks() {
             payer: publicKey,
             recipient,
             amountLamports: lamportsPreview,
+            settlementId,
+            inclusionProof,
           });
           return transaction;
         },
@@ -235,6 +276,40 @@ export default function RoyaltiesSolanaBlinks() {
                 className="w-full bg-surface-container border border-outline-variant rounded-lg px-3.5 py-2.5 text-sm font-code-sm text-on-surface tabular-nums focus:outline-none focus:border-primary"
               />
             </div>
+          </div>
+
+          <div className="space-y-1.5">
+            <label
+              htmlFor="royalty-settlement-id"
+              className="block text-xs font-medium text-on-surface-variant"
+            >
+              Identificador de Liquidação (32 bytes hex, opcional — gerado automaticamente se vazio)
+            </label>
+            <input
+              id="royalty-settlement-id"
+              type="text"
+              value={settlementIdInput}
+              onChange={(e) => setSettlementIdInput(e.target.value)}
+              placeholder="64 caracteres hexadecimais para o PDA RoyaltyReceipt..."
+              className="w-full bg-surface-container border border-outline-variant rounded-lg px-3.5 py-2.5 text-sm font-code-sm text-on-surface placeholder:text-outline focus:outline-none focus:border-primary"
+            />
+          </div>
+
+          <div className="space-y-1.5">
+            <label
+              htmlFor="royalty-mmr-proof"
+              className="block text-xs font-medium text-on-surface-variant"
+            >
+              Prova de Inclusão AKG-MMR-v2 Serializada (hexadecimal)
+            </label>
+            <textarea
+              id="royalty-mmr-proof"
+              rows={3}
+              value={proofHexInput}
+              onChange={(e) => setProofHexInput(e.target.value)}
+              placeholder="Bytes hexadecimais da prova Borsh vinculando (record_hash, recipient)..."
+              className="w-full bg-surface-container border border-outline-variant rounded-lg px-3.5 py-2.5 text-xs font-code-sm text-on-surface placeholder:text-outline focus:outline-none focus:border-primary"
+            />
           </div>
 
           <div className="p-3.5 rounded-lg bg-surface-container border border-outline-variant/60 flex flex-wrap items-center justify-between gap-2 text-xs">
