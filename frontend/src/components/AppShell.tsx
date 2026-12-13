@@ -114,7 +114,7 @@ export function AppShell() {
               onClick={() => setNetworkMenuOpen((prev) => !prev)}
               aria-expanded={networkMenuOpen}
               aria-haspopup="listbox"
-              className="flex items-center gap-2 px-3 py-1.5 h-9 rounded-lg bg-surface-container-low border border-outline-variant hover:border-outline text-on-surface-variant hover:text-on-surface transition-colors duration-150"
+              className="flex items-center gap-2 px-3 py-1.5 h-9 rounded-lg bg-surface-container-low border border-outline-interactive hover:border-outline text-on-surface-variant hover:text-on-surface transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-tertiary focus-visible:ring-offset-2 focus-visible:ring-offset-surface-container"
             >
               <span className={`w-2 h-2 rounded-full shrink-0 ${statusDotClass}`} />
               <span className="font-code-sm text-xs tabular-nums text-on-surface hidden sm:inline whitespace-nowrap">
@@ -164,9 +164,6 @@ export function AppShell() {
                 })}
               </div>
             )}
-
-            {/* Global Solana Wallet Connect Button */}
-            <WalletMultiButton className="arkhe-wallet-btn" />
           </div>
 
           {/* Connected SOL balance pill */}
@@ -184,11 +181,12 @@ export function AppShell() {
             type="button"
             onClick={() => setMobileNavOpen((prev) => !prev)}
             aria-label={mobileNavOpen ? 'Fechar menu de navegação' : 'Abrir menu de navegação'}
-            className="xl:hidden p-2 rounded-lg bg-surface-container-low border border-outline-variant text-on-surface-variant hover:text-on-surface"
+            className="xl:hidden p-2 rounded-lg bg-surface-container-low border border-outline-interactive hover:border-outline text-on-surface-variant hover:text-on-surface focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-tertiary focus-visible:ring-offset-2 focus-visible:ring-offset-surface-container"
           >
             {mobileNavOpen ? <X className="w-4 h-4" /> : <Menu className="w-4 h-4" />}
           </button>
         </div>
+      </header>
 
       {/* Responsive Navigation Drawer */}
       {mobileNavOpen && (
