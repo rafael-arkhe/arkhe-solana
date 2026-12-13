@@ -1,8 +1,12 @@
 import * as anchor from "@coral-xyz/anchor";
-import { BN } from "@coral-xyz/anchor";
 import { Keypair, LAMPORTS_PER_SOL, PublicKey, SystemProgram } from "@solana/web3.js";
 import { blake3 } from "@noble/hashes/blake3";
 import { expect } from "chai";
+
+const BN = (
+  anchor.BN ?? (anchor as unknown as { default: typeof anchor }).default.BN
+) as typeof anchor.BN;
+type BN = InstanceType<typeof anchor.BN>;
 
 const MMR_ROOT_SEED = Buffer.from("mmr_root");
 const WORK_SEED = Buffer.from("work");
@@ -457,7 +461,7 @@ describe("arkhe_verify", () => {
 
       // Valid settlement succeeds and creates RoyaltyReceipt PDA
       const creatorBefore = await provider.connection.getBalance(creator.publicKey, "confirmed");
-      await program.methods
+      const settleSig1 = await program.methods
         .settleRoyalty(Array.from(royaltyHash), Array.from(settlementId1), new BN(royaltyLamports))
         .accounts({
           work: workPda,
@@ -467,7 +471,8 @@ describe("arkhe_verify", () => {
           systemProgram: SystemProgram.programId,
         })
         .signers([payer])
-        .rpc();
+        .rpc({ commitment: "confirmed" });
+      await provider.connection.confirmTransaction(settleSig1, "confirmed");
 
       const creatorAfter = await provider.connection.getBalance(creator.publicKey, "confirmed");
       expect(creatorAfter - creatorBefore).to.equal(royaltyLamports);
@@ -512,7 +517,7 @@ describe("arkhe_verify", () => {
       // A new distinct settlement_id for the same work succeeds
       const settlementId2 = blake3(new TextEncoder().encode("invoice-002"));
       const [receiptPda2] = deriveReceiptPda(royaltyHash, settlementId2, program.programId);
-      await program.methods
+      const settleSig2 = await program.methods
         .settleRoyalty(Array.from(royaltyHash), Array.from(settlementId2), new BN(25_000_000))
         .accounts({
           work: workPda,
@@ -522,7 +527,8 @@ describe("arkhe_verify", () => {
           systemProgram: SystemProgram.programId,
         })
         .signers([payer])
-        .rpc();
+        .rpc({ commitment: "confirmed" });
+      await provider.connection.confirmTransaction(settleSig2, "confirmed");
 
       const creatorAfterSecond = await provider.connection.getBalance(
         creator.publicKey,

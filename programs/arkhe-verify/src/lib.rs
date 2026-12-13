@@ -3,6 +3,8 @@
 use anchor_lang::prelude::*;
 use anchor_lang::system_program;
 
+use crate::program::ArkheVerify;
+
 declare_id!("85bCURXZaXqGuFG6iwAUVnjexm5FwNZwUj9odzUAJwaY");
 
 /// PDA seed for the singleton `MmrRootCheckpoint` account.
@@ -340,7 +342,7 @@ pub struct InitializeCheckpoint<'info> {
     #[account(
         constraint = program.programdata_address()? == Some(program_data.key()) @ ArkheError::InvalidProgramData
     )]
-    pub program: Program<'info, crate::program::ArkheVerify>,
+    pub program: Program<'info, ArkheVerify>,
     #[account(
         constraint = program_data.upgrade_authority_address == Some(authority.key()) @ ArkheError::UnauthorizedUpgradeAuthority
     )]

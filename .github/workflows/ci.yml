@@ -66,14 +66,15 @@ jobs:
       - name: Check arkhe-verify formatting
         run: cargo fmt --manifest-path programs/arkhe-verify/Cargo.toml --check
 
-      - name: Install Solana CLI (v1.18.26)
+      - name: Install Solana CLI (v4.4.2)
         run: |
-          sh -c "$(curl -sSfL https://release.anza.xyz/v1.18.26/install)"
+          sh -c "$(curl -sSfL https://release.anza.xyz/v4.4.2/install)"
           echo "$HOME/.local/share/solana/install/active_release/bin" >> "$GITHUB_PATH"
 
       - name: Install Anchor CLI (0.30.1)
         run: |
-          cargo install --git https://github.com/coral-xyz/anchor --tag v0.30.1 anchor-cli --locked
+          rustup toolchain install 1.79.0 --profile minimal
+          cargo +1.79.0 install --git https://github.com/coral-xyz/anchor --tag v0.30.1 anchor-cli --locked
           anchor --version
 
       - name: Configure localnet wallet
@@ -91,6 +92,8 @@ jobs:
 
       - name: Run unified Anchor TypeScript test suite
         run: anchor test
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Run frontend Anchor client unit tests
         working-directory: frontend
