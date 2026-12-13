@@ -4,12 +4,23 @@ use async_stripe::{
     CreateAccountCapabilitiesTransfers, CreateAccountLink, StripeError,
 };
 use std::str::FromStr;
+use thiserror::Error;
+
+/// Typed errors returned by Stripe Connect billing helpers.
+#[derive(Debug, Error)]
+pub enum BillingError {
+    #[error("invalid Stripe account ID '{account_id}': {reason}")]
+    InvalidAccountId { account_id: String, reason: String },
+
+    #[error(transparent)]
+    Stripe(#[from] StripeError),
+}
 
 pub async fn create_connect_account(
     client: &Client,
     email: &str,
     country: &str,
-) -> Result<Account, StripeError> {
+) -> Result<Account, BillingError> {
     let params = CreateAccount {
         type_: Some(AccountType::Express),
         email: Some(email),
@@ -26,7 +37,14 @@ pub async fn create_connect_account(
         ..Default::default()
     };
 
-    Account::create(client, params).await
+    Ok(Account::create(client, params).await?)
+}
+
+pub fn parse_account_id(account_id: &str) -> Result<async_stripe::AccountId, BillingError> {
+    async_stripe::AccountId::from_str(account_id).map_err(|err| BillingError::InvalidAccountId {
+        account_id: account_id.to_owned(),
+        reason: err.to_string(),
+    })
 }
 
 pub async fn create_onboarding_link<'a>(
@@ -34,9 +52,10 @@ pub async fn create_onboarding_link<'a>(
     account_id: &'a str,
     refresh_url: &'a str,
     return_url: &'a str,
-) -> Result<AccountLink, StripeError> {
+) -> Result<AccountLink, BillingError> {
+    let parsed_account_id = parse_account_id(account_id)?;
     let params = CreateAccountLink {
-        account: async_stripe::AccountId::from_str(account_id).unwrap(),
+        account: parsed_account_id,
         type_: AccountLinkType::AccountOnboarding,
         refresh_url: Some(refresh_url),
         return_url: Some(return_url),
@@ -45,7 +64,7 @@ pub async fn create_onboarding_link<'a>(
         collection_options: None,
     };
 
-    AccountLink::create(client, params).await
+    Ok(AccountLink::create(client, params).await?)
 }
 
 pub struct OnboardingStatus {
@@ -60,7 +79,7 @@ pub struct OnboardingStatus {
 pub async fn check_onboarding_status(
     client: &Client,
     account_id: &async_stripe::AccountId,
-) -> Result<OnboardingStatus, StripeError> {
+) -> Result<OnboardingStatus, BillingError> {
     let account = Account::retrieve(client, account_id, &[]).await?;
 
     Ok(OnboardingStatus {
@@ -81,4 +100,21 @@ pub async fn check_onboarding_status(
             .as_ref()
             .and_then(|r| r.disabled_reason.clone()),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parse_account_id_rejects_malformed_ids_without_panicking() {
+        let err = parse_account_id("not_a_valid_account").unwrap_err();
+        assert!(matches!(err, BillingError::InvalidAccountId { .. }));
+    }
+
+    #[test]
+    fn parse_account_id_accepts_valid_connect_account_id() {
+        let parsed = parse_account_id("acct_1234567890ABCDEF").expect("valid Stripe acct_ ID");
+        assert_eq!(parsed.as_str(), "acct_1234567890ABCDEF");
+    }
 }

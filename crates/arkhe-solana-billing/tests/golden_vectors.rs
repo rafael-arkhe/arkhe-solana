@@ -1,3 +1,4 @@
+use arkhe_solana_billing::verifier::{ArkheVerifier, NativeVerifier, WasmVerifier};
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::PathBuf;
@@ -19,67 +20,14 @@ struct GoldenVectorSet {
     vectors: Vec<GoldenVector>,
 }
 
-/// A trait que ambas as implementações (nativa e WASM) devem implementar.
-trait ArkheVerifier {
-    fn blake3_hash(&self, data: &[u8]) -> String;
-    fn canonicalize_gguf(&self, metadata: &serde_json::Value) -> String;
-    fn mmr_root(&self, leaves: &[String], index: usize) -> (String, Vec<String>, Vec<String>);
-    fn canonicalize_c2pa(&self, claim: &serde_json::Value) -> String;
-}
-
-// Dummy verifiers using unimplemented!()
-struct NativeVerifier;
-impl NativeVerifier {
-    fn new() -> Self {
-        NativeVerifier
-    }
-}
-
-impl ArkheVerifier for NativeVerifier {
-    fn blake3_hash(&self, _data: &[u8]) -> String {
-        unimplemented!("NativeVerifier::blake3_hash")
-    }
-    fn canonicalize_gguf(&self, _metadata: &serde_json::Value) -> String {
-        unimplemented!("NativeVerifier::canonicalize_gguf")
-    }
-    fn mmr_root(&self, _leaves: &[String], _index: usize) -> (String, Vec<String>, Vec<String>) {
-        unimplemented!("NativeVerifier::mmr_root")
-    }
-    fn canonicalize_c2pa(&self, _claim: &serde_json::Value) -> String {
-        unimplemented!("NativeVerifier::canonicalize_c2pa")
-    }
-}
-
-struct WasmVerifier;
-impl WasmVerifier {
-    fn new() -> Self {
-        WasmVerifier
-    }
-}
-
-impl ArkheVerifier for WasmVerifier {
-    fn blake3_hash(&self, _data: &[u8]) -> String {
-        unimplemented!("WasmVerifier::blake3_hash")
-    }
-    fn canonicalize_gguf(&self, _metadata: &serde_json::Value) -> String {
-        unimplemented!("WasmVerifier::canonicalize_gguf")
-    }
-    fn mmr_root(&self, _leaves: &[String], _index: usize) -> (String, Vec<String>, Vec<String>) {
-        unimplemented!("WasmVerifier::mmr_root")
-    }
-    fn canonicalize_c2pa(&self, _claim: &serde_json::Value) -> String {
-        unimplemented!("WasmVerifier::canonicalize_c2pa")
-    }
-}
-
 #[test]
-#[ignore] // Ignoring until verifiers are implemented so it passes CI, but structural requirements are met.
 fn run_golden_vectors() {
     let manifest_dir = std::env::var("CARGO_MANIFEST_DIR").unwrap();
     let mut path = PathBuf::from(manifest_dir);
     path.push("../../tests/golden_vectors.json");
 
-    let json_data = fs::read_to_string(&path).expect(&format!("Failed to read {:?}", path));
+    let json_data =
+        fs::read_to_string(&path).unwrap_or_else(|e| panic!("Failed to read {path:?}: {e}"));
     let vectors: GoldenVectorSet =
         serde_json::from_str(&json_data).expect("Failed to parse golden_vectors.json");
 
@@ -109,13 +57,13 @@ fn run_golden_vectors() {
             "GGUF Canonicalization" => {
                 let expected = v.expected_output["canonical_cbor_hex"].as_str().unwrap();
                 assert_eq!(
-                    native.canonicalize_gguf(&v.input["metadata"]),
+                    native.canonicalize_gguf(&v.input["metadata"]).unwrap(),
                     expected,
                     "Native GGUF failed on {}",
                     v.id
                 );
                 assert_eq!(
-                    wasm.canonicalize_gguf(&v.input["metadata"]),
+                    wasm.canonicalize_gguf(&v.input["metadata"]).unwrap(),
                     expected,
                     "WASM GGUF failed on {}",
                     v.id
@@ -144,8 +92,9 @@ fn run_golden_vectors() {
                     .map(|s| s.as_str().unwrap().to_string())
                     .collect();
 
-                let (native_root, native_hashes, native_dirs) = native.mmr_root(&leaves, index);
-                let (wasm_root, wasm_hashes, wasm_dirs) = wasm.mmr_root(&leaves, index);
+                let (native_root, native_hashes, native_dirs) =
+                    native.mmr_root(&leaves, index).unwrap();
+                let (wasm_root, wasm_hashes, wasm_dirs) = wasm.mmr_root(&leaves, index).unwrap();
 
                 assert_eq!(
                     native_root, expected_root,
@@ -177,18 +126,26 @@ fn run_golden_vectors() {
             }
             "C2PA Manifest Parsing" => {
                 if let Some(_err) = v.expected_output.get("error") {
-                    // Check if error logic behaves correctly for negative case
-                    // Let's assume canonicalize_c2pa panics or returns specific string for this mockup
+                    assert!(
+                        native.canonicalize_c2pa(&v.input["claim_json"]).is_err(),
+                        "Native C2PA should reject invalid claim {}",
+                        v.id
+                    );
+                    assert!(
+                        wasm.canonicalize_c2pa(&v.input["claim_json"]).is_err(),
+                        "WASM C2PA should reject invalid claim {}",
+                        v.id
+                    );
                 } else {
                     let expected = v.expected_output["canonical_cbor_hex"].as_str().unwrap();
                     assert_eq!(
-                        native.canonicalize_c2pa(&v.input["claim_json"]),
+                        native.canonicalize_c2pa(&v.input["claim_json"]).unwrap(),
                         expected,
                         "Native C2PA failed on {}",
                         v.id
                     );
                     assert_eq!(
-                        wasm.canonicalize_c2pa(&v.input["claim_json"]),
+                        wasm.canonicalize_c2pa(&v.input["claim_json"]).unwrap(),
                         expected,
                         "WASM C2PA failed on {}",
                         v.id

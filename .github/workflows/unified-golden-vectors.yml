@@ -5,16 +5,20 @@ on:
     branches: [main, init-arkhe-repo-structure-12616459070799208584]
     paths:
       - "tests/vectors/akg_unified_v1.json"
+      - "tests/golden_vectors.json"
       - "Cargo.toml"
       - "crates/arkhe-mmr/**"
       - "crates/arkhe-attestation/**"
+      - "crates/arkhe-solana-billing/**"
       - ".github/workflows/unified-golden-vectors.yml"
   pull_request:
     paths:
       - "tests/vectors/akg_unified_v1.json"
+      - "tests/golden_vectors.json"
       - "Cargo.toml"
       - "crates/arkhe-mmr/**"
       - "crates/arkhe-attestation/**"
+      - "crates/arkhe-solana-billing/**"
       - ".github/workflows/unified-golden-vectors.yml"
 
 concurrency:
@@ -39,7 +43,8 @@ jobs:
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
 
-      - name: Verify arkhe-mmr and arkhe-attestation golden vectors
+      - name: Verify arkhe-mmr, arkhe-attestation, and arkhe-solana-billing golden vectors
         run: |
           cargo test -p arkhe-mmr
           cargo test -p arkhe-attestation
+          cargo test -p arkhe-solana-billing --test golden_vectors

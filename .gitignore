@@ -20,3 +20,5 @@ arkhe-agi-p2p/target/
 **/target/
 node_modules/
 **/node_modules/
+bridge/artifacts/
+bridge/cache/
