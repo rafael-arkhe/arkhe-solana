@@ -86,6 +86,16 @@ cargo clippy --workspace -- -D warnings
 cargo fmt --all --check
 ```
 
+### Python (Ruff em toda a árvore)
+
+Workflow de CI: job `python-ruff` em `.github/workflows/python-lint.yml` (configuração na raiz em `ruff.toml`, mirando Python 3.10).
+
+```bash
+pip install ruff==0.17.6
+ruff check .
+ruff format --check .
+```
+
 ### Python e TypeScript/Node (`ptbr-guard` e `pt-br-localization`)
 
 Workflows de CI: job `ptbr-guard` em `.github/workflows/ptbr-governance.yml` (fixado em `ptbr-guard-v1.3.0`) e job `pt-br-localization` em `.github/workflows/ci.yml`.
