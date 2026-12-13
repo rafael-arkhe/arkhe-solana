@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { NavLink, Outlet, useLocation } from 'react-router-dom';
 import { useWallet } from '@solana/wallet-adapter-react';
 import { WalletMultiButton } from '@solana/wallet-adapter-react-ui';
-import { Box, Check, ChevronDown, Menu, Radio, X } from 'lucide-react';
+import { Box, Check, ChevronDown, Menu, RotateCcw, WifiOff, X } from 'lucide-react';
 import { useSolanaWorkspace } from '../solana/SolanaWorkspaceContext';
 import { getNetworkOptions, type SolanaNetworkId } from '../solana/config';
 import { ErrorBoundary } from './ErrorBoundary';
@@ -22,24 +22,34 @@ const NAV_ROUTES: NavRoute[] = [
 ];
 
 export function AppShell() {
-  const { network, networkOption, setNetwork, telemetry, balanceSol } = useSolanaWorkspace();
+  const {
+    mode,
+    setMode,
+    resetDemoWorkspace,
+    network,
+    networkOption,
+    setNetwork,
+    telemetry,
+    balanceSol,
+  } = useSolanaWorkspace();
   const { connected } = useWallet();
   const location = useLocation();
-  const [networkMenuOpen, setNetworkMenuOpen] = useState(false);
+  const [envMenuOpen, setEnvMenuOpen] = useState(false);
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
   const dropdownRef = useRef<HTMLDivElement>(null);
 
   const networkOptions = getNetworkOptions();
+  const isDemo = mode === 'demo';
 
   useEffect(() => {
     const handleOutsideClick = (event: MouseEvent) => {
       if (dropdownRef.current && !dropdownRef.current.contains(event.target as Node)) {
-        setNetworkMenuOpen(false);
+        setEnvMenuOpen(false);
       }
     };
     const handleKeyDown = (event: KeyboardEvent) => {
       if (event.key === 'Escape') {
-        setNetworkMenuOpen(false);
+        setEnvMenuOpen(false);
         setMobileNavOpen(false);
       }
     };
@@ -53,7 +63,20 @@ export function AppShell() {
 
   const handleSelectNetwork = (next: SolanaNetworkId) => {
     setNetwork(next);
-    setNetworkMenuOpen(false);
+    if (mode !== 'live') {
+      setMode('live');
+    }
+    setEnvMenuOpen(false);
+  };
+
+  const handleSelectDemo = () => {
+    setMode('demo');
+    setEnvMenuOpen(false);
+  };
+
+  const handleResetDemo = () => {
+    resetDemoWorkspace();
+    setEnvMenuOpen(false);
   };
 
   const statusDotClass =
@@ -70,13 +93,15 @@ export function AppShell() {
         ? 'RPC Indisponível'
         : 'Conectando...';
 
+  const routeTarget = (to: string) => (isDemo ? `${to}?mode=demo` : to);
+
   return (
     <div className="dot-matrix text-on-surface min-h-screen antialiased selection:bg-primary-container selection:text-on-primary-container">
       {/* Shared Top Navigation Bar */}
       <header className="fixed top-0 left-0 right-0 z-50 h-16 bg-surface-container/95 backdrop-blur-md border-b border-outline-variant/40 px-4 sm:px-6 flex items-center justify-between gap-3">
         {/* Left: Brand & Horizontal Route Links */}
         <div className="flex items-center gap-4 lg:gap-7 min-w-0">
-          <NavLink to="/creator" className="flex items-center gap-2.5 shrink-0 group">
+          <NavLink to={routeTarget('/creator')} className="flex items-center gap-2.5 shrink-0 group">
             <div className="w-8 h-8 rounded-lg bg-[#7c3aed] flex items-center justify-center text-white shadow-sm">
               <Box className="w-4 h-4" />
             </div>
@@ -89,7 +114,7 @@ export function AppShell() {
             {NAV_ROUTES.map((route) => (
               <NavLink
                 key={route.to}
-                to={route.to}
+                to={routeTarget(route.to)}
                 className={({ isActive }) =>
                   [
                     'px-3 py-2 text-sm font-medium transition-colors duration-150 whitespace-nowrap',
@@ -105,43 +130,60 @@ export function AppShell() {
           </nav>
         </div>
 
-        {/* Right: Network Dropdown, Balance Pill & WalletMultiButton */}
+        {/* Right: Unified Environment Switcher, Optional Balance Pill & Single WalletMultiButton */}
         <div className="flex items-center gap-2.5 shrink-0">
-          {/* Network Selector with live Slot & Latency */}
           <div className="relative" ref={dropdownRef}>
             <button
               type="button"
-              onClick={() => setNetworkMenuOpen((prev) => !prev)}
-              aria-expanded={networkMenuOpen}
-              aria-haspopup="listbox"
-              className="flex items-center gap-2 px-3 py-1.5 h-9 rounded-lg bg-surface-container-low border border-outline-variant hover:border-outline text-on-surface-variant hover:text-on-surface transition-colors duration-150"
+              onClick={() => setEnvMenuOpen((prev) => !prev)}
+              aria-expanded={envMenuOpen}
+              aria-haspopup="menu"
+              aria-label="Selecionar ambiente"
+              className={`flex items-center gap-2 px-3 py-1.5 h-9 rounded-lg border transition-colors duration-150 ${
+                isDemo
+                  ? 'bg-amber-500/10 border-amber-500/45 hover:border-amber-400/75 text-amber-300'
+                  : 'bg-surface-container-low border-outline-variant hover:border-outline text-on-surface-variant hover:text-on-surface'
+              }`}
             >
-              <span className={`w-2 h-2 rounded-full shrink-0 ${statusDotClass}`} />
-              <span className="font-code-sm text-xs tabular-nums text-on-surface hidden sm:inline whitespace-nowrap">
-                {networkOption.label} · {slotLabel}
-                {telemetry.latencyMs !== null ? ` · ${telemetry.latencyMs}ms` : ''}
-              </span>
-              <span className="font-code-sm text-xs text-on-surface sm:hidden">
-                {networkOption.shortLabel}
-              </span>
-              <ChevronDown className="w-3.5 h-3.5 text-on-surface-variant shrink-0" />
+              {isDemo ? (
+                <>
+                  <WifiOff className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+                  <span className="font-code-sm text-xs font-medium text-amber-300 whitespace-nowrap">
+                    Demo Offline
+                  </span>
+                </>
+              ) : (
+                <>
+                  <span className={`w-2 h-2 rounded-full shrink-0 ${statusDotClass}`} />
+                  <span className="font-code-sm text-xs tabular-nums text-on-surface hidden sm:inline whitespace-nowrap">
+                    {networkOption.shortLabel} · {slotLabel}
+                    {telemetry.latencyMs !== null ? ` · ${telemetry.latencyMs}ms` : ''}
+                  </span>
+                  <span className="font-code-sm text-xs text-on-surface sm:hidden whitespace-nowrap">
+                    {networkOption.shortLabel}
+                  </span>
+                </>
+              )}
+              <ChevronDown
+                className={`w-3.5 h-3.5 shrink-0 ${isDemo ? 'text-amber-300' : 'text-on-surface-variant'}`}
+              />
             </button>
 
-            {networkMenuOpen && (
+            {envMenuOpen && (
               <div
-                role="listbox"
-                aria-label="Selecionar rede Solana"
+                role="menu"
+                aria-label="Selecionar ambiente"
                 className="absolute right-0 mt-2 w-72 rounded-xl bg-surface-container-low border border-outline-variant shadow-xl p-1.5 z-50"
               >
                 {(Object.keys(networkOptions) as SolanaNetworkId[]).map((id) => {
                   const opt = networkOptions[id];
-                  const selected = id === network;
+                  const selected = !isDemo && id === network;
                   return (
                     <button
                       key={id}
                       type="button"
-                      role="option"
-                      aria-selected={selected}
+                      role="menuitemradio"
+                      aria-checked={selected}
                       onClick={() => handleSelectNetwork(id)}
                       className={`w-full text-left px-3 py-2.5 rounded-lg flex items-start justify-between gap-2 transition-colors ${
                         selected
@@ -149,34 +191,75 @@ export function AppShell() {
                           : 'text-on-surface-variant hover:bg-surface-container hover:text-on-surface'
                       }`}
                     >
-                      <div className="min-w-0">
-                        <div className="flex items-center gap-1.5 text-sm font-medium text-on-surface">
-                          <Radio className="w-3.5 h-3.5 text-tertiary shrink-0" />
-                          <span>{opt.label}</span>
+                      <div className="flex items-start gap-2.5 min-w-0">
+                        <span
+                          className={`w-2 h-2 rounded-full mt-1.5 shrink-0 ${
+                            selected ? 'bg-secondary-fixed' : 'bg-outline'
+                          }`}
+                        />
+                        <div className="min-w-0">
+                          <div className="text-sm font-medium text-on-surface">{opt.label}</div>
+                          <p className="font-code-sm text-[11px] text-on-surface-variant truncate mt-0.5">
+                            {opt.endpoint}
+                          </p>
                         </div>
-                        <p className="font-code-sm text-[11px] text-on-surface-variant truncate mt-0.5">
-                          {opt.endpoint}
-                        </p>
                       </div>
                       {selected && <Check className="w-4 h-4 text-secondary-fixed shrink-0 mt-0.5" />}
                     </button>
                   );
                 })}
+
+                <div className="my-1.5 border-t border-outline-variant/70" />
+
+                <button
+                  type="button"
+                  role="menuitemradio"
+                  aria-checked={isDemo}
+                  onClick={handleSelectDemo}
+                  className={`w-full text-left px-3 py-2.5 rounded-lg flex items-start justify-between gap-2 transition-colors ${
+                    isDemo
+                      ? 'bg-amber-500/10 text-amber-300'
+                      : 'text-on-surface-variant hover:bg-surface-container hover:text-on-surface'
+                  }`}
+                >
+                  <div className="flex items-start gap-2.5 min-w-0">
+                    <WifiOff className="w-4 h-4 text-amber-400 mt-0.5 shrink-0" />
+                    <div className="min-w-0">
+                      <div className="text-sm font-medium text-amber-400">Demo Offline (Local)</div>
+                      <p className="text-xs text-on-surface-variant mt-0.5">
+                        Obras locais de exemplo sem RPC
+                      </p>
+                    </div>
+                  </div>
+                  {isDemo && <Check className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />}
+                </button>
+
+                {isDemo && (
+                  <>
+                    <div className="my-1.5 border-t border-outline-variant/70" />
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={handleResetDemo}
+                      className="w-full text-left px-3 py-2 rounded-lg flex items-center gap-2 text-xs font-medium text-amber-300 hover:bg-amber-500/15 transition-colors"
+                    >
+                      <RotateCcw className="w-3.5 h-3.5 shrink-0" />
+                      <span>Restaurar Demo</span>
+                    </button>
+                  </>
+                )}
               </div>
             )}
-
-            {/* Global Solana Wallet Connect Button */}
-            <WalletMultiButton className="arkhe-wallet-btn" />
           </div>
 
-          {/* Connected SOL balance pill */}
-          {connected && balanceSol !== null && (
-            <div className="hidden md:flex items-center px-2.5 h-9 rounded-lg bg-surface-container-low border border-outline-variant font-code-sm text-xs tabular-nums text-secondary">
+          {/* Connected SOL balance pill (live mode only) */}
+          {!isDemo && connected && balanceSol !== null && (
+            <div className="hidden md:flex items-center px-2.5 h-9 rounded-lg bg-surface-container-low border border-outline-variant font-code-sm text-xs tabular-nums text-secondary whitespace-nowrap">
               {balanceSol.toFixed(3)} SOL
             </div>
           )}
 
-          {/* Real Solana Wallet Adapter Button */}
+          {/* Single Global Solana Wallet Adapter Button */}
           <WalletMultiButton className="arkhe-wallet-btn" />
 
           {/* Mobile/Tablet Navigation Toggle */}
@@ -189,6 +272,7 @@ export function AppShell() {
             {mobileNavOpen ? <X className="w-4 h-4" /> : <Menu className="w-4 h-4" />}
           </button>
         </div>
+      </header>
 
       {/* Responsive Navigation Drawer */}
       {mobileNavOpen && (
@@ -199,7 +283,7 @@ export function AppShell() {
           {NAV_ROUTES.map((route) => (
             <NavLink
               key={route.to}
-              to={route.to}
+              to={routeTarget(route.to)}
               onClick={() => setMobileNavOpen(false)}
               className={({ isActive }) =>
                 [
@@ -216,12 +300,41 @@ export function AppShell() {
         </nav>
       )}
 
-      {/* Main Content Workspace */}
-      <main className="pt-24 pb-10 px-4 sm:px-6 max-w-[1440px] mx-auto">
-        <ErrorBoundary key={location.pathname}>
-          <Outlet />
-        </ErrorBoundary>
-      </main>
+      {/* Offset below fixed header */}
+      <div className="pt-16">
+        {/* Slim Contextual Demo Bar */}
+        {isDemo && (
+          <div
+            role="status"
+            className="bg-amber-500/10 border-b border-amber-500/30 text-amber-200"
+          >
+            <div className="max-w-[1440px] mx-auto px-4 sm:px-6 py-2 flex flex-wrap items-center justify-between gap-2 text-xs">
+              <div className="flex items-center gap-2 min-w-0">
+                <WifiOff className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+                <span>
+                  <strong className="font-semibold text-amber-300">Demo Offline (Local)</strong> —
+                  exibindo obras C2PA locais de exemplo sem chamadas RPC.
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={resetDemoWorkspace}
+                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border border-amber-500/45 bg-amber-500/10 hover:bg-amber-500/20 text-amber-300 font-medium transition-colors shrink-0 whitespace-nowrap"
+              >
+                <RotateCcw className="w-3 h-3" />
+                <span>Restaurar Demo</span>
+              </button>
+            </div>
+          </div>
+        )}
+
+        {/* Main Content Workspace */}
+        <main className="pt-8 pb-10 px-4 sm:px-6 max-w-[1440px] mx-auto">
+          <ErrorBoundary key={location.pathname}>
+            <Outlet />
+          </ErrorBoundary>
+        </main>
+      </div>
     </div>
   );
 }

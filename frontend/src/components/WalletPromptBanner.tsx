@@ -1,5 +1,6 @@
 import { useWalletModal } from '@solana/wallet-adapter-react-ui';
 import { Wallet, AlertCircle, RotateCcw } from 'lucide-react';
+import { useSolanaWorkspace } from '../solana/SolanaWorkspaceContext';
 
 interface ConnectWalletBannerProps {
   actionLabel: string;
@@ -7,6 +8,7 @@ interface ConnectWalletBannerProps {
 
 export function ConnectWalletBanner({ actionLabel }: ConnectWalletBannerProps) {
   const { setVisible } = useWalletModal();
+  const { setMode } = useSolanaWorkspace();
 
   return (
     <div className="bg-surface-container border border-primary/40 rounded-xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
@@ -19,18 +21,27 @@ export function ConnectWalletBanner({ actionLabel }: ConnectWalletBannerProps) {
             Carteira Solana desconectada
           </p>
           <p className="text-xs text-on-surface-variant mt-0.5">
-            Conecte Phantom, Solflare ou outra carteira compatível para {actionLabel}. A navegação
-            em modo somente leitura continua disponível.
+            Conecte Phantom, Solflare ou outra carteira compatível para {actionLabel}, ou explore o
+            ambiente local sem RPC.
           </p>
         </div>
       </div>
-      <button
-        type="button"
-        onClick={() => setVisible(true)}
-        className="px-3.5 py-2 rounded-lg bg-[#7c3aed] hover:bg-[#6d28d9] text-white text-xs font-medium transition-colors shrink-0 self-start sm:self-center"
-      >
-        Conectar Carteira
-      </button>
+      <div className="flex flex-wrap items-center gap-2.5 shrink-0 self-start sm:self-center">
+        <button
+          type="button"
+          onClick={() => setVisible(true)}
+          className="px-3.5 py-2 rounded-lg bg-[#7c3aed] hover:bg-[#6d28d9] text-white text-xs font-medium transition-colors whitespace-nowrap"
+        >
+          Conectar Carteira
+        </button>
+        <button
+          type="button"
+          onClick={() => setMode('demo')}
+          className="px-3.5 py-2 rounded-lg border border-amber-500/45 bg-amber-500/10 hover:bg-amber-500/20 hover:border-amber-400/75 text-amber-400 text-xs font-medium transition-colors whitespace-nowrap"
+        >
+          Explorar Demo Offline
+        </button>
+      </div>
     </div>
   );
 }
