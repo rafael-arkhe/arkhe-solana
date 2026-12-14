@@ -1,3 +1,6 @@
+// @version v1.0-mock-poc
+// NON-PRODUCTION EXPERIMENTAL / TEST SIMULATION ONLY — DO NOT USE FOR CANONICAL BLAKE3 HASHING
+// Excluded from the production computeHash import graph; production hashing uses blake3-wasm-rs.
 // Minimal BLAKE3 compression function in WGSL for POC
 // This is a simplified Mock structure simulating cryptographic work.
 // A full WGSL BLAKE3 implementation would include Chacha20-based mixing, message scheduling,
