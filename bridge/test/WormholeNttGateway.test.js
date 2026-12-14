@@ -38,6 +38,9 @@ describe("Wormhole NTT ArkheRoyaltyGateway", function () {
     await token.mint(sender.address, 20_000_000_000n);
     await token.connect(sender).approve(await gateway.getAddress(), 20_000_000_000n);
 
+    // Fund gateway custody for LOCKING mode inbound settlements
+    await token.mint(await gateway.getAddress(), 10_000_000_000n);
+
     return { admin, sender, relayer, unauthorized, creator, token, nttManager, wormhole, gateway };
   }
 
@@ -63,12 +66,13 @@ describe("Wormhole NTT ArkheRoyaltyGateway", function () {
     expect(await nttManager.getCurrentOutboundCapacity()).to.equal(45_000_000_000n);
   });
 
-  it("verifies guardian VAA, enforces replay protection, and rejects untrusted emitters or tampered provenance", async function () {
-    const { relayer, unauthorized, creator, wormhole, gateway } = await deployFixture();
+  it("verifies guardian VAA, delivers tokens in LOCKING mode, enforces replay protection, and rejects untrusted emitters or tampered provenance", async function () {
+    const { relayer, unauthorized, creator, token, wormhole, gateway } = await deployFixture();
+    const amount = 1_000_000_000n;
 
     const payload = ethers.AbiCoder.defaultAbiCoder().encode(
       ["bytes32", "bytes32", "uint256", "address"],
-      [WORK_ID, PROVENANCE_HASH, 1_000_000_000n, creator.address]
+      [WORK_ID, PROVENANCE_HASH, amount, creator.address]
     );
     const encodedVm = await wormhole.encodeMockVm(
       SOLANA_CHAIN_ID,
@@ -91,10 +95,12 @@ describe("Wormhole NTT ArkheRoyaltyGateway", function () {
       gateway.connect(relayer).verifyAndCompleteSettlement(encodedVm, WORK_ID, wrongProv)
     ).to.be.revertedWithCustomError(gateway, "ProvenanceBindingMismatch");
 
-    // Valid VAA succeeds
+    // Valid VAA succeeds and increases recipient token balance by exact amount
+    const balanceBefore = await token.balanceOf(creator.address);
     await expect(
       gateway.connect(relayer).verifyAndCompleteSettlement(encodedVm, WORK_ID, PROVENANCE_HASH)
     ).to.emit(gateway, "WormholeRoyaltySettled");
+    expect(await token.balanceOf(creator.address)).to.equal(balanceBefore + amount);
 
     // Replay rejected
     await expect(
@@ -126,5 +132,78 @@ describe("Wormhole NTT ArkheRoyaltyGateway", function () {
         .connect(relayer)
         .verifyAndCompleteSettlement(invalidQuorumVm, WORK_ID, PROVENANCE_HASH)
     ).to.be.revertedWithCustomError(gateway, "InvalidVaa");
+  });
+
+  it("reverts in LOCKING mode when gateway custody balance is insufficient", async function () {
+    const { relayer, creator, wormhole, gateway } = await deployFixture();
+    const excessiveAmount = 50_000_000_000n;
+    const payload = ethers.AbiCoder.defaultAbiCoder().encode(
+      ["bytes32", "bytes32", "uint256", "address"],
+      [WORK_ID, PROVENANCE_HASH, excessiveAmount, creator.address]
+    );
+    const encodedVm = await wormhole.encodeMockVm(
+      SOLANA_CHAIN_ID,
+      TRUSTED_EMITTER,
+      20n,
+      payload,
+      true
+    );
+
+    await expect(
+      gateway.connect(relayer).verifyAndCompleteSettlement(encodedVm, WORK_ID, PROVENANCE_HASH)
+    ).to.be.revertedWithCustomError(gateway, "InsufficientGatewayBalance");
+  });
+
+  it("mints via nttManager in BURNING mode and reverts if token delivery fails or short-delivers", async function () {
+    const { admin, relayer, creator, token, nttManager, wormhole, gateway } = await deployFixture();
+    await gateway.connect(admin).setNttMode(1); // BURNING
+
+    const amount = 2_500_000_000n;
+    const payload = ethers.AbiCoder.defaultAbiCoder().encode(
+      ["bytes32", "bytes32", "uint256", "address"],
+      [WORK_ID, PROVENANCE_HASH, amount, creator.address]
+    );
+
+    // Reverts when nttManager inbound transfer fails
+    await nttManager.setFailInboundDelivery(true);
+    const failVm = await wormhole.encodeMockVm(
+      SOLANA_CHAIN_ID,
+      TRUSTED_EMITTER,
+      30n,
+      payload,
+      true
+    );
+    await expect(
+      gateway.connect(relayer).verifyAndCompleteSettlement(failVm, WORK_ID, PROVENANCE_HASH)
+    ).to.be.revertedWith("MockNttManager: inbound delivery failed");
+    await nttManager.setFailInboundDelivery(false);
+
+    // Reverts with TokenDeliveryFailed when nttManager short-delivers
+    await nttManager.setInboundShortfall(1n);
+    const shortVm = await wormhole.encodeMockVm(
+      SOLANA_CHAIN_ID,
+      TRUSTED_EMITTER,
+      31n,
+      payload,
+      true
+    );
+    await expect(
+      gateway.connect(relayer).verifyAndCompleteSettlement(shortVm, WORK_ID, PROVENANCE_HASH)
+    ).to.be.revertedWithCustomError(gateway, "TokenDeliveryFailed");
+    await nttManager.setInboundShortfall(0n);
+
+    // Succeeds and increases creator balance by exact amount
+    const balanceBefore = await token.balanceOf(creator.address);
+    const okVm = await wormhole.encodeMockVm(
+      SOLANA_CHAIN_ID,
+      TRUSTED_EMITTER,
+      32n,
+      payload,
+      true
+    );
+    await expect(
+      gateway.connect(relayer).verifyAndCompleteSettlement(okVm, WORK_ID, PROVENANCE_HASH)
+    ).to.emit(gateway, "WormholeRoyaltySettled");
+    expect(await token.balanceOf(creator.address)).to.equal(balanceBefore + amount);
   });
 });
