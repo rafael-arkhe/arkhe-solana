@@ -1,4 +1,4 @@
-#![allow(unexpected_cfgs)]
+#![allow(unexpected_cfgs, deprecated)]
 
 use crate::program::ArkheVerify;
 use anchor_lang::prelude::*;
