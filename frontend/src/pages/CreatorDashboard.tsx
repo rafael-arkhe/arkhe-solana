@@ -105,7 +105,7 @@ export default function CreatorDashboard() {
           <div className="flex flex-wrap items-center gap-2.5 shrink-0">
             <Link
               to="/royalties"
-              className="px-3.5 py-2 rounded-lg bg-surface-container border border-outline-variant hover:border-outline text-on-surface text-xs font-medium transition-colors duration-150 inline-flex items-center gap-1.5"
+              className="px-3.5 py-2 rounded-lg bg-surface-container border border-outline-interactive hover:border-outline text-on-surface text-xs font-medium transition-colors duration-150 inline-flex items-center gap-1.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-tertiary focus-visible:ring-offset-2 focus-visible:ring-offset-surface-container-low"
             >
               <Banknote className="w-4 h-4 text-secondary-fixed" />
               <span>Liquidar Royalty</span>
@@ -162,7 +162,7 @@ export default function CreatorDashboard() {
               </Link>
               <Link
                 to="/wormgraph"
-                className="px-4 py-2 rounded-lg bg-surface-container border border-outline-variant hover:border-outline text-on-surface text-xs font-medium transition-colors inline-flex items-center gap-1.5"
+                className="px-4 py-2 rounded-lg bg-surface-container border border-outline-interactive hover:border-outline text-on-surface text-xs font-medium transition-colors inline-flex items-center gap-1.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-tertiary focus-visible:ring-offset-2 focus-visible:ring-offset-surface-container-low"
               >
                 <FileCheck2 className="w-4 h-4 text-tertiary" />
                 <span>Explorar WormGraph</span>
@@ -279,7 +279,7 @@ export default function CreatorDashboard() {
 
                     <Link
                       to={`/wormgraph?sig=${encodeURIComponent(work.signature)}`}
-                      className="shrink-0 px-3 py-1.5 rounded-lg bg-surface-container border border-outline-variant hover:border-tertiary text-on-surface hover:text-tertiary text-xs font-medium transition-colors duration-150 inline-flex items-center gap-1.5 self-start whitespace-nowrap"
+                      className="shrink-0 px-3 py-1.5 rounded-lg bg-surface-container border border-outline-interactive hover:border-tertiary text-on-surface hover:text-tertiary text-xs font-medium transition-colors duration-150 inline-flex items-center gap-1.5 self-start whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-tertiary focus-visible:ring-offset-2 focus-visible:ring-offset-surface-container-low"
                     >
                       <FileCheck2 className="w-4 h-4" />
                       <span>Verificar Inclusão</span>
