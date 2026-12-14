@@ -2,37 +2,26 @@ use crate::{
     metering::UsageLedger,
     preflight::HttpPreflightClient,
     royalty::{RoyaltyStatusArgs, RoyaltyStore},
+    runtime_client::{HttpRuntimeEvidenceClient, NoopRuntimeEvidenceClient, RuntimeEvidencePort},
     settlement::{NoopSolanaSettlement, RpcSolanaSettlement, SolanaSettlementPort},
     tools::provenance::{ProvenanceService, VerifyProvenanceRequest},
 };
 use arkhe_runtime_client::{ArkheRuntimeClient, ProposedWork};
 use rmcp::{handler::server::wrapper::Parameters, tool, tool_router};
-use schemars::JsonSchema;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use sqlx::PgPool;
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 const DEFAULT_SOLANA_PROGRAM_ID: &str = "ArkheVerify11111111111111111111111111111111";
 
-/// Argumentos para submeter trabalho governado ao `arkhe-runtime` via `arkhe-runtime-client`.
-#[derive(Debug, Clone, Deserialize, JsonSchema)]
-pub struct SubmitGovernedWorkArgs {
-    /// Descrição ou ação da intenção de trabalho.
-    pub prompt: String,
-    /// Capacidade solicitada (padrão: `solana-settlement`).
-    pub capability: Option<String>,
-    /// Identificador do ator (padrão: `arkhe-provenance-mcp`).
-    pub actor: Option<String>,
-    /// Âncora de confiança opcional (ex.: digest do relatório de proveniência).
-    pub trust_anchor: Option<String>,
-}
-
-/// Argumentos para consultar envelope de evidência no `arkhe-runtime`.
-#[derive(Debug, Clone, Deserialize, JsonSchema)]
-pub struct GetRuntimeEvidenceArgs {
-    /// Digest hexadecimal de 64 caracteres da evidência.
+#[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct RuntimeEvidenceLookupArgs {
+    /// 64-character hexadecimal BLAKE3 digest stored in `arkhe-runtime` (`PgWormGraph`).
     pub digest: String,
+    /// Optional object kind to also fetch via `GET /v1/objects/{kind}/{digest}`.
+    #[serde(default)]
+    pub object_kind: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -54,15 +43,8 @@ impl ArkheMcpConfig {
             royalty_lookup_cost_usd: std::env::var("ARKHE_ROYALTY_LOOKUP_ESTIMATED_COST_USD").ok(),
             solana_rpc_url: std::env::var("ARKHE_SOLANA_RPC_URL").ok(),
             solana_program_id: std::env::var("ARKHE_SOLANA_PROGRAM_ID").ok(),
-            runtime_url: std::env::var("ARKHE_RUNTIME_URL")
-                .ok()
-                .map(|s| s.trim().to_string())
-                .filter(|s| !s.is_empty()),
-            runtime_token: std::env::var("ARKHE_RUNTIME_TOKEN")
-                .ok()
-                .or_else(|| std::env::var("ARKHE_API_TOKEN").ok())
-                .map(|s| s.trim().to_string())
-                .filter(|s| !s.is_empty()),
+            runtime_url: std::env::var("ARKHE_RUNTIME_URL").ok(),
+            runtime_token: std::env::var("ARKHE_RUNTIME_TOKEN").ok(),
         }
     }
 }
@@ -72,8 +54,9 @@ pub struct ArkheMcp {
     pub(crate) royalties: RoyaltyStore,
     pub(crate) usage: UsageLedger,
     pub(crate) config: ArkheMcpConfig,
+    pub(crate) runtime_evidence: Arc<dyn RuntimeEvidencePort>,
     pub(crate) provenance_service: ProvenanceService,
-    pub(crate) runtime_client: Option<ArkheRuntimeClient>,
+    pub(crate) runtime_evidence: Arc<dyn RuntimeEvidencePort>,
 }
 
 impl ArkheMcp {
@@ -98,27 +81,27 @@ impl ArkheMcp {
             _ => Arc::new(NoopSolanaSettlement),
         };
 
-        let runtime_client = match config.runtime_url.as_deref() {
-            Some(url) if !url.trim().is_empty() => Some(
-                ArkheRuntimeClient::new(url.to_string(), config.runtime_token.clone()).map_err(
-                    |e| anyhow::anyhow!("configuração inválida de arkhe-runtime-client: {e}"),
-                )?,
+        let runtime_evidence: Arc<dyn RuntimeEvidencePort> = match config.runtime_url.as_deref() {
+            Some(runtime_url) if !runtime_url.trim().is_empty() => Arc::new(
+                HttpRuntimeEvidenceClient::new(runtime_url, config.runtime_token.clone())?,
             ),
-            _ => None,
+            _ => Arc::new(NoopRuntimeEvidenceClient),
         };
 
-        let provenance_service = ProvenanceService::with_settlement(
+        let provenance_service = ProvenanceService::with_settlement_and_runtime(
             Arc::new(usage.clone()),
             Arc::new(preflight),
             Arc::clone(&settlement),
+            Arc::clone(&runtime_evidence),
         );
 
         Ok(Self {
             royalties: RoyaltyStore::with_settlement(pool, settlement),
             usage,
             config,
+            runtime_evidence,
             provenance_service,
-            runtime_client,
+            runtime_evidence,
         })
     }
 
@@ -130,15 +113,16 @@ impl ArkheMcp {
         &self.config
     }
 
-    pub fn runtime_client(&self) -> Option<&ArkheRuntimeClient> {
-        self.runtime_client.as_ref()
+    /// Indica se o cliente HTTP de evidências do `arkhe-runtime` está configurado.
+    pub fn runtime_evidence_configured(&self) -> bool {
+        self.runtime_evidence.is_configured()
     }
 }
 
 #[tool_router(server_handler)]
 impl ArkheMcp {
     #[tool(
-        description = "Verify an Arkhe provenance report using the hardened internal preflight verifier, anchor verified evidence on Solana when settlement RPC is configured, and commit a metered UsageEvent."
+        description = "Verify an Arkhe provenance report using the hardened internal preflight verifier, verify linked PgWormGraph evidence via arkhe-runtime when configured, anchor verified evidence on Solana when settlement RPC is configured, and commit a metered UsageEvent."
     )]
     async fn verify_provenance(
         &self,
@@ -170,59 +154,35 @@ impl ArkheMcp {
     }
 
     #[tool(
-        description = "Submete trabalho governado ao endpoint canônico POST /v1/work do arkhe-runtime usando o SDK compartilhado arkhe-runtime-client."
-    )]
-    async fn submit_governed_work(
-        &self,
-        Parameters(req): Parameters<SubmitGovernedWorkArgs>,
-    ) -> Result<rmcp::model::CallToolResult, rmcp::ErrorData> {
-        let client = self.runtime_client.as_ref().ok_or_else(|| {
-            rmcp::ErrorData::new(
-                rmcp::model::ErrorCode(-32001),
-                "ARKHE_RUNTIME_URL não configurado neste servidor arkhe-provenance-mcp",
-                None,
-            )
-        })?;
-        let now_secs = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map(|d| d.as_secs() as i64)
-            .unwrap_or(0);
-        let work = ProposedWork::from_prompt(
-            req.actor.as_deref().unwrap_or("arkhe-provenance-mcp"),
-            &req.prompt,
-            req.capability.as_deref().unwrap_or("solana-settlement"),
-            req.trust_anchor.as_deref(),
-            now_secs,
-        );
-        let response = client
-            .submit_work(&work)
-            .await
-            .map_err(|e| rmcp::ErrorData::new(rmcp::model::ErrorCode(0), e.to_string(), None))?;
-        Ok(rmcp::model::CallToolResult::success(vec![
-            rmcp::model::ContentBlock::text(serde_json::to_string(&response).unwrap()),
-        ]))
-    }
-
-    #[tool(
-        description = "Consulta um envelope de evidência verificado em GET /v1/evidence/{digest} do arkhe-runtime usando arkhe-runtime-client."
+        description = "Query verifiable PgWormGraph evidence envelopes and objects from arkhe-runtime via authenticated HTTP (GET /v1/evidence/{digest} and GET /v1/objects/{kind}/{digest})."
     )]
     async fn get_runtime_evidence(
         &self,
-        Parameters(req): Parameters<GetRuntimeEvidenceArgs>,
+        Parameters(req): Parameters<RuntimeEvidenceLookupArgs>,
     ) -> Result<rmcp::model::CallToolResult, rmcp::ErrorData> {
-        let client = self.runtime_client.as_ref().ok_or_else(|| {
-            rmcp::ErrorData::new(
-                rmcp::model::ErrorCode(-32001),
-                "ARKHE_RUNTIME_URL não configurado neste servidor arkhe-provenance-mcp",
-                None,
-            )
-        })?;
-        let envelope = client
+        let envelope = self
+            .runtime_evidence
             .get_evidence(&req.digest)
             .await
             .map_err(|e| rmcp::ErrorData::new(rmcp::model::ErrorCode(0), e.to_string(), None))?;
+        let object = if let Some(kind) = req.object_kind.as_deref() {
+            Some(
+                self.runtime_evidence
+                    .get_object(kind, &req.digest)
+                    .await
+                    .map_err(|e| {
+                        rmcp::ErrorData::new(rmcp::model::ErrorCode(0), e.to_string(), None)
+                    })?,
+            )
+        } else {
+            None
+        };
+        let payload = serde_json::json!({
+            "envelope": envelope,
+            "object": object,
+        });
         Ok(rmcp::model::CallToolResult::success(vec![
-            rmcp::model::ContentBlock::text(serde_json::to_string(&envelope).unwrap()),
+            rmcp::model::ContentBlock::text(payload.to_string()),
         ]))
     }
 }

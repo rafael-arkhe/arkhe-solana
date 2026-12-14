@@ -30,3 +30,21 @@ If you are developing a production application, we recommend enabling type-aware
 ```
 
 See the [Oxlint rules documentation](https://oxc.rs/docs/guide/usage/linter/rules) for the full list of rules and categories.
+
+## Pacote WASM versionado `@arkhe/mmr-wasm` (`../vendor/arkhe-mmr-wasm-0.3.0.tgz`)
+
+Os artefatos WebAssembly de `arkhe-mmr` são consumidos via o pacote versionado `@arkhe/mmr-wasm` (tarball `../vendor/arkhe-mmr-wasm-0.3.0.tgz` declarado em `package.json`), mantendo o build Node/Vite rápido sem exigir `wasm-pack` em tempo de execução. A fonte canônica de `arkhe-mmr` reside em `rafael-arkhe/arkhe` (`safe-core-monorepo/crates/arkhe-mmr`).
+
+Para reconstruir o pacote `@arkhe/mmr-wasm` a partir do commit fixado (`f7652ad735218d38e2cc32b5612381c223e03983`):
+
+```bash
+git clone https://github.com/rafael-arkhe/arkhe.git /tmp/arkhe-canonical
+git -C /tmp/arkhe-canonical checkout f7652ad735218d38e2cc32b5612381c223e03983
+wasm-pack build \
+  /tmp/arkhe-canonical/safe-core-monorepo/crates/arkhe-mmr \
+  --target web \
+  --out-name arkhe_mmr \
+  --out-dir /tmp/arkhe-mmr-wasm-pkg \
+  -- --no-default-features --features wasm
+```
+
