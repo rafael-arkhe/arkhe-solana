@@ -54,6 +54,7 @@ pub struct ArkheMcp {
     pub(crate) config: ArkheMcpConfig,
     pub(crate) runtime_evidence: Arc<dyn RuntimeEvidencePort>,
     pub(crate) provenance_service: ProvenanceService,
+    pub(crate) runtime_evidence: Arc<dyn RuntimeEvidencePort>,
 }
 
 impl ArkheMcp {
@@ -98,6 +99,7 @@ impl ArkheMcp {
             config,
             runtime_evidence,
             provenance_service,
+            runtime_evidence,
         })
     }
 
@@ -107,6 +109,11 @@ impl ArkheMcp {
 
     pub fn config(&self) -> &ArkheMcpConfig {
         &self.config
+    }
+
+    /// Indica se o cliente HTTP de evidências do `arkhe-runtime` está configurado.
+    pub fn runtime_evidence_configured(&self) -> bool {
+        self.runtime_evidence.is_configured()
     }
 }
 
