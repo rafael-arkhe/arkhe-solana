@@ -152,6 +152,7 @@ describe('WCAG 2.2 border token and focus indicator contrast', () => {
     ];
 
     expect(colors['outline-interactive']).toBeDefined();
+    expect(colors.outline).toBeDefined();
     for (const surface of surfaces) {
       expect(contrastRatio(colors['outline-interactive'], surface)).toBeGreaterThanOrEqual(3);
       expect(contrastRatio(colors.outline, surface)).toBeGreaterThanOrEqual(3);
