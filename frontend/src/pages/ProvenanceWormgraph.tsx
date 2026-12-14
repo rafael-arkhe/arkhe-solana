@@ -221,7 +221,7 @@ export default function ProvenanceWormgraph() {
             <div className="flex items-center gap-2">
               <ShieldCheck className="w-4 h-4 text-secondary-fixed" />
               <h2 className="font-headline-sm text-sm font-semibold text-on-surface">
-                Checkpoint de Raiz MMR On-Chain (MmrRootCheckpoint PDA)
+                Checkpoint de Raiz MMR na Rede
               </h2>
             </div>
             <button
@@ -261,9 +261,8 @@ export default function ProvenanceWormgraph() {
             </div>
           ) : (
             <p className="text-xs text-on-surface-variant">
-              Nenhum checkpoint <code className="font-code-sm text-primary">MmrRootCheckpoint</code>{' '}
-              publicado neste cluster ainda. Você ainda pode informar uma raiz MMR hexadecimal abaixo
-              para verificação determinística local via WASM.
+              Nenhum checkpoint de raiz MMR publicado nesta rede ainda. Você ainda pode informar uma
+              raiz MMR hexadecimal abaixo para verificação determinística local via WASM.
             </p>
           )}
         </div>

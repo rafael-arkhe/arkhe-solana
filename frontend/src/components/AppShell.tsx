@@ -5,6 +5,7 @@ import { WalletMultiButton } from '@solana/wallet-adapter-react-ui';
 import { ThemeToggle } from '@arkhe/ui/shell';
 import { Box, Check, ChevronDown, Menu, Radio, RotateCcw, WifiOff, X } from 'lucide-react';
 import { useSolanaWorkspace, type WorkspaceMode } from '../solana/SolanaWorkspaceContext';
+import { buildUrlWithWorkspaceMode } from '../solana/demoWorkspace';
 import { getNetworkOptions, type SolanaNetworkId } from '../solana/config';
 import { ErrorBoundary } from './ErrorBoundary';
 import { ShellListbox, type ShellListboxOption } from './ShellListbox';
@@ -97,7 +98,7 @@ export function AppShell({ defaultMobileNavOpen = false }: AppShellProps = {}) {
         ? 'RPC Indisponível'
         : 'Conectando...';
 
-  const routeTarget = (to: string) => (isDemo ? `${to}?mode=demo` : to);
+  const routeTarget = (to: string) => buildUrlWithWorkspaceMode(to, isDemo ? 'demo' : 'live');
 
   return (
     <div className="dot-matrix text-on-surface min-h-screen antialiased selection:bg-primary-container selection:text-on-primary-container">

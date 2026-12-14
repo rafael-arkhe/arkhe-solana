@@ -8,8 +8,19 @@ import {
   RotateCcw,
   PauseCircle,
 } from 'lucide-react';
+import type { AnchorInstructionName } from '../anchor/client';
 import { useSolanaWorkspace } from '../solana/SolanaWorkspaceContext';
 import { getSolanaExplorerUrl, truncateAddress } from '../solana/config';
+
+const INSTRUCTION_LABELS: Record<AnchorInstructionName, string> = {
+  anchorMemo: 'Registro de Obra',
+  anchorRecord: 'Registro de Obra',
+  initializeCheckpoint: 'Inicialização de Checkpoint',
+  proposeAuthority: 'Proposta de Autoridade',
+  acceptAuthority: 'Aceite de Autoridade',
+  postMmrRoot: 'Atualização de Checkpoint MMR',
+  settleRoyalty: 'Liquidação de Royalty',
+};
 
 function formatRelativeTime(timestamp: number): string {
   const diffSec = Math.max(0, Math.floor((Date.now() - timestamp) / 1000));
@@ -63,18 +74,14 @@ export function ActivityFeedPanel() {
         <div className="flex items-center gap-2 min-w-0">
           <Zap className={`w-4 h-4 shrink-0 ${isDemo ? 'text-amber-300' : 'text-primary'}`} />
           <h2 className="font-headline-sm text-base font-semibold text-on-surface truncate">
-            Atividade Anchor &amp; RPC
+            Atividade da Carteira
           </h2>
         </div>
-        {isDemo ? (
+        {isDemo && (
           <span
             className="w-2 h-2 rounded-full bg-amber-400 shrink-0"
             title="Modo Demo Offline"
           />
-        ) : (
-          <span className="font-code-sm text-xs text-on-surface-variant shrink-0">
-            Anchor v0.30
-          </span>
         )}
       </div>
 
@@ -82,7 +89,7 @@ export function ActivityFeedPanel() {
       <div
         role="log"
         aria-live="polite"
-        aria-label="Registro de transações Anchor e RPC"
+        aria-label="Registro de atividades da carteira"
         className="divide-y divide-outline-variant/60 max-h-[520px] overflow-y-auto custom-scrollbar"
       >
         {activities.length === 0 ? (
@@ -90,13 +97,12 @@ export function ActivityFeedPanel() {
             <p className="text-sm text-on-surface-variant">
               {isDemo
                 ? 'Nenhum evento local registrado no modo demonstração.'
-                : 'Nenhuma transação Anchor enviada nesta sessão.'}
+                : 'Nenhuma transferência registrada nesta sessão.'}
             </p>
             <p className="text-xs text-outline mt-1">
-              Execute <code className="font-code-sm text-primary">anchorMemo</code> (SPL Memo),{' '}
-              <code className="font-code-sm text-tertiary">postMmrRoot</code> ou{' '}
-              <code className="font-code-sm text-secondary">settleRoyalty</code> para acompanhar
-              {isDemo ? ' simulações locais aqui.' : ' confirmações on-chain aqui.'}
+              {isDemo
+                ? 'Registre uma obra ou simule um pagamento de royalty para acompanhar os eventos locais aqui.'
+                : 'Registre uma obra ou liquide um royalty para acompanhar o status aqui.'}
             </p>
           </div>
         ) : (
@@ -130,7 +136,8 @@ export function ActivityFeedPanel() {
                       <XCircle className="w-4 h-4 text-error shrink-0" />
                     )}
                     <span
-                      className={`font-code-md text-sm font-medium truncate ${
+                      title={item.instruction}
+                      className={`text-sm font-medium truncate ${
                         item.status === 'error'
                           ? 'text-error'
                           : item.instruction === 'settleRoyalty' && item.status === 'confirmed'
@@ -140,7 +147,7 @@ export function ActivityFeedPanel() {
                               : 'text-on-surface'
                       }`}
                     >
-                      {item.instruction} · {statusLabel}
+                      {INSTRUCTION_LABELS[item.instruction] ?? 'Operação'} · {statusLabel}
                     </span>
                   </div>
                   <span className="font-code-sm text-xs tabular-nums text-on-surface-variant shrink-0">

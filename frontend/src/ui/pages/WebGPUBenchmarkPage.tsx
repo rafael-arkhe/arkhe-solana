@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
-import { Link } from 'react-router-dom';
 import { Cpu, CheckCircle2, AlertTriangle, ArrowLeft } from 'lucide-react';
 import HashBenchmarkUI from '../components/HashBenchmarkUI';
+import { WorkspaceLink } from '../../components/WorkspaceLink';
 import { detectBackend } from '../../gpu/backend';
 import { disposeWebGPUHasher } from '../../gpu/hash';
 
@@ -33,13 +33,13 @@ export default function WebGPUBenchmarkPage() {
             navegador.
           </p>
         </div>
-        <Link
+        <WorkspaceLink
           to="/creator"
           className="px-3.5 py-2 rounded-lg bg-surface-container border border-outline-variant hover:border-outline text-on-surface text-xs font-medium transition-colors inline-flex items-center gap-1.5 self-start sm:self-center"
         >
           <ArrowLeft className="w-4 h-4 text-tertiary" />
           <span>Voltar ao Painel</span>
-        </Link>
+        </WorkspaceLink>
       </div>
 
       <div className="bg-surface-container-low border border-outline-variant rounded-xl p-5 flex items-start gap-3.5">

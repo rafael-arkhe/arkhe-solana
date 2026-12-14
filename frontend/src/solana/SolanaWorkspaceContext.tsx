@@ -8,6 +8,13 @@ import {
   type ReactNode,
 } from 'react';
 import { useConnection, useWallet } from '@solana/wallet-adapter-react';
+import {
+  useInRouterContext,
+  useLocation,
+  useNavigate,
+  type Location,
+  type NavigateFunction,
+} from 'react-router-dom';
 import { LAMPORTS_PER_SOL, type Transaction } from '@solana/web3.js';
 import {
   fetchAnchoredMemoRecords,
@@ -116,18 +123,30 @@ const PAUSED_TELEMETRY: RpcTelemetry = {
   error: null,
 };
 
-export function SolanaWorkspaceProvider({
+interface SolanaWorkspaceProviderInnerProps extends SolanaWorkspaceProviderProps {
+  routerLocation?: Location;
+  routerNavigate?: NavigateFunction;
+}
+
+function SolanaWorkspaceProviderInner({
   network,
   setNetwork,
   children,
-}: SolanaWorkspaceProviderProps) {
+  routerLocation,
+  routerNavigate,
+}: SolanaWorkspaceProviderInnerProps) {
   const { connection } = useConnection();
   const { publicKey, sendTransaction } = useWallet();
 
   // Default to live Solana mode unless ?mode=demo is explicitly present in the URL.
-  const [mode, setModeState] = useState<WorkspaceMode>(() =>
-    typeof window !== 'undefined' ? parseWorkspaceModeFromSearch(window.location.search) : 'live'
-  );
+  const [mode, setModeState] = useState<WorkspaceMode>(() => {
+    if (routerLocation) {
+      return parseWorkspaceModeFromSearch(routerLocation.search);
+    }
+    return typeof window !== 'undefined'
+      ? parseWorkspaceModeFromSearch(window.location.search)
+      : 'live';
+  });
 
   const networkOption = useMemo(() => getNetworkOptions()[network], [network]);
   const programIdObj = useMemo(() => getArkheProgramId(), []);
@@ -154,15 +173,9 @@ export function SolanaWorkspaceProvider({
     loadDemoWorkspaceState()
   );
 
-  const setMode = useCallback((nextMode: WorkspaceMode) => {
+  const syncModeFromSearch = useCallback((search: string) => {
+    const nextMode = parseWorkspaceModeFromSearch(search);
     setModeState(nextMode);
-    if (typeof window !== 'undefined') {
-      const nextUrl = buildUrlWithWorkspaceMode(window.location.href, nextMode);
-      const currentUrl = `${window.location.pathname}${window.location.search}${window.location.hash}`;
-      if (nextUrl !== currentUrl) {
-        window.history.replaceState(window.history.state, '', nextUrl);
-      }
-    }
     if (nextMode === 'live') {
       setLiveTelemetry((prev) => ({
         ...prev,
@@ -172,12 +185,22 @@ export function SolanaWorkspaceProvider({
     }
   }, []);
 
-  // Keep workspace mode synchronized with browser history navigation (back/forward).
-  useEffect(() => {
-    if (typeof window === 'undefined') return;
-    const handlePopState = () => {
-      const nextMode = parseWorkspaceModeFromSearch(window.location.search);
+  const setMode = useCallback(
+    (nextMode: WorkspaceMode) => {
       setModeState(nextMode);
+      if (routerLocation && routerNavigate) {
+        const currentUrl = `${routerLocation.pathname}${routerLocation.search}${routerLocation.hash}`;
+        const nextUrl = buildUrlWithWorkspaceMode(currentUrl, nextMode);
+        if (nextUrl !== currentUrl) {
+          routerNavigate(nextUrl, { replace: true });
+        }
+      } else if (typeof window !== 'undefined') {
+        const nextUrl = buildUrlWithWorkspaceMode(window.location.href, nextMode);
+        const currentUrl = `${window.location.pathname}${window.location.search}${window.location.hash}`;
+        if (nextUrl !== currentUrl) {
+          window.history.replaceState(window.history.state, '', nextUrl);
+        }
+      }
       if (nextMode === 'live') {
         setLiveTelemetry((prev) => ({
           ...prev,
@@ -185,12 +208,29 @@ export function SolanaWorkspaceProvider({
           error: null,
         }));
       }
+    },
+    [routerLocation, routerNavigate]
+  );
+
+  const routerSearch = routerLocation?.search;
+
+  // Synchronize workspace mode with React Router programmatic navigation updates.
+  useEffect(() => {
+    if (routerSearch === undefined) return;
+    syncModeFromSearch(routerSearch);
+  }, [routerSearch, syncModeFromSearch]);
+
+  // Keep workspace mode synchronized with browser history navigation (back/forward).
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const handlePopState = () => {
+      syncModeFromSearch(window.location.search);
     };
     window.addEventListener('popstate', handlePopState);
     return () => {
       window.removeEventListener('popstate', handlePopState);
     };
-  }, []);
+  }, [syncModeFromSearch]);
 
   const refreshTelemetry = useCallback(async () => {
     if (mode === 'demo') return;
@@ -516,6 +556,26 @@ export function SolanaWorkspaceProvider({
       {children}
     </SolanaWorkspaceContext.Provider>
   );
+}
+
+function RouterAwareSolanaWorkspaceProvider(props: SolanaWorkspaceProviderProps) {
+  const routerLocation = useLocation();
+  const routerNavigate = useNavigate();
+  return (
+    <SolanaWorkspaceProviderInner
+      {...props}
+      routerLocation={routerLocation}
+      routerNavigate={routerNavigate}
+    />
+  );
+}
+
+export function SolanaWorkspaceProvider(props: SolanaWorkspaceProviderProps) {
+  const inRouter = useInRouterContext();
+  if (inRouter) {
+    return <RouterAwareSolanaWorkspaceProvider {...props} />;
+  }
+  return <SolanaWorkspaceProviderInner {...props} />;
 }
 
 export function useSolanaWorkspace(): SolanaWorkspaceContextValue {

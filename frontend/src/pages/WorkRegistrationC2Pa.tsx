@@ -166,7 +166,7 @@ export default function WorkRegistrationC2Pa() {
     try {
       const result = await executeAnchorTransaction({
         instruction: 'anchorRecord',
-        summary: `Work PDA (anchor_record) 0x${hashHex.slice(0, 10)}... · ${trimmedUri}`,
+        summary: `Registro de obra 0x${hashHex.slice(0, 10)}... · ${trimmedUri}`,
         buildTransaction: async () => {
           const { transaction } = await buildAnchorRecordTx({
             authority: effectiveAuthority,
@@ -181,7 +181,7 @@ export default function WorkRegistrationC2Pa() {
       });
       if (!result) {
         setSubmitError(
-          'A transação SPL Memo não foi confirmada. Consulte o painel Atividade Anchor & RPC ao lado para detalhes ou tentar novamente.'
+          'O registro da obra não foi confirmado. Consulte o painel Atividade da Carteira ao lado para detalhes ou tentar novamente.'
         );
       }
     } finally {
@@ -195,18 +195,16 @@ export default function WorkRegistrationC2Pa() {
       <section className="w-full lg:w-[65%] flex flex-col gap-4 min-w-0">
         <div className="bg-surface-container-low border border-outline-variant rounded-xl p-5 sm:p-6">
           <h1 className="font-headline-md text-2xl font-semibold text-on-surface tracking-tight">
-            Registrar Obra e Ancorar via SPL Memo
+            Registrar Obra
           </h1>
           <p className="text-xs sm:text-sm text-on-surface-variant mt-1">
-            Calcule o resumo criptográfico BLAKE3 localmente (WebGPU / WASM) e registre o manifesto
-            canônico <code className="font-code-sm text-primary">{ARKHE_MEMO_VERSION}</code> via{' '}
-            <code className="font-code-sm text-tertiary">SPL Memo v2</code> — sem depósito de aluguel
-            (rent) por conta PDA.
+            Calcule a impressão digital BLAKE3 do arquivo localmente no navegador e registre a
+            autoria da obra na rede Solana sem custo adicional de armazenamento.
           </p>
         </div>
 
         {!isDemo && !connected && (
-          <ConnectWalletBanner actionLabel="assinar e enviar ancoragens SPL Memo na Solana" />
+          <ConnectWalletBanner actionLabel="assinar e registrar obras na Solana" />
         )}
 
         {/* Step 1: Local BLAKE3 Hash Computation */}
@@ -288,11 +286,11 @@ export default function WorkRegistrationC2Pa() {
                   0x{hashHex}
                 </div>
                 <div className="text-xs text-on-surface-variant flex flex-wrap items-center gap-x-2 gap-y-1">
-                  <span>Programa SPL Memo:</span>
+                  <span>Programa de registro:</span>
                   <code className="font-code-sm text-on-surface break-all">
                     {SPL_MEMO_PROGRAM_ID.toBase58()}
                   </code>
-                  <span className="text-secondary-fixed">· 0 lamports de rent PDA</span>
+                  <span className="text-secondary-fixed">· sem custo adicional de armazenamento</span>
                 </div>
               </div>
             </StatusBanner>
@@ -307,7 +305,7 @@ export default function WorkRegistrationC2Pa() {
           <div className="flex items-center gap-2">
             <ShieldCheck className="w-4 h-4 text-primary" />
             <h2 className="font-headline-sm text-base font-semibold text-on-surface">
-              2. Metadados C2PA e Assinatura SPL Memo
+              2. Metadados C2PA e Registro na Rede
             </h2>
           </div>
 
@@ -393,7 +391,7 @@ export default function WorkRegistrationC2Pa() {
                 <>
                   <Send className="w-4 h-4" />
                   <span>
-                    {isDemo ? 'Ancorar Obra Localmente (Demo)' : 'Assinar e Ancorar (SPL Memo)'}
+                    {isDemo ? 'Registrar Obra Localmente (Demo)' : 'Assinar e Registrar Obra'}
                   </span>
                 </>
               )}
@@ -405,7 +403,7 @@ export default function WorkRegistrationC2Pa() {
         {works.length > 0 && (
           <div className="bg-surface-container-low border border-outline-variant rounded-xl p-5 space-y-3">
             <h2 className="font-headline-sm text-sm font-semibold text-on-surface">
-              Ancoragens SPL Memo Recentes da Carteira ({works.length})
+              Obras Registradas Recentemente ({works.length})
             </h2>
             <div className="divide-y divide-outline-variant/50">
               {works.slice(0, 5).map((item) => (
