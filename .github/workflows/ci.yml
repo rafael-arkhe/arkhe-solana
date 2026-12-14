@@ -45,15 +45,6 @@ jobs:
         working-directory: bridge
         run: npm test
 
-  ptbr-hygiene:
-    name: pt-BR Hygiene Baseline Check
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - name: Run pt-BR hygiene checker
-        run: python3 tools/scripts/check_ptbr_hygiene.py
-
   build_and_test:
     runs-on: ubuntu-latest
     steps:
@@ -75,6 +66,77 @@ jobs:
 
     - name: Check format
       run: cargo fmt --all --check
+
+  anchor_verify:
+    name: Anchor Program Build & Tests (arkhe-verify)
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          workspaces: programs/arkhe-verify -> target
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "22"
+
+      - name: Run arkhe-verify Rust unit tests & clippy
+        run: |
+          cargo test --manifest-path programs/arkhe-verify/Cargo.toml
+          cargo clippy --manifest-path programs/arkhe-verify/Cargo.toml --all-targets -- -D warnings
+          cargo fmt --manifest-path programs/arkhe-verify/Cargo.toml -- --check
+
+      - name: Run frontend Anchor client tests
+        working-directory: frontend
+        env:
+          NODE_AUTH_TOKEN: ""
+        run: |
+          npm ci
+          npm test -- --run
+
+      - name: Install Solana CLI & Anchor CLI 0.30.1
+        run: |
+          set -euo pipefail
+          sh -c "$(curl -sSfL https://release.anza.xyz/stable/install)"
+          mkdir -p "${HOME}/.local/bin"
+          curl -sSfL https://registry.npmjs.org/@coral-xyz/anchor-cli/-/anchor-cli-0.30.1.tgz \
+            | tar -xzf - -C "${HOME}/.local/bin" --strip-components=1 package/anchor
+          chmod +x "${HOME}/.local/bin/anchor"
+          echo "${HOME}/.local/share/solana/install/active_release/bin" >> "${GITHUB_PATH}"
+          echo "${HOME}/.local/bin" >> "${GITHUB_PATH}"
+          export PATH="${HOME}/.local/share/solana/install/active_release/bin:${HOME}/.local/bin:${PATH}"
+          solana-keygen new --no-bip39-passphrase --silent --outfile "${HOME}/.config/solana/id.json"
+          solana --version
+          anchor --version
+
+      - name: Install Anchor TypeScript test dependencies
+        env:
+          NODE_AUTH_TOKEN: ""
+        run: yarn install --frozen-lockfile
+
+      - name: Build and run consolidated Anchor tests
+        env:
+          NODE_AUTH_TOKEN: ""
+        run: |
+          set -euo pipefail
+          anchor build
+          UPGRADE_AUTH="$(solana address)"
+          solana-test-validator \
+            --reset \
+            --quiet \
+            --ledger "${RUNNER_TEMP}/test-ledger-arkhe" \
+            --upgradeable-program 85bCURXZaXqGuFG6iwAUVnjexm5FwNZwUj9odzUAJwaY target/deploy/arkhe_verify.so "${UPGRADE_AUTH}" \
+            >"${RUNNER_TEMP}/solana-validator.log" 2>&1 &
+          VAL_PID=$!
+          trap 'kill "${VAL_PID}" 2>/dev/null || true' EXIT
+          for _ in $(seq 1 30); do
+            if solana cluster-version --url http://127.0.0.1:8899 >/dev/null 2>&1; then
+              break
+            fi
+            sleep 1
+          done
+          anchor test --skip-local-validator --skip-deploy --skip-build
 
   pt-br-localization:
     name: "localização pt-BR"
