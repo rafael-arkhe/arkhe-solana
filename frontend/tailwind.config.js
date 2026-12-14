@@ -21,7 +21,7 @@ export default {
         "on-surface-variant": "#cec2d8",
         "on-background": "#dce2f9",
         "background": "#0c1323",
-        "outline-variant": "#4c4355",
+        "outline-variant": "#867b93",
         "outline-interactive": "#867b93",
         "on-secondary": "#00391f",
         "primary": "#d8b9ff",
