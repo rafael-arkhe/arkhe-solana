@@ -15,6 +15,7 @@ export interface NetworkListboxProps {
   latencyMs: number | null;
   onSelect: (next: SolanaNetworkId) => void;
   defaultOpen?: boolean;
+  disabled?: boolean;
 }
 
 export function NetworkListbox({
@@ -26,8 +27,16 @@ export function NetworkListbox({
   latencyMs,
   onSelect,
   defaultOpen = false,
+  disabled = false,
 }: NetworkListboxProps) {
   const [open, setOpen] = useState(defaultOpen);
+  const [prevDisabled, setPrevDisabled] = useState(disabled);
+  if (disabled !== prevDisabled) {
+    setPrevDisabled(disabled);
+    if (disabled && open) {
+      setOpen(false);
+    }
+  }
   const selectedIndex = Math.max(
     0,
     options.findIndex((opt) => opt.id === network)
@@ -38,9 +47,10 @@ export function NetworkListbox({
   const dropdownRef = useRef<HTMLDivElement>(null);
   const triggerRef = useRef<HTMLButtonElement>(null);
   const optionRefs = useRef<Array<HTMLButtonElement | null>>([]);
+  const isOpen = !disabled && open;
 
   useEffect(() => {
-    if (!open) return;
+    if (!isOpen) return;
 
     const handleOutsideClick = (event: MouseEvent) => {
       if (dropdownRef.current && !dropdownRef.current.contains(event.target as Node)) {
@@ -52,14 +62,15 @@ export function NetworkListbox({
     return () => {
       document.removeEventListener('mousedown', handleOutsideClick);
     };
-  }, [open]);
+  }, [isOpen]);
 
   useEffect(() => {
-    if (!open) return;
+    if (!isOpen) return;
     optionRefs.current[activeIndex]?.focus();
-  }, [open, activeIndex]);
+  }, [isOpen, activeIndex]);
 
   const openWithIndex = (index: number) => {
+    if (disabled) return;
     setActiveIndex(index);
     setOpen(true);
   };
@@ -75,7 +86,8 @@ export function NetworkListbox({
   };
 
   const handleTriggerClick = () => {
-    if (open) {
+    if (disabled) return;
+    if (isOpen) {
       closeAndRestoreFocus();
     } else {
       openWithIndex(selectedIndex);
@@ -83,7 +95,8 @@ export function NetworkListbox({
   };
 
   const handleTriggerKeyDown = (event: KeyboardEvent<HTMLButtonElement>) => {
-    if (open && event.key === 'Escape') {
+    if (disabled) return;
+    if (isOpen && event.key === 'Escape') {
       event.preventDefault();
       event.stopPropagation();
       closeAndRestoreFocus();
@@ -131,31 +144,48 @@ export function NetworkListbox({
       <button
         ref={triggerRef}
         type="button"
+        disabled={disabled}
+        data-testid="network-selector-btn"
         onClick={handleTriggerClick}
         onKeyDown={handleTriggerKeyDown}
-        aria-expanded={open}
+        aria-expanded={isOpen}
         aria-haspopup="listbox"
         aria-controls={listboxId}
-        className="flex items-center gap-2 px-3 py-1.5 h-9 rounded-lg bg-surface-container-low border border-outline-variant hover:border-outline text-on-surface-variant hover:text-on-surface transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-tertiary"
+        aria-label="Selecionar rede Solana"
+        className={`flex items-center gap-1.5 px-2.5 py-1.5 h-9 rounded-full border transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-tertiary ${
+          disabled
+            ? 'bg-surface-container border-outline-variant/60 text-outline opacity-75 cursor-not-allowed'
+            : 'bg-surface-container-low border-outline-variant hover:border-outline text-on-surface-variant hover:text-on-surface'
+        }`}
       >
-        <span
-          aria-hidden="true"
-          className={`w-2 h-2 rounded-full shrink-0 ${statusDotClass}`}
-        />
-        <span className="font-code-sm text-xs tabular-nums text-on-surface hidden sm:inline whitespace-nowrap">
-          {networkOption.label} · {slotLabel}
-          {latencyMs !== null ? ` · ${latencyMs}ms` : ''}
-        </span>
-        <span className="font-code-sm text-xs text-on-surface sm:hidden">
-          {networkOption.shortLabel}
-        </span>
-        <ChevronDown
-          aria-hidden="true"
-          className="w-3.5 h-3.5 text-on-surface-variant shrink-0"
-        />
+        {!disabled && (
+          <span
+            aria-hidden="true"
+            className={`w-2 h-2 rounded-full shrink-0 ${statusDotClass}`}
+          />
+        )}
+        {disabled ? (
+          <span className="font-code-sm text-xs text-outline whitespace-nowrap">
+            {networkOption.shortLabel}
+          </span>
+        ) : (
+          <>
+            <span className="font-code-sm text-[11px] tabular-nums text-on-surface whitespace-nowrap">
+              {networkOption.shortLabel}
+              <span className="hidden 2xl:inline"> · {slotLabel}</span>
+              {latencyMs !== null && (
+                <span className="hidden md:inline text-secondary-fixed"> · {latencyMs}ms</span>
+              )}
+            </span>
+            <ChevronDown
+              aria-hidden="true"
+              className="w-3.5 h-3.5 text-on-surface-variant shrink-0"
+            />
+          </>
+        )}
       </button>
 
-      {open && (
+      {isOpen && (
         <div
           id={listboxId}
           role="listbox"

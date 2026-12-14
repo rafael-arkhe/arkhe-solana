@@ -3,7 +3,7 @@ import initWasm, {
   initSync,
   mmr_root_and_proof_json,
   verify_inclusion_proof_json,
-} from './pkg/arkhe_mmr';
+} from '@arkhe/mmr-wasm';
 
 export const AKG_MMR_PROFILE_ID = 'AKG-MMR-v2';
 
@@ -32,7 +32,7 @@ function isNodeRuntime(): boolean {
 }
 
 /**
- * Ensures the `arkhe-mmr` WASM module (compiled from `crates/arkhe-mmr/src/wasm.rs`)
+ * Ensures the `@arkhe/mmr-wasm` module (published from `rafael-arkhe/arkhe`)
  * is initialized exactly once in either browser (Vite) or Node (Vitest) environments.
  */
 export async function ensureArkheMmrWasm(): Promise<void> {
@@ -40,15 +40,16 @@ export async function ensureArkheMmrWasm(): Promise<void> {
     wasmReadyPromise = (async () => {
       if (isNodeRuntime()) {
         const fsMod = 'node:fs/promises';
-        const urlMod = 'node:url';
-        const [{ readFile }, { fileURLToPath }] = (await Promise.all([
+        const moduleMod = 'node:module';
+        const [{ readFile }, { createRequire }] = (await Promise.all([
           import(/* @vite-ignore */ fsMod),
-          import(/* @vite-ignore */ urlMod),
+          import(/* @vite-ignore */ moduleMod),
         ])) as [
           { readFile: (path: string) => Promise<Uint8Array> },
-          { fileURLToPath: (url: URL) => string },
+          { createRequire: (url: string) => { resolve: (id: string) => string } },
         ];
-        const wasmPath = fileURLToPath(new URL('./pkg/arkhe_mmr_bg.wasm', import.meta.url));
+        const require = createRequire(import.meta.url);
+        const wasmPath = require.resolve('@arkhe/mmr-wasm/arkhe_mmr_bg.wasm');
         const wasmBytes = await readFile(wasmPath);
         initSync({ module: wasmBytes });
       } else {

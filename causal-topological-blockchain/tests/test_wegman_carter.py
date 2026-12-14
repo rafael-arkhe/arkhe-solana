@@ -1,5 +1,3 @@
-import pytest
-import hmac
 from src.wegman_carter import WegmanCarterMAC, derive_keys
 
 

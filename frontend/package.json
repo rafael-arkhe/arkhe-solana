@@ -8,10 +8,12 @@
     "build": "tsc -b && vite build",
     "lint": "oxlint",
     "preview": "vite preview",
-    "test": "vitest"
+    "test": "vitest",
+    "check:offline-policy": "arkhe-offline-policy-check --root . --csp-source vercel.json"
   },
   "dependencies": {
     "@arkhe/i18n-pt-br": "file:../vendor/arkhe-i18n-pt-br-0.1.0.tgz",
+    "@arkhe/offline-web-policy": "file:../vendor/arkhe-offline-web-policy-0.1.0.tgz",
     "@solana/spl-token": "^0.4.15",
     "@solana/wallet-adapter-base": "^0.9.28",
     "@solana/wallet-adapter-react": "^0.15.40",
@@ -20,7 +22,6 @@
     "@tailwindcss/container-queries": "^0.1.1",
     "@tailwindcss/forms": "^0.5.11",
     "@tailwindcss/vite": "^4.3.3",
-    "@vercel/analytics": "^2.0.1",
     "autoprefixer": "^10.6.1",
     "blake3-wasm-rs": "^0.6.7",
     "ethers": "^6.17.0",
@@ -32,12 +33,16 @@
     "tailwindcss": "^3.4.19"
   },
   "devDependencies": {
+    "@testing-library/dom": "^10.4.2",
+    "@testing-library/react": "^16.3.3",
+    "@testing-library/user-event": "^14.6.15",
     "@types/node": "^24.13.3",
     "@types/react": "^19.2.18",
     "@types/react-dom": "^19.2.7",
     "@vitejs/plugin-react": "^6.1.1",
     "@vitest/ui": "^5.0.3",
     "@webgpu/types": "^0.1.74",
+    "jsdom": "^31.3.0",
     "oxlint": "^1.81.0",
     "typescript": "~6.0.2",
     "vite": "^8.3.0",

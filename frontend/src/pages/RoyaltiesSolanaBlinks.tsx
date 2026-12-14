@@ -25,6 +25,10 @@ export default function RoyaltiesSolanaBlinks() {
   const [recordHashInput, setRecordHashInput] = useState('');
   const [recipientInput, setRecipientInput] = useState('');
   const [amountSol, setAmountSol] = useState('0.05');
+  const [voucherAuthorityInput, setVoucherAuthorityInput] = useState('');
+  const [settlementIdInput, setSettlementIdInput] = useState('');
+  const [expirySlotInput, setExpirySlotInput] = useState('');
+  const [voucherSignatureInput, setVoucherSignatureInput] = useState('');
   const [formError, setFormError] = useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [lastSig, setLastSig] = useState<string | null>(null);
@@ -87,6 +91,58 @@ export default function RoyaltiesSolanaBlinks() {
       return;
     }
 
+    let voucherAuthority: PublicKey;
+    try {
+      voucherAuthority = new PublicKey(voucherAuthorityInput.trim());
+    } catch {
+      setFormError('Chave pública da autoridade do voucher inválida.');
+      return;
+    }
+
+    let settlementId: Uint8Array;
+    try {
+      settlementId = hexToBytes(settlementIdInput);
+      if (settlementId.length !== 32) {
+        throw new Error(
+          'O identificador de liquidação deve conter exatamente 32 bytes (64 caracteres hexadecimais).'
+        );
+      }
+    } catch (err) {
+      setFormError(
+        err instanceof Error ? err.message : 'Identificador de liquidação inválido.'
+      );
+      return;
+    }
+
+    let expirySlot: bigint;
+    try {
+      const trimmedSlot = expirySlotInput.trim();
+      if (!/^\d+$/.test(trimmedSlot)) {
+        throw new Error('Informe um slot de expiração numérico válido.');
+      }
+      expirySlot = BigInt(trimmedSlot);
+    } catch (err) {
+      setFormError(
+        err instanceof Error ? err.message : 'Slot de expiração inválido.'
+      );
+      return;
+    }
+
+    let voucherSignature: Uint8Array;
+    try {
+      voucherSignature = hexToBytes(voucherSignatureInput);
+      if (voucherSignature.length !== 64) {
+        throw new Error(
+          'A assinatura Ed25519 do voucher deve conter exatamente 64 bytes (128 caracteres hexadecimais).'
+        );
+      }
+    } catch (err) {
+      setFormError(
+        err instanceof Error ? err.message : 'Assinatura Ed25519 do voucher inválida.'
+      );
+      return;
+    }
+
     setIsSubmitting(true);
     try {
       const result = await executeAnchorTransaction({
@@ -98,6 +154,12 @@ export default function RoyaltiesSolanaBlinks() {
             payer: publicKey,
             recipient,
             amountLamports: lamportsPreview,
+            voucher: {
+              authority: voucherAuthority,
+              settlementId,
+              expirySlot,
+              signature: voucherSignature,
+            },
           });
           return transaction;
         },
@@ -226,6 +288,81 @@ export default function RoyaltiesSolanaBlinks() {
               />
             </FormField>
           </div>
+
+          {!isDemo && (
+            <div className="space-y-3 pt-2 border-t border-outline-variant/60">
+              <p className="text-xs font-medium text-on-surface">
+                Voucher Ed25519 Assinado pela Autoridade Arkhe
+              </p>
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+                <div className="sm:col-span-2 space-y-1.5">
+                  <label
+                    htmlFor="voucher-authority"
+                    className="block text-xs font-medium text-on-surface-variant"
+                  >
+                    Autoridade do Checkpoint (Chave Pública Solana)
+                  </label>
+                  <input
+                    id="voucher-authority"
+                    type="text"
+                    value={voucherAuthorityInput}
+                    onChange={(e) => setVoucherAuthorityInput(e.target.value)}
+                    placeholder="Chave pública configurada em MmrRootCheckpoint..."
+                    className="w-full bg-surface-container border border-outline-variant rounded-lg px-3.5 py-2.5 text-sm font-code-sm text-on-surface placeholder:text-outline focus:outline-none focus:border-primary"
+                  />
+                </div>
+                <div className="space-y-1.5">
+                  <label
+                    htmlFor="voucher-expiry-slot"
+                    className="block text-xs font-medium text-on-surface-variant"
+                  >
+                    Slot de Expiração
+                  </label>
+                  <input
+                    id="voucher-expiry-slot"
+                    type="text"
+                    inputMode="numeric"
+                    value={expirySlotInput}
+                    onChange={(e) => setExpirySlotInput(e.target.value)}
+                    placeholder="295000000"
+                    className="w-full bg-surface-container border border-outline-variant rounded-lg px-3.5 py-2.5 text-sm font-code-sm text-on-surface tabular-nums placeholder:text-outline focus:outline-none focus:border-primary"
+                  />
+                </div>
+              </div>
+              <div className="space-y-1.5">
+                <label
+                  htmlFor="voucher-settlement-id"
+                  className="block text-xs font-medium text-on-surface-variant"
+                >
+                  ID da Liquidação (64 caracteres hexadecimais — uso único)
+                </label>
+                <input
+                  id="voucher-settlement-id"
+                  type="text"
+                  value={settlementIdInput}
+                  onChange={(e) => setSettlementIdInput(e.target.value)}
+                  placeholder="0123456789abcdef..."
+                  className="w-full bg-surface-container border border-outline-variant rounded-lg px-3.5 py-2.5 text-sm font-code-sm text-on-surface placeholder:text-outline focus:outline-none focus:border-primary"
+                />
+              </div>
+              <div className="space-y-1.5">
+                <label
+                  htmlFor="voucher-signature"
+                  className="block text-xs font-medium text-on-surface-variant"
+                >
+                  Assinatura Ed25519 do Voucher (128 caracteres hexadecimais)
+                </label>
+                <input
+                  id="voucher-signature"
+                  type="text"
+                  value={voucherSignatureInput}
+                  onChange={(e) => setVoucherSignatureInput(e.target.value)}
+                  placeholder="Assinatura Ed25519 de 64 bytes em hexadecimal..."
+                  className="w-full bg-surface-container border border-outline-variant rounded-lg px-3.5 py-2.5 text-sm font-code-sm text-on-surface placeholder:text-outline focus:outline-none focus:border-primary"
+                />
+              </div>
+            </div>
+          )}
 
           <div className="p-3.5 rounded-lg bg-surface-container border border-outline-variant/60 flex flex-wrap items-center justify-between gap-2 text-xs">
             <span className="inline-flex items-center gap-1.5 text-on-surface-variant">
