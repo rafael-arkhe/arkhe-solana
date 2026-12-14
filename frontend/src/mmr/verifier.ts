@@ -32,8 +32,10 @@ function isNodeRuntime(): boolean {
 }
 
 /**
- * Ensures the `arkhe-mmr` WASM module (compiled from `crates/arkhe-mmr/src/wasm.rs`)
- * is initialized exactly once in either browser (Vite) or Node (Vitest) environments.
+ * Ensures the `arkhe-mmr` WASM module (compiled from canonical
+ * `rafael-arkhe/arkhe:safe-core-monorepo/crates/arkhe-mmr/src/wasm.rs` at pinned commit
+ * `b15c6cd1ab427234b3c9e12ae2cc2945a56f61c5`) is initialized exactly once in either browser
+ * (Vite) or Node (Vitest) environments.
  */
 export async function ensureArkheMmrWasm(): Promise<void> {
   if (!wasmReadyPromise) {
