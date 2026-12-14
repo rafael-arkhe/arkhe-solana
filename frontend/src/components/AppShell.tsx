@@ -43,6 +43,7 @@ export function AppShell({ defaultMobileNavOpen = false }: AppShellProps = {}) {
   const dropdownRef = useRef<HTMLDivElement>(null);
   const envTriggerRef = useRef<HTMLButtonElement>(null);
   const mobileToggleRef = useRef<HTMLButtonElement>(null);
+  const resetTimerRef = useRef<number | null>(null);
 
   const networkOptions = getNetworkOptions();
   const isDemo = mode === 'demo';
@@ -115,7 +116,7 @@ export function AppShell({ defaultMobileNavOpen = false }: AppShellProps = {}) {
 
   const slotLabel =
     telemetry.slot !== null
-      ? `Slot ${telemetry.slot.toLocaleString('en-US')}`
+      ? `#${telemetry.slot.toLocaleString('en-US')}`
       : telemetry.status === 'error'
         ? 'RPC Indisponível'
         : 'Conectando...';
@@ -326,12 +327,84 @@ export function AppShell({ defaultMobileNavOpen = false }: AppShellProps = {}) {
             aria-label={mobileNavOpen ? 'Fechar menu de navegação' : 'Abrir menu de navegação'}
             className="xl:hidden p-2 rounded-lg bg-surface-container-low border border-outline-variant text-on-surface-variant hover:text-on-surface focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-tertiary"
           >
-            {mobileNavOpen ? (
-              <X aria-hidden="true" className="w-4 h-4" />
-            ) : (
-              <Menu aria-hidden="true" className="w-4 h-4" />
+            <button
+              type="button"
+              aria-pressed={!isDemo}
+              data-testid="mode-live-btn"
+              onClick={() => handleSelectMode('live')}
+              className={`px-2.5 py-1 rounded-full text-xs font-medium transition-colors duration-150 inline-flex items-center justify-center gap-1.5 whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-tertiary ${
+                !isDemo
+                  ? 'bg-secondary-fixed/15 text-secondary-fixed border border-secondary-fixed/40'
+                  : 'text-on-surface-variant hover:text-on-surface border border-transparent'
+              }`}
+            >
+              {!isDemo && (
+                <span aria-hidden="true" className="w-1.5 h-1.5 rounded-full bg-secondary-fixed shrink-0" />
+              )}
+              <span>Solana Ao Vivo</span>
+            </button>
+            <button
+              type="button"
+              aria-pressed={isDemo}
+              data-testid="mode-demo-btn"
+              onClick={() => handleSelectMode('demo')}
+              className={`px-2.5 py-1 rounded-full text-xs font-medium transition-colors duration-150 inline-flex items-center justify-center gap-1.5 whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-tertiary ${
+                isDemo
+                  ? 'bg-amber-500/15 text-amber-300 border border-amber-400/40'
+                  : 'text-on-surface-variant hover:text-on-surface border border-transparent'
+              }`}
+            >
+              {isDemo && (
+                <span aria-hidden="true" className="w-1.5 h-1.5 rounded-full bg-amber-400 shrink-0" />
+              )}
+              <span>Demo Offline</span>
+            </button>
+          </div>
+
+          {/* Right: Network Dropdown, Balance Pill, Single WalletMultiButton & Mobile Toggle */}
+          <div className="flex items-center gap-2 shrink-0 order-2 sm:order-none">
+            {/* Network Selector with live Slot & Latency (disabled in Demo mode) */}
+            <NetworkListbox
+              network={network}
+              networkOption={networkOption}
+              options={networkOptions}
+              statusDotClass={statusDotClass}
+              slotLabel={slotLabel}
+              latencyMs={telemetry.latencyMs}
+              onSelect={setNetwork}
+              disabled={isDemo}
+            />
+
+            {/* Connected SOL balance pill (Live mode only) */}
+            {!isDemo && connected && balanceSol !== null && (
+              <div
+                data-testid="sol-balance-pill"
+                className="hidden md:flex items-center px-2.5 h-9 rounded-lg bg-surface-container-low border border-outline-variant font-code-sm text-xs tabular-nums text-secondary"
+              >
+                {balanceSol.toFixed(3)} SOL
+              </div>
             )}
-          </button>
+
+            {/* Single Global Solana Wallet Adapter Button */}
+            <WalletMultiButton className="arkhe-wallet-btn" />
+
+            {/* Mobile/Tablet Navigation Toggle */}
+            <button
+              ref={mobileToggleRef}
+              type="button"
+              onClick={() => setMobileNavOpen((prev) => !prev)}
+              aria-expanded={mobileNavOpen}
+              aria-controls="mobile-nav-drawer"
+              aria-label={mobileNavOpen ? 'Fechar menu de navegação' : 'Abrir menu de navegação'}
+              className="xl:hidden p-2 rounded-lg bg-surface-container-low border border-outline-variant text-on-surface-variant hover:text-on-surface focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-tertiary"
+            >
+              {mobileNavOpen ? (
+                <X aria-hidden="true" className="w-4 h-4" />
+              ) : (
+                <Menu aria-hidden="true" className="w-4 h-4" />
+              )}
+            </button>
+          </div>
         </div>
       </header>
 
@@ -340,7 +413,7 @@ export function AppShell({ defaultMobileNavOpen = false }: AppShellProps = {}) {
         <nav
           id="mobile-nav-drawer"
           aria-label="Navegação Mobile"
-          className="xl:hidden fixed top-16 left-0 right-0 z-40 bg-surface-container/95 backdrop-blur-md border-b border-outline-variant px-4 py-3 flex flex-wrap gap-1.5"
+          className="xl:hidden bg-surface-container/95 backdrop-blur-md border-b border-outline-variant px-4 py-3 flex flex-wrap gap-1.5"
         >
           {NAV_ROUTES.map((route) => (
             <NavLink
