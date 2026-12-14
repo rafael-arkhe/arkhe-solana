@@ -1,4 +1,4 @@
-import { BrowserRouter, Routes, Route, Navigate } from 'react-router-dom';
+import { BrowserRouter, Routes, Route, Navigate, useLocation } from 'react-router-dom';
 import { ThemeProvider } from '@arkhe/ui/shell';
 import { SolanaProvider } from './solana/SolanaProvider';
 import { AppShell } from './components/AppShell';
@@ -9,6 +9,11 @@ import RoyaltiesSolanaBlinks from './pages/RoyaltiesSolanaBlinks';
 import WorkRegistrationC2Pa from './pages/WorkRegistrationC2Pa';
 import WebGPUBenchmarkPage from './ui/pages/WebGPUBenchmarkPage';
 
+function CreatorRedirect() {
+  const location = useLocation();
+  return <Navigate to={{ pathname: '/creator', search: location.search }} replace />;
+}
+
 function App() {
   return (
     <ThemeProvider defaultTheme="dark">
@@ -16,14 +21,14 @@ function App() {
         <BrowserRouter>
           <Routes>
             <Route element={<AppShell />}>
-              <Route path="/" element={<Navigate to="/creator" replace />} />
+              <Route path="/" element={<CreatorRedirect />} />
               <Route path="/creator" element={<CreatorDashboard />} />
               <Route path="/architecture" element={<FullstackArchitecture />} />
               <Route path="/wormgraph" element={<ProvenanceWormgraph />} />
               <Route path="/royalties" element={<RoyaltiesSolanaBlinks />} />
               <Route path="/registration" element={<WorkRegistrationC2Pa />} />
               <Route path="/benchmark" element={<WebGPUBenchmarkPage />} />
-              <Route path="*" element={<Navigate to="/creator" replace />} />
+              <Route path="*" element={<CreatorRedirect />} />
             </Route>
           </Routes>
         </BrowserRouter>

@@ -34,18 +34,13 @@ import hmac
 import json
 import logging
 import os
-import re
-import shutil
 import sqlite3
-import subprocess
 import sys
-import tempfile
 import time
-from dataclasses import dataclass, field, asdict
+from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
-from importlib.metadata import version, PackageNotFoundError
+from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
-from typing import Optional
 
 import requests
 
@@ -60,24 +55,21 @@ except ImportError:
 
 try:
     import musicbrainzngs
-    musicbrainzngs.set_useragent(
-        "ArkhePipeline", "1.0", "https://arkhe.dev"
-    )
+
+    musicbrainzngs.set_useragent("ArkhePipeline", "1.0", "https://arkhe.dev")
 except ImportError:
     musicbrainzngs = None
 
 try:
-    from clapback_embed import embed_file as clap_embed_file
     from clapback_embed import PIPELINE_VERSION as CLAP_PIPELINE_VERSION
+    from clapback_embed import embed_file as clap_embed_file
 except ImportError:
     clap_embed_file = None
     CLAP_PIPELINE_VERSION = "unavailable"
 
 try:
     from music21 import converter as m21_converter
-    from music21 import stream as m21_stream
     from music21 import note as m21_note
-    from music21 import interval as m21_interval
 except ImportError:
     m21_converter = None
 
@@ -109,6 +101,7 @@ log = logging.getLogger("arkhe")
 # Utilitários
 # ────────────────────────────────────────────────────────────
 
+
 def canonical(obj) -> str:
     """Serialização canónica (RFC 8785 simplificado)."""
     return json.dumps(obj, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
@@ -130,6 +123,7 @@ def sha256_text(text: str) -> str:
 # Cache SQLite
 # ────────────────────────────────────────────────────────────
 
+
 class ContentCache:
     """Cache endereçado por hash de conteúdo."""
 
@@ -147,10 +141,8 @@ class ContentCache:
         self.conn.execute(self.SCHEMA)
         self.conn.commit()
 
-    def get(self, key: str) -> Optional[dict]:
-        row = self.conn.execute(
-            "SELECT value FROM cache WHERE key = ?", (key,)
-        ).fetchone()
+    def get(self, key: str) -> dict | None:
+        row = self.conn.execute("SELECT value FROM cache WHERE key = ?", (key,)).fetchone()
         if row is None:
             return None
         return json.loads(row[0])
@@ -177,6 +169,7 @@ class ContentCache:
 # ────────────────────────────────────────────────────────────
 # Rate limiter com retry transitório
 # ────────────────────────────────────────────────────────────
+
 
 class RateLimiter:
     """Limitador centralizado por host com retry exponencial."""
@@ -213,15 +206,25 @@ class RateLimiter:
             except Exception as e:
                 # Captura MusicBrainzError, AcoustidError, etc.
                 exc_name = type(e).__name__
-                if exc_name in ("NetworkError", "MusicBrainzError",
-                                "AcoustidError", "AcoustidAPIError"):
+                if exc_name in (
+                    "NetworkError",
+                    "MusicBrainzError",
+                    "AcoustidError",
+                    "AcoustidAPIError",
+                ):
                     last_exc = e
                 else:
                     raise
 
             sleep_time = CONFIG["retry_backoff_base"] ** attempt
-            log.warning("Retry %d/%d para %s após %.1fs: %s",
-                        attempt + 1, max_attempts, host, sleep_time, last_exc)
+            log.warning(
+                "Retry %d/%d para %s após %.1fs: %s",
+                attempt + 1,
+                max_attempts,
+                host,
+                sleep_time,
+                last_exc,
+            )
             time.sleep(sleep_time)
 
         raise RuntimeError(f"Falha após {max_attempts} tentativas: {last_exc}")
@@ -234,6 +237,7 @@ LIMITER = RateLimiter(min_interval=1.0)
 # Estágio 1 — MusicBrainz
 # ────────────────────────────────────────────────────────────
 
+
 @dataclass
 class RecordingInfo:
     mbid: str
@@ -242,14 +246,14 @@ class RecordingInfo:
     isrcs: list = field(default_factory=list)
     iswcs: list = field(default_factory=list)
     composers: list = field(default_factory=list)
-    release_date: Optional[str] = None
+    release_date: str | None = None
 
 
 def resolve_musicbrainz(
     title: str,
     artist: str,
-    year: Optional[int] = None,
-    cache: Optional[ContentCache] = None,
+    year: int | None = None,
+    cache: ContentCache | None = None,
 ) -> RecordingInfo:
     """Resolve uma gravação no MusicBrainz por título e artista."""
     if musicbrainzngs is None:
@@ -355,7 +359,8 @@ def resolve_musicbrainz(
 # Estágio 2 — Deezer
 # ────────────────────────────────────────────────────────────
 
-def lookup_deezer_isrc(isrc: str, cache: Optional[ContentCache] = None) -> Optional[dict]:
+
+def lookup_deezer_isrc(isrc: str, cache: ContentCache | None = None) -> dict | None:
     """Consulta a API do Deezer por ISRC."""
     if not isrc:
         return None
@@ -399,6 +404,7 @@ def lookup_deezer_isrc(isrc: str, cache: Optional[ContentCache] = None) -> Optio
 # Estágio 3 — AcoustID
 # ────────────────────────────────────────────────────────────
 
+
 @dataclass
 class AcoustIDResult:
     fingerprint: str
@@ -408,7 +414,7 @@ class AcoustIDResult:
 
 def fingerprint_acoustid(
     audio_path: Path,
-    cache: Optional[ContentCache] = None,
+    cache: ContentCache | None = None,
 ) -> AcoustIDResult:
     """Gera fingerprint e faz lookup no AcoustID."""
     if acoustid is None:
@@ -434,9 +440,7 @@ def fingerprint_acoustid(
 
     # Lookup com retry de rede
     result = LIMITER.retry(
-        lambda: acoustid.lookup(
-            CONFIG["acoustid_api_key"], fp, duration
-        ),
+        lambda: acoustid.lookup(CONFIG["acoustid_api_key"], fp, duration),
         "acoustid",
     )
 
@@ -444,14 +448,14 @@ def fingerprint_acoustid(
     for rec in result.get("results", []):
         score = rec.get("score", 0)
         for r in rec.get("recordings", []):
-            recordings.append({
-                "id": r.get("id"),
-                "title": r.get("title"),
-                "score": score,
-                "artists": [
-                    a.get("name") for a in r.get("artists", [])
-                ],
-            })
+            recordings.append(
+                {
+                    "id": r.get("id"),
+                    "title": r.get("title"),
+                    "score": score,
+                    "artists": [a.get("name") for a in r.get("artists", [])],
+                }
+            )
 
     out = AcoustIDResult(
         fingerprint=fp,
@@ -478,11 +482,7 @@ def gate_acoustid(
 
     min_score = min_score or CONFIG["min_acoustid_score"]
 
-    found = {
-        rec["id"]
-        for rec in result.recordings
-        if rec.get("score", 0) >= min_score
-    }
+    found = {rec["id"] for rec in result.recordings if rec.get("score", 0) >= min_score}
     return bool(found & set(expected_mbids))
 
 
@@ -490,16 +490,17 @@ def gate_acoustid(
 # Estágio 4 — ACRCloud (apenas Identification)
 # ────────────────────────────────────────────────────────────
 
+
 @dataclass
 class ACRCloudResult:
     status: str
     recordings: list = field(default_factory=list)
-    error: Optional[str] = None
+    error: str | None = None
 
 
 def acrcloud_identify(
     audio_path: Path,
-    cache: Optional[ContentCache] = None,
+    cache: ContentCache | None = None,
 ) -> ACRCloudResult:
     """
     Correção v10: apenas Identification API.
@@ -525,11 +526,16 @@ def acrcloud_identify(
     timestamp = str(int(time.time()))
 
     string_to_sign = (
-        http_method + "\n"
-        + http_uri + "\n"
-        + CONFIG["acrcloud_access_key"] + "\n"
-        + data_type + "\n"
-        + signature_version + "\n"
+        http_method
+        + "\n"
+        + http_uri
+        + "\n"
+        + CONFIG["acrcloud_access_key"]
+        + "\n"
+        + data_type
+        + "\n"
+        + signature_version
+        + "\n"
         + timestamp
     )
 
@@ -579,12 +585,14 @@ def acrcloud_identify(
 
     recordings = []
     for m in result.get("metadata", {}).get("music", []):
-        recordings.append({
-            "title": m.get("title"),
-            "artists": [a.get("name") for a in m.get("artists", [])],
-            "score": m.get("score"),
-            "acrid": m.get("acrid"),
-        })
+        recordings.append(
+            {
+                "title": m.get("title"),
+                "artists": [a.get("name") for a in m.get("artists", [])],
+                "score": m.get("score"),
+                "acrid": m.get("acrid"),
+            }
+        )
 
     out = ACRCloudResult(status="ok", recordings=recordings)
     if cache:
@@ -597,10 +605,11 @@ def acrcloud_identify(
 # Estágio 4b — CLAP
 # ────────────────────────────────────────────────────────────
 
+
 def clap_embed(
     audio_path: Path,
-    cache: Optional[ContentCache] = None,
-) -> Optional[list]:
+    cache: ContentCache | None = None,
+) -> list | None:
     """Gera embedding CLAP de 512 dimensões."""
     if clap_embed_file is None:
         log.warning("clapback-embed não instalado; estágio 4b pulado")
@@ -652,6 +661,7 @@ def cosine_similarity(a: list, b: list) -> float:
 # ────────────────────────────────────────────────────────────
 # Estágio 4b — Similaridade simbólica (Smith-Waterman)
 # ────────────────────────────────────────────────────────────
+
 
 def extract_skyline(midi_path: Path) -> list[int]:
     """
@@ -757,7 +767,7 @@ def smith_waterman(
 def melodic_similarity(
     midi_a: Path,
     midi_b: Path,
-    cache: Optional[ContentCache] = None,
+    cache: ContentCache | None = None,
 ) -> dict:
     """Compara duas melodias com Smith-Waterman sobre intervalos."""
     key_a = ContentCache.hash_file(midi_a)
@@ -795,9 +805,10 @@ def melodic_similarity(
 # Estágio 3.5 — Calibração
 # ────────────────────────────────────────────────────────────
 
+
 def calibrate_threshold(
     pairs: list[dict],
-    cache: Optional[ContentCache] = None,
+    cache: ContentCache | None = None,
     fraction: float = None,
 ) -> dict:
     """
@@ -830,9 +841,7 @@ def calibrate_threshold(
     # Calcular scores dos pares de calibração
     cal_scores = []
     for pair in cal_pos + cal_neg:
-        sim = melodic_similarity(
-            Path(pair["audio_a"]), Path(pair["audio_b"]), cache
-        )
+        sim = melodic_similarity(Path(pair["audio_a"]), Path(pair["audio_b"]), cache)
         cal_scores.append(sim["score"])
 
     # Limiar: média + 1.645 * sigma (p95)
@@ -842,7 +851,7 @@ def calibrate_threshold(
     else:
         mean = sum(cal_scores) / len(cal_scores)
         variance = sum((s - mean) ** 2 for s in cal_scores) / len(cal_scores)
-        sigma = variance ** 0.5
+        sigma = variance**0.5
         if sigma == 0:
             threshold = mean
             valid = False
@@ -853,17 +862,16 @@ def calibrate_threshold(
     # Validação
     val_scores = []
     for pair in val_pos + val_neg:
-        sim = melodic_similarity(
-            Path(pair["audio_a"]), Path(pair["audio_b"]), cache
+        sim = melodic_similarity(Path(pair["audio_a"]), Path(pair["audio_b"]), cache)
+        val_scores.append(
+            {
+                "label": pair.get("label"),
+                "score": sim["score"],
+            }
         )
-        val_scores.append({
-            "label": pair.get("label"),
-            "score": sim["score"],
-        })
 
     tp = sum(1 for v in val_scores if v["label"] == "positive" and v["score"] >= threshold)
     fp = sum(1 for v in val_scores if v["label"] == "negative" and v["score"] >= threshold)
-    tn = sum(1 for v in val_scores if v["label"] == "negative" and v["score"] < threshold)
     fn = sum(1 for v in val_scores if v["label"] == "positive" and v["score"] < threshold)
 
     precision = tp / (tp + fp) if (tp + fp) > 0 else 0.0
@@ -887,6 +895,7 @@ def calibrate_threshold(
 # ────────────────────────────────────────────────────────────
 # Detecção de versões
 # ────────────────────────────────────────────────────────────
+
 
 def detect_versions() -> dict:
     """Detecta versões das bibliotecas instaladas."""
@@ -912,6 +921,7 @@ def detect_versions() -> dict:
 # Manifesto
 # ────────────────────────────────────────────────────────────
 
+
 def build_manifest(
     targets: list[dict],
     config: dict,
@@ -925,9 +935,9 @@ def build_manifest(
         "generated_at": datetime.now(timezone.utc).isoformat(),
         "targets": targets,
         "config": {
-            k: v for k, v in config.items()
-            if k not in ("acoustid_api_key", "acrcloud_access_key",
-                         "acrcloud_access_secret")
+            k: v
+            for k, v in config.items()
+            if k not in ("acoustid_api_key", "acrcloud_access_key", "acrcloud_access_secret")
         },
         "versions": versions,
         "clap_pipeline_version": CLAP_PIPELINE_VERSION,
@@ -938,10 +948,9 @@ def build_manifest(
 # Main
 # ────────────────────────────────────────────────────────────
 
+
 def main():
-    parser = argparse.ArgumentParser(
-        description="Arkhe Melodic Pipeline v10"
-    )
+    parser = argparse.ArgumentParser(description="Arkhe Melodic Pipeline v10")
     parser.add_argument("--config", type=Path, help="Ficheiro JSON de configuração")
     parser.add_argument("--audio-a", type=Path, help="Áudio do alvo A")
     parser.add_argument("--audio-b", type=Path, help="Áudio do alvo B")
@@ -976,12 +985,8 @@ def main():
         # Estágio 1: Resolver identidade
         # ──────────────────────────────────────────────
         log.info("Estágio 1: Resolver identidade (MusicBrainz)")
-        rec_a = resolve_musicbrainz(
-            args.title_a, args.artist_a, args.year_a, cache
-        )
-        rec_b = resolve_musicbrainz(
-            args.title_b, args.artist_b, args.year_b, cache
-        )
+        rec_a = resolve_musicbrainz(args.title_a, args.artist_a, args.year_a, cache)
+        rec_b = resolve_musicbrainz(args.title_b, args.artist_b, args.year_b, cache)
         log.info("A: %s (%s) — MBID %s", rec_a.title, rec_a.artist, rec_a.mbid)
         log.info("B: %s (%s) — MBID %s", rec_b.title, rec_b.artist, rec_b.mbid)
 
@@ -1075,9 +1080,7 @@ def main():
         report["report_hash"] = ContentCache.hash_text(canonical(report))
 
         # Gravar
-        args.out.write_text(
-            json.dumps(report, indent=2, ensure_ascii=False)
-        )
+        args.out.write_text(json.dumps(report, indent=2, ensure_ascii=False))
         log.info("Relatório gravado: %s", args.out)
         log.info("report_hash: %s", report["report_hash"])
 
