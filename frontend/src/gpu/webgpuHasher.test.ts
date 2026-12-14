@@ -3,6 +3,7 @@ import { resetWebGPUCache } from './backend';
 import {
   BLOCK_BYTE_LENGTH,
   HASH_BYTE_LENGTH,
+  WEBGPU_MOCK_SHADER_VERSION,
   WebGPUHasher,
   WORKGROUP_SIZE,
 } from './webgpuHasher';
@@ -545,5 +546,12 @@ describe('WebGPUHasher', () => {
     expect(mock.device.createBuffer).toHaveBeenCalledTimes(4);
 
     hasher.dispose();
+  });
+
+  it('explicitly identifies itself as a non-production v1.0-mock-poc simulation', () => {
+    const hasher = new WebGPUHasher();
+    expect(WEBGPU_MOCK_SHADER_VERSION).toBe('v1.0-mock-poc');
+    expect(hasher.shaderVersion).toBe('v1.0-mock-poc');
+    expect(hasher.isExperimentalMock).toBe(true);
   });
 });

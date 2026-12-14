@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { hash as blake3WasmHash } from 'blake3-wasm-rs';
 import { resetBackendCache } from './backend';
@@ -105,5 +107,11 @@ describe('computeHash (production blake3-wasm-rs + fail-closed)', () => {
 
     expect(hasher.backend).toBe('wasm');
     expect(await hasher.hash(payload)).toEqual(blake3WasmHash(payload));
+  });
+
+  it('excludes WebGPUHasher and blake3.wgsl from the production hash.ts import graph', () => {
+    const hashSource = readFileSync(resolve(__dirname, 'hash.ts'), 'utf8');
+    expect(hashSource).not.toMatch(/from\s+['"]\.\/webgpuHasher['"]/);
+    expect(hashSource).not.toMatch(/blake3\.wgsl/);
   });
 });
