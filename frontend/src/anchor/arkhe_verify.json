@@ -14,7 +14,7 @@
           "isSigner": false
         },
         {
-          "name": "authority",
+          "name": "upgradeAuthority",
           "isMut": true,
           "isSigner": true
         },
@@ -34,7 +34,12 @@
           "isSigner": false
         }
       ],
-      "args": []
+      "args": [
+        {
+          "name": "authority",
+          "type": "publicKey"
+        }
+      ]
     },
     {
       "name": "proposeAuthority",
@@ -142,6 +147,11 @@
       "name": "settleRoyalty",
       "accounts": [
         {
+          "name": "checkpoint",
+          "isMut": false,
+          "isSigner": false
+        },
+        {
           "name": "work",
           "isMut": false,
           "isSigner": false
@@ -162,6 +172,11 @@
           "isSigner": false
         },
         {
+          "name": "instructionsSysvar",
+          "isMut": false,
+          "isSigner": false
+        },
+        {
           "name": "systemProgram",
           "isMut": false,
           "isSigner": false
@@ -178,6 +193,10 @@
           }
         },
         {
+          "name": "amount",
+          "type": "u64"
+        },
+        {
           "name": "settlementId",
           "type": {
             "array": [
@@ -187,7 +206,7 @@
           }
         },
         {
-          "name": "amount",
+          "name": "expirySlot",
           "type": "u64"
         }
       ]
@@ -201,10 +220,6 @@
         "fields": [
           {
             "name": "authority",
-            "type": "publicKey"
-          },
-          {
-            "name": "pendingAuthority",
             "type": "publicKey"
           },
           {
@@ -227,6 +242,10 @@
           {
             "name": "bump",
             "type": "u8"
+          },
+          {
+            "name": "pendingAuthority",
+            "type": "publicKey"
           }
         ]
       }
@@ -270,7 +289,7 @@
         "kind": "struct",
         "fields": [
           {
-            "name": "recordHash",
+            "name": "settlementId",
             "type": {
               "array": [
                 "u8",
@@ -279,7 +298,7 @@
             }
           },
           {
-            "name": "settlementId",
+            "name": "recordHash",
             "type": {
               "array": [
                 "u8",
@@ -315,6 +334,11 @@
     {
       "name": "CheckpointInitializedEvent",
       "fields": [
+        {
+          "name": "upgradeAuthority",
+          "type": "publicKey",
+          "index": false
+        },
         {
           "name": "authority",
           "type": "publicKey",
@@ -431,7 +455,7 @@
       "name": "RoyaltySettledEvent",
       "fields": [
         {
-          "name": "recordHash",
+          "name": "settlementId",
           "type": {
             "array": [
               "u8",
@@ -441,7 +465,7 @@
           "index": false
         },
         {
-          "name": "settlementId",
+          "name": "recordHash",
           "type": {
             "array": [
               "u8",
@@ -481,81 +505,101 @@
     },
     {
       "code": 6001,
-      "name": "UnauthorizedUpgradeAuthority",
-      "msg": "Apenas a autoridade de atualização do programa pode inicializar o checkpoint MMR."
-    },
-    {
-      "code": 6002,
-      "name": "InvalidProgramData",
-      "msg": "Conta ProgramData inválida para o programa arkhe_verify."
-    },
-    {
-      "code": 6003,
-      "name": "InvalidPendingAuthority",
-      "msg": "Nova autoridade pendente inválida para rotação do checkpoint MMR."
-    },
-    {
-      "code": 6004,
-      "name": "NoPendingAuthority",
-      "msg": "Nenhuma autoridade pendente foi proposta para este checkpoint MMR."
-    },
-    {
-      "code": 6005,
-      "name": "UnauthorizedPendingAuthority",
-      "msg": "Apenas a autoridade pendente proposta pode aceitar a transferência."
-    },
-    {
-      "code": 6006,
       "name": "InvalidMmrRoot",
       "msg": "Raiz MMR inválida: o resumo BLAKE3 de 32 bytes não pode ser nulo."
     },
     {
-      "code": 6007,
+      "code": 6002,
       "name": "InvalidLeafCount",
       "msg": "Contagem de folhas MMR deve ser maior que zero."
     },
     {
-      "code": 6008,
+      "code": 6003,
       "name": "NonMonotonicLeafCount",
       "msg": "Contagem de folhas MMR não pode regredir em relação ao checkpoint atual."
     },
     {
-      "code": 6009,
-      "name": "EmptyMetadataUri",
-      "msg": "A URI de metadados C2PA não pode estar vazia."
-    },
-    {
-      "code": 6010,
-      "name": "MetadataUriTooLong",
-      "msg": "A URI de metadados C2PA excede o limite máximo de 200 bytes UTF-8."
-    },
-    {
-      "code": 6011,
-      "name": "InvalidMetadataUri",
-      "msg": "A URI de metadados C2PA contém caracteres de controle inválidos."
-    },
-    {
-      "code": 6012,
+      "code": 6004,
       "name": "ZeroRoyaltyAmount",
       "msg": "O valor do royalty deve ser maior que zero lamports."
     },
     {
-      "code": 6013,
+      "code": 6005,
       "name": "InvalidRecordHash",
       "msg": "Resumo BLAKE3 da obra inválido: não pode ser nulo."
     },
     {
-      "code": 6014,
-      "name": "InvalidSettlementId",
-      "msg": "Identificador de liquidação inválido: não pode ser nulo."
-    },
-    {
-      "code": 6015,
+      "code": 6006,
       "name": "InvalidRecipient",
       "msg": "Destinatário de royalty inválido."
     },
     {
+      "code": 6007,
+      "name": "UnauthorizedUpgradeAuthority",
+      "msg": "Apenas a autoridade de atualização BPF do programa pode inicializar o checkpoint MMR."
+    },
+    {
+      "code": 6008,
+      "name": "InvalidProgramData",
+      "msg": "Conta ProgramData inválida para o programa arkhe_verify."
+    },
+    {
+      "code": 6009,
+      "name": "InvalidAuthority",
+      "msg": "Chave pública de autoridade inválida."
+    },
+    {
+      "code": 6010,
+      "name": "NoPendingAuthority",
+      "msg": "Nenhuma rotação de autoridade pendente foi proposta."
+    },
+    {
+      "code": 6011,
+      "name": "UnauthorizedPendingAuthority",
+      "msg": "Apenas a autoridade pendente proposta pode aceitar a titularidade."
+    },
+    {
+      "code": 6012,
+      "name": "InvalidSettlementId",
+      "msg": "Identificador de liquidação inválido: não pode ser nulo."
+    },
+    {
+      "code": 6013,
+      "name": "VoucherExpired",
+      "msg": "Voucher de liquidação expirado para o slot atual."
+    },
+    {
+      "code": 6014,
+      "name": "InvalidInstructionsSysvar",
+      "msg": "Conta sysvar de instruções Solana inválida."
+    },
+    {
+      "code": 6015,
+      "name": "MissingVoucherSignature",
+      "msg": "Instrução Ed25519 de verificação de assinatura do voucher ausente."
+    },
+    {
       "code": 6016,
+      "name": "InvalidVoucherSignature",
+      "msg": "Assinatura Ed25519 do voucher de liquidação inválida ou não autorizada."
+    },
+    {
+      "code": 6017,
+      "name": "EmptyMetadataUri",
+      "msg": "A URI de metadados C2PA não pode estar vazia."
+    },
+    {
+      "code": 6018,
+      "name": "MetadataUriTooLong",
+      "msg": "A URI de metadados C2PA excede o limite máximo de 200 bytes UTF-8."
+    },
+    {
+      "code": 6019,
+      "name": "InvalidMetadataUri",
+      "msg": "A URI de metadados C2PA contém caracteres de controle inválidos."
+    },
+    {
+      "code": 6020,
       "name": "UnauthorizedRecipient",
       "msg": "O destinatário do royalty deve corresponder à autoridade registrada da obra."
     }

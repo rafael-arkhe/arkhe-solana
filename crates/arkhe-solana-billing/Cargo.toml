@@ -4,7 +4,7 @@ version = "0.1.0"
 edition = "2021"
 
 [dependencies]
-arkhe-mmr = { path = "../arkhe-mmr" }
+arkhe-mmr = { git = "https://github.com/rafael-arkhe/arkhe", rev = "b15c6cd1ab427234b3c9e12ae2cc2945a56f61c5" }
 async_stripe = { version = "0.40", package = "async-stripe", features = ["runtime-tokio-hyper", "webhook-events", "connect"] }
 blake3 = "1.5"
 hex = "0.4.3"
