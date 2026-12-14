@@ -214,20 +214,19 @@ export default function CreatorDashboard() {
                               onClick={() =>
                                 void handleCopy(
                                   work.recordHashHex,
-                                  'Hash BLAKE3 copiado para a área de transferência.'
+                                  `Hash BLAKE3 de ${displayTitle} copiado para a área de transferência.`
                                 )
                               }
-                              className="text-on-surface-variant hover:text-on-surface hover:bg-surface-container-high/60"
                               aria-label="Copiar hash BLAKE3"
                               title="Copiar hash BLAKE3"
                             >
                               {copiedValue === work.recordHashHex ? (
                                 <Check
-                                  aria-hidden="true"
                                   className="w-3.5 h-3.5 text-secondary-fixed"
+                                  aria-hidden="true"
                                 />
                               ) : (
-                                <Copy aria-hidden="true" className="w-3.5 h-3.5" />
+                                <Copy className="w-3.5 h-3.5" aria-hidden="true" />
                               )}
                             </IconActionButton>
                           </div>
@@ -245,31 +244,29 @@ export default function CreatorDashboard() {
                                 onClick={() =>
                                   void handleCopy(
                                     work.signature,
-                                    'Assinatura da transação copiada para a área de transferência.'
+                                    `Assinatura da transação de ${displayTitle} copiada para a área de transferência.`
                                   )
                                 }
-                                className="text-on-surface-variant hover:text-on-surface hover:bg-surface-container-high/60"
                                 aria-label="Copiar assinatura da transação"
                                 title="Copiar assinatura da transação"
                               >
                                 {copiedValue === work.signature ? (
                                   <Check
-                                    aria-hidden="true"
                                     className="w-3.5 h-3.5 text-secondary-fixed"
+                                    aria-hidden="true"
                                   />
                                 ) : (
-                                  <Copy aria-hidden="true" className="w-3.5 h-3.5" />
+                                  <Copy className="w-3.5 h-3.5" aria-hidden="true" />
                                 )}
                               </IconActionButton>
                               <IconActionLink
                                 href={getSolanaExplorerUrl('tx', work.signature, network)}
-                                target="_blank"
-                                rel="noopener noreferrer"
-                                className="text-on-surface-variant hover:text-tertiary hover:bg-surface-container-high/60"
+                                external
+                                className="hover:text-tertiary"
                                 aria-label="Abrir transação no Solana Explorer"
                                 title="Abrir transação no Solana Explorer"
                               >
-                                <ExternalLink aria-hidden="true" className="w-3.5 h-3.5" />
+                                <ExternalLink className="w-3.5 h-3.5" aria-hidden="true" />
                               </IconActionLink>
                             </div>
                           )}

@@ -1,4 +1,3 @@
-import pytest
 from src.ico_qkd import ICOQKDProtocol
 
 
@@ -21,8 +20,7 @@ def test_eve_detected():
     qkd.calibrate_threshold(alpha=0.01)
     tp_count = 0
     for _ in range(100):
-        result = qkd.run_session(has_eve=True,
-                                 eve_intercept_prob=0.30)
+        result = qkd.run_session(has_eve=True, eve_intercept_prob=0.30)
         if result.session_aborted:
             tp_count += 1
     tp_rate = tp_count / 100

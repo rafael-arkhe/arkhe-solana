@@ -268,39 +268,33 @@ export default function RoyaltiesSolanaBlinks() {
             </FormField>
           </div>
 
-          <div className="space-y-1.5">
-            <label
-              htmlFor="royalty-settlement-id"
-              className="block text-xs font-medium text-on-surface-variant"
-            >
-              Identificador de Liquidação (32 bytes hex, opcional — gerado automaticamente se vazio)
-            </label>
+          <FormField
+            id="royalty-settlement-id"
+            label="Identificador de Liquidação (32 bytes hex, opcional — gerado automaticamente se vazio)"
+          >
             <input
               id="royalty-settlement-id"
               type="text"
               value={settlementIdInput}
               onChange={(e) => setSettlementIdInput(e.target.value)}
               placeholder="64 caracteres hexadecimais para o PDA RoyaltyReceipt..."
-              className="w-full bg-surface-container border border-outline-variant rounded-lg px-3.5 py-2.5 text-sm font-code-sm text-on-surface placeholder:text-outline focus:outline-none focus:border-primary"
+              className={getFormControlClassName('primary', 'w-full px-3.5 py-2.5 font-code-sm')}
             />
-          </div>
+          </FormField>
 
-          <div className="space-y-1.5">
-            <label
-              htmlFor="royalty-mmr-proof"
-              className="block text-xs font-medium text-on-surface-variant"
-            >
-              Prova de Inclusão AKG-MMR-v2 Serializada (hexadecimal)
-            </label>
+          <FormField
+            id="royalty-mmr-proof"
+            label="Prova de Inclusão AKG-MMR-v2 Serializada (hexadecimal)"
+          >
             <textarea
               id="royalty-mmr-proof"
               rows={3}
               value={proofHexInput}
               onChange={(e) => setProofHexInput(e.target.value)}
               placeholder="Bytes hexadecimais da prova Borsh vinculando (record_hash, recipient)..."
-              className="w-full bg-surface-container border border-outline-variant rounded-lg px-3.5 py-2.5 text-xs font-code-sm text-on-surface placeholder:text-outline focus:outline-none focus:border-primary"
+              className={getFormControlClassName('primary', 'w-full px-3.5 py-2.5 text-xs font-code-sm')}
             />
-          </div>
+          </FormField>
 
           <div className="p-3.5 rounded-lg bg-surface-container border border-outline-variant/60 flex flex-wrap items-center justify-between gap-2 text-xs">
             <span className="inline-flex items-center gap-1.5 text-on-surface-variant">
@@ -308,7 +302,7 @@ export default function RoyaltiesSolanaBlinks() {
               <span>Montante codificado (u64 lamports):</span>
             </span>
             <code className="font-code-sm tabular-nums text-secondary-fixed">
-              {lamportsPreview.toLocaleString('en-US')} lamports
+              {lamportsPreview.toLocaleString('pt-BR')} lamports
             </code>
           </div>
 
