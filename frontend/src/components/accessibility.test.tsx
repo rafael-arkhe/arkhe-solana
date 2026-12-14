@@ -1,0 +1,318 @@
+import { describe, expect, it, vi } from 'vitest';
+import { renderToStaticMarkup } from 'react-dom/server';
+import { MemoryRouter } from 'react-router-dom';
+import { StatusBanner } from './StatusBanner';
+import { FileDropzone } from './FileDropzone';
+import { FormField } from './FormField';
+import { getFormControlClassName } from './formStyles';
+import { ConnectWalletBanner, RpcErrorBanner } from './WalletPromptBanner';
+import { ActivityFeedPanel } from './ActivityFeedPanel';
+import HashBenchmarkUI from '../ui/components/HashBenchmarkUI';
+import ProvenanceWormgraph from '../pages/ProvenanceWormgraph';
+import WorkRegistrationC2Pa from '../pages/WorkRegistrationC2Pa';
+import RoyaltiesSolanaBlinks from '../pages/RoyaltiesSolanaBlinks';
+
+vi.mock('@solana/wallet-adapter-react', () => ({
+  useWallet: () => ({
+    connected: false,
+    publicKey: null,
+  }),
+  useConnection: () => ({
+    connection: {},
+  }),
+}));
+
+vi.mock('@solana/wallet-adapter-react-ui', () => ({
+  useWalletModal: () => ({
+    setVisible: vi.fn(),
+  }),
+  WalletMultiButton: () => null,
+}));
+
+vi.mock('../solana/SolanaWorkspaceContext', () => ({
+  useSolanaWorkspace: () => ({
+    mode: 'live',
+    works: [],
+    activities: [],
+    network: 'devnet',
+    networkOption: {
+      id: 'devnet',
+      label: 'Solana Devnet',
+      shortLabel: 'Devnet',
+      endpoint: 'https://api.devnet.solana.com',
+    },
+    telemetry: {
+      status: 'online',
+      slot: 123456,
+      latencyMs: 42,
+    },
+    mmrCheckpoint: null,
+    isLoadingCheckpoint: false,
+    isLoadingWorks: false,
+    worksError: null,
+    balanceSol: null,
+    programId: '11111111111111111111111111111111',
+    setNetwork: vi.fn(),
+    refreshWorks: vi.fn(),
+    refreshTelemetry: vi.fn(),
+    refreshMmrCheckpoint: vi.fn(),
+    executeAnchorTransaction: vi.fn(),
+    registerDemoWork: vi.fn(),
+    settleDemoRoyalty: vi.fn(),
+  }),
+}));
+
+function hexToRelativeLuminance(hex: string): number {
+  const normalized = hex.replace('#', '');
+  const r = parseInt(normalized.slice(0, 2), 16) / 255;
+  const g = parseInt(normalized.slice(2, 4), 16) / 255;
+  const b = parseInt(normalized.slice(4, 6), 16) / 255;
+
+  const toLinear = (channel: number) =>
+    channel <= 0.03928 ? channel / 12.92 : ((channel + 0.055) / 1.055) ** 2.4;
+
+  return 0.2126 * toLinear(r) + 0.7152 * toLinear(g) + 0.0722 * toLinear(b);
+}
+
+function contrastRatio(hexA: string, hexB: string): number {
+  const lumA = hexToRelativeLuminance(hexA);
+  const lumB = hexToRelativeLuminance(hexB);
+  const lighter = Math.max(lumA, lumB);
+  const darker = Math.min(lumA, lumB);
+  return (lighter + 0.05) / (darker + 0.05);
+}
+
+function extractCssVars(cssBlock: string): Record<string, string> {
+  const vars: Record<string, string> = {};
+  const matches = cssBlock.matchAll(/(--[a-z0-9-]+)\s*:\s*([^;]+);/g);
+  for (const match of matches) {
+    vars[match[1]] = match[2].trim();
+  }
+  return vars;
+}
+
+function resolveCssColor(value: string, vars: Record<string, string>, depth = 0): string {
+  if (depth > 8) return value;
+  const varMatch = value.match(/^var\((--[a-z0-9-]+)\)$/);
+  if (varMatch && vars[varMatch[1]]) {
+    return resolveCssColor(vars[varMatch[1]], vars, depth + 1);
+  }
+  return value;
+}
+
+function extractTailwindColors(
+  bridgeCss: string,
+  designTokensCss: string
+): { colors: Record<string, string>; darkVars: Record<string, string> } {
+  const darkBlockMatch = designTokensCss.match(/\[data-theme=['"]dark['"]\]\s*\{([^}]*)\}/);
+  const darkVars = darkBlockMatch ? extractCssVars(darkBlockMatch[1]) : {};
+  const themeBlockMatch = bridgeCss.match(/@theme\s+inline\s*\{([^}]*)\}/);
+  const themeVars = themeBlockMatch ? extractCssVars(themeBlockMatch[1]) : {};
+  const allVars = { ...darkVars, ...themeVars };
+
+  const colors: Record<string, string> = {};
+  for (const [key, rawValue] of Object.entries(themeVars)) {
+    if (!key.startsWith('--color-')) continue;
+    const resolved = resolveCssColor(rawValue, allVars);
+    if (/^#[0-9a-fA-F]{6}$/.test(resolved)) {
+      colors[key.slice('--color-'.length)] = resolved;
+    }
+  }
+  return { colors, darkVars: allVars };
+}
+
+async function loadThemeTokens(): Promise<{
+  colors: Record<string, string>;
+  darkVars: Record<string, string>;
+  indexCssRaw: string;
+}> {
+  const fsModuleName: string = 'node:fs';
+  const { readFileSync } = (await import(/* @vite-ignore */ fsModuleName)) as {
+    readFileSync: (path: URL, encoding: 'utf-8') => string;
+  };
+  const bridgeCss = readFileSync(new URL('../tokens/arkhe-bridge.css', import.meta.url), 'utf-8');
+  const designTokensCss = readFileSync(
+    new URL('../../node_modules/@arkhe/design-system/styles/tokens.css', import.meta.url),
+    'utf-8'
+  );
+  const indexCssRaw = readFileSync(new URL('../index.css', import.meta.url), 'utf-8');
+  return {
+    ...extractTailwindColors(bridgeCss, designTokensCss),
+    indexCssRaw,
+  };
+}
+
+describe('WCAG 2.2 border token and focus indicator contrast', () => {
+  it('meets >= 3:1 non-text contrast for outline-interactive and outline on dark container surfaces', async () => {
+    const { colors } = await loadThemeTokens();
+    const surfaces = [
+      colors['surface-container-low'],
+      colors['surface-container'],
+      colors['surface-container-high'],
+    ];
+
+    expect(colors['outline-interactive']).toBeDefined();
+    for (const surface of surfaces) {
+      expect(contrastRatio(colors['outline-interactive'], surface)).toBeGreaterThanOrEqual(3);
+      expect(contrastRatio(colors.outline, surface)).toBeGreaterThanOrEqual(3);
+    }
+  });
+
+  it('meets >= 3:1 contrast for primary and tertiary focus rings against surface-container', async () => {
+    const { colors } = await loadThemeTokens();
+    expect(contrastRatio(colors.tertiary, colors['surface-container'])).toBeGreaterThanOrEqual(3);
+    expect(contrastRatio(colors.primary, colors['surface-container'])).toBeGreaterThanOrEqual(3);
+  });
+
+  it('uses >= 3:1 border colors for wallet adapter modal overrides in index.css', async () => {
+    const { colors, darkVars, indexCssRaw } = await loadThemeTokens();
+    const modalWrapperMatch = indexCssRaw.match(/\.wallet-adapter-modal-wrapper\s*\{[^}]*\}/);
+    const modalButtonMatch = indexCssRaw.match(
+      /\.wallet-adapter-modal-list\s+\.wallet-adapter-button\s*\{[^}]*\}/
+    );
+
+    expect(modalWrapperMatch?.[0]).toBeTruthy();
+    expect(modalButtonMatch?.[0]).toBeTruthy();
+
+    const wrapperBorderRaw = modalWrapperMatch?.[0].match(
+      /border:\s*1px solid ([^;!]+?)(?:\s*!important)?;/
+    )?.[1]?.trim();
+    const buttonBorderRaw = modalButtonMatch?.[0].match(
+      /border:\s*1px solid ([^;!]+?)(?:\s*!important)?;/
+    )?.[1]?.trim();
+
+    const wrapperBorderHex = wrapperBorderRaw ? resolveCssColor(wrapperBorderRaw, darkVars) : undefined;
+    const buttonBorderHex = buttonBorderRaw ? resolveCssColor(buttonBorderRaw, darkVars) : undefined;
+
+    expect(wrapperBorderHex).toMatch(/^#[0-9a-fA-F]{6}$/);
+    expect(buttonBorderHex).toMatch(/^#[0-9a-fA-F]{6}$/);
+    expect(contrastRatio(wrapperBorderHex!, colors['surface-container-low'])).toBeGreaterThanOrEqual(3);
+    expect(contrastRatio(buttonBorderHex!, colors['surface-container'])).toBeGreaterThanOrEqual(3);
+    expect(contrastRatio(buttonBorderHex!, colors['surface-container-high'])).toBeGreaterThanOrEqual(3);
+  });
+});
+
+describe('Accessible shared primitives', () => {
+  it('StatusBanner maps error to role="alert" and status/success/info to role="status" with aria-live="polite"', () => {
+    const errorHtml = renderToStaticMarkup(
+      <StatusBanner variant="error">Erro de validação</StatusBanner>
+    );
+    expect(errorHtml).toContain('role="alert"');
+    expect(errorHtml).not.toContain('aria-live="polite"');
+
+    for (const variant of ['success', 'status', 'info'] as const) {
+      const html = renderToStaticMarkup(
+        <StatusBanner variant={variant}>Operação concluída</StatusBanner>
+      );
+      expect(html).toContain('role="status"');
+      expect(html).toContain('aria-live="polite"');
+    }
+  });
+
+  it('FileDropzone pairs label htmlFor with sr-only file input and exposes high-contrast focus-within styling', () => {
+    const html = renderToStaticMarkup(
+      <FileDropzone
+        id="test-file-input"
+        onChange={() => {}}
+        title="Selecionar arquivo"
+        description="Apenas hash local"
+      />
+    );
+
+    expect(html).toContain('for="test-file-input"');
+    expect(html).toContain('id="test-file-input"');
+    expect(html).toContain('type="file"');
+    expect(html).toContain('sr-only');
+    expect(html).toContain('border-outline-interactive');
+    expect(html).toContain('focus-within:ring-2');
+    expect(html).toContain('focus-within:ring-tertiary');
+  });
+
+  it('FormField enforces explicit label htmlFor association and high-contrast control styles', () => {
+    const html = renderToStaticMarkup(
+      <FormField id="sample-field" label="Campo de teste">
+        <input id="sample-field" type="text" className={getFormControlClassName('tertiary')} />
+      </FormField>
+    );
+
+    expect(html).toContain('<label for="sample-field"');
+    expect(html).toContain('id="sample-field"');
+    expect(html).toContain('border-outline-interactive');
+    expect(html).toContain('focus:ring-2');
+    expect(html).toContain('focus:ring-tertiary');
+  });
+});
+
+describe('Component and page accessibility integration', () => {
+  it('WalletPromptBanner uses status and alert roles appropriately', () => {
+    const connectHtml = renderToStaticMarkup(
+      <ConnectWalletBanner actionLabel="assinar transações" />
+    );
+    expect(connectHtml).toContain('role="status"');
+    expect(connectHtml).toContain('aria-live="polite"');
+
+    const errorHtml = renderToStaticMarkup(
+      <RpcErrorBanner message="Timeout RPC" onRetry={() => {}} />
+    );
+    expect(errorHtml).toContain('role="alert"');
+  });
+
+  it('ActivityFeedPanel exposes role="log" and role="status" with polite announcements only', () => {
+    const html = renderToStaticMarkup(<ActivityFeedPanel />);
+    expect(html).toContain('role="log"');
+    expect(html).toContain('aria-live="polite"');
+    expect(html).toContain('role="status"');
+    expect(html).not.toContain('aria-live="assertive"');
+    expect(html).toContain('border-outline-interactive');
+  });
+
+  it('HashBenchmarkUI mounts a polite role="status" summary region without live-region table noise', () => {
+    const html = renderToStaticMarkup(<HashBenchmarkUI />);
+    expect(html).toContain('data-testid="benchmark-latest-status"');
+    expect(html).toContain('role="status"');
+    expect(html).toContain('aria-live="polite"');
+  });
+
+  it('ProvenanceWormgraph associates explicit labels with SPL Memo lookup and MMR verification inputs', () => {
+    const html = renderToStaticMarkup(
+      <MemoryRouter>
+        <ProvenanceWormgraph />
+      </MemoryRouter>
+    );
+
+    for (const id of ['wormgraph-lookup', 'verify-hash', 'verify-root', 'verify-proof']) {
+      expect(html).toContain(`for="${id}"`);
+      expect(html).toContain(`id="${id}"`);
+    }
+    expect(html).toContain('border-outline-interactive');
+  });
+
+  it('WorkRegistrationC2Pa uses FileDropzone and explicit FormField labels', () => {
+    const html = renderToStaticMarkup(
+      <MemoryRouter>
+        <WorkRegistrationC2Pa />
+      </MemoryRouter>
+    );
+
+    for (const id of ['c2pa-file-upload', 'payload-text', 'metadata-uri']) {
+      expect(html).toContain(`for="${id}"`);
+      expect(html).toContain(`id="${id}"`);
+    }
+    expect(html).toContain('focus-within:ring-tertiary');
+    expect(html).toContain('border-outline-interactive');
+  });
+
+  it('RoyaltiesSolanaBlinks associates explicit labels and upgraded control borders on all inputs', () => {
+    const html = renderToStaticMarkup(
+      <MemoryRouter>
+        <RoyaltiesSolanaBlinks />
+      </MemoryRouter>
+    );
+
+    for (const id of ['royalty-record-hash', 'royalty-recipient', 'royalty-amount']) {
+      expect(html).toContain(`for="${id}"`);
+      expect(html).toContain(`id="${id}"`);
+    }
+    expect(html).toContain('border-outline-interactive');
+  });
+});

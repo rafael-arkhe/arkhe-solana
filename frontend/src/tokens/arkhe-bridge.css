@@ -24,6 +24,7 @@
   --color-inverse-on-surface: var(--arkhe-surface-high);
   --color-outline: var(--arkhe-outline);
   --color-outline-variant: var(--arkhe-outline-variant);
+  --color-outline-interactive: var(--arkhe-input-border);
 
   /* Semantic accents & Solana status tokens */
   --color-primary: var(--arkhe-focus-ring);
