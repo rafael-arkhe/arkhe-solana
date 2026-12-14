@@ -2,12 +2,14 @@
 """
 verify_freshness.py — verifica se o report.json bate certo com o código atual.
 """
-from junit_to_report import compute_source_hashes, aggregate_hash, CONFIG_FILES
+
 import argparse
 import json
 import sys
-from pathlib import Path
 from datetime import datetime, timezone
+from pathlib import Path
+
+from junit_to_report import CONFIG_FILES, aggregate_hash, compute_source_hashes
 
 
 def classify_reason(match: bool, diff: dict) -> str:
@@ -55,7 +57,7 @@ def main() -> int:
                 "current_hash": current_agg["sha256"],
                 "report_blake3": None,
                 "current_blake3": current_agg.get("blake3"),
-                "diff": diff
+                "diff": diff,
             }
             args.out.parent.mkdir(parents=True, exist_ok=True)
             args.out.write_text(json.dumps(freshness, indent=2))
@@ -80,10 +82,17 @@ def main() -> int:
             diff["added"].append(path)
 
     sha_match = report_sha == current_agg["sha256"]
-    b3_match = (report_b3 == current_agg.get("blake3")) if report_b3 and current_agg.get("blake3") else True
+    b3_match = (
+        (report_b3 == current_agg.get("blake3"))
+        if report_b3 and current_agg.get("blake3")
+        else True
+    )
 
     if sha_match != b3_match:
-        print(f"AVISO: SHA-256 e BLAKE3 discordam entre si. sha_match={sha_match}, blake3_match={b3_match}.", file=sys.stderr)
+        print(
+            f"AVISO: SHA-256 e BLAKE3 discordam entre si. sha_match={sha_match}, blake3_match={b3_match}.",
+            file=sys.stderr,
+        )
 
     match = sha_match and b3_match
     reason = classify_reason(match, diff)
@@ -98,7 +107,7 @@ def main() -> int:
         "current_hash": current_agg["sha256"],
         "report_blake3": report_b3,
         "current_blake3": current_agg.get("blake3"),
-        "diff": diff
+        "diff": diff,
     }
 
     args.out.parent.mkdir(parents=True, exist_ok=True)
@@ -111,6 +120,7 @@ def main() -> int:
         print(f"✗ freshness mismatch ({reason})")
         print(f"  sha_match={sha_match}, blake3_match={b3_match}")
         return 1 if args.strict else 0
+
 
 if __name__ == "__main__":
     sys.exit(main())
