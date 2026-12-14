@@ -6,8 +6,6 @@ import {
   WebGPUHasher,
   WORKGROUP_SIZE,
 } from './webgpuHasher';
-import { computeHash, disposeWebGPUHasher } from './hash';
-import { hash as blake3WasmHash } from 'blake3-wasm-rs';
 
 const IV = new Uint32Array([
   0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a,
@@ -337,7 +335,6 @@ function installMockNavigatorGPU(devices: ReturnType<typeof createMockWebGPUDevi
 
 describe('WebGPUHasher', () => {
   afterEach(() => {
-    disposeWebGPUHasher();
     resetWebGPUCache();
   });
 
@@ -524,19 +521,18 @@ describe('WebGPUHasher', () => {
     expect(secondMock.createdBuffers.every((b) => b.destroyed)).toBe(true);
   });
 
-  it('releases the async lock, unmaps stagingBuffer if mapped, and falls back to WASM on mapAsync error', async () => {
-    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+  it('releases the async lock, unmaps stagingBuffer if mapped, and recovers on subsequent calls after mapAsync error', async () => {
     const mock = createMockWebGPUDevice({
       failOnMapAsyncWhileMapped: new Error('mapAsync failed after mapping'),
     });
     installMockNavigatorGPU([mock]);
 
+    const hasher = new WebGPUHasher({ maxChunkBytes: 1024 });
     const data = new Uint8Array(256);
     for (let i = 0; i < data.length; i++) data[i] = i & 0xff;
 
-    // First call hits mapAsync failure and must fall back to WASM
-    const fallbackResult = await computeHash(data);
-    expect(fallbackResult.hash).toEqual(blake3WasmHash(data));
+    // First call hits mapAsync failure and must reject without leaking the lock
+    await expect(hasher.hash(data)).rejects.toThrow('mapAsync failed after mapping');
 
     // stagingBuffer was unmapped in finally even though mapAsync threw while mapped
     const stagingBuffer = mock.createdBuffers[3];
@@ -544,11 +540,10 @@ describe('WebGPUHasher', () => {
     expect(stagingBuffer.mapState).toBe('unmapped');
 
     // Subsequent call must not deadlock (lock was released) and succeeds on WebGPU
-    const nextResult = await computeHash(data);
-    expect(nextResult.backend).toBe('webgpu');
-    expect(nextResult.hash).toHaveLength(HASH_BYTE_LENGTH);
+    const nextHash = await hasher.hash(data);
+    expect(nextHash).toHaveLength(HASH_BYTE_LENGTH);
     expect(mock.device.createBuffer).toHaveBeenCalledTimes(4);
 
-    warnSpy.mockRestore();
+    hasher.dispose();
   });
 });
