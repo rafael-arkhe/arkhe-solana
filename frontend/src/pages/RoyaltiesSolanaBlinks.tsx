@@ -5,8 +5,6 @@ import {
   Banknote,
   Coins,
   Loader2,
-  AlertCircle,
-  CheckCircle2,
   Send,
   ShieldAlert,
 } from 'lucide-react';
@@ -15,6 +13,9 @@ import { hexToBytes, truncateAddress } from '../solana/config';
 import { useSolanaWorkspace } from '../solana/SolanaWorkspaceContext';
 import { ActivityFeedPanel } from '../components/ActivityFeedPanel';
 import { ConnectWalletBanner } from '../components/WalletPromptBanner';
+import { FormField } from '../components/FormField';
+import { getFormControlClassName } from '../components/formStyles';
+import { StatusBanner } from '../components/StatusBanner';
 
 export default function RoyaltiesSolanaBlinks() {
   const { connected, publicKey } = useWallet();
@@ -170,10 +171,10 @@ export default function RoyaltiesSolanaBlinks() {
                         setRecipientInput(w.authority);
                       }
                     }}
-                    className={`px-2.5 py-1.5 rounded-lg border text-xs font-code-sm transition-colors ${
+                    className={`px-2.5 py-1.5 rounded-lg border text-xs font-code-sm transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-tertiary focus-visible:ring-offset-2 focus-visible:ring-offset-surface-container-low ${
                       recordHashInput.replace(/^0x/i, '').toLowerCase() === w.recordHashHex
                         ? 'bg-surface-container-high border-primary text-primary'
-                        : 'bg-surface-container border-outline-variant text-on-surface hover:border-outline'
+                        : 'bg-surface-container border-outline-interactive text-on-surface hover:border-outline'
                     }`}
                   >
                     0x{w.recordHashHex.slice(0, 8)}...
@@ -183,48 +184,37 @@ export default function RoyaltiesSolanaBlinks() {
             </div>
           )}
 
-          <div className="space-y-1.5">
-            <label
-              htmlFor="royalty-record-hash"
-              className="block text-xs font-medium text-on-surface-variant"
-            >
-              Resumo BLAKE3 da Obra (64 caracteres hexadecimais)
-            </label>
+          <FormField
+            id="royalty-record-hash"
+            label="Resumo BLAKE3 da Obra (64 caracteres hexadecimais)"
+          >
             <input
               id="royalty-record-hash"
               type="text"
               value={recordHashInput}
               onChange={(e) => setRecordHashInput(e.target.value)}
               placeholder="e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
-              className="w-full bg-surface-container border border-outline-variant rounded-lg px-3.5 py-2.5 text-sm font-code-sm text-on-surface placeholder:text-outline focus:outline-none focus:border-primary"
+              className={getFormControlClassName('primary', 'w-full px-3.5 py-2.5 font-code-sm')}
             />
-          </div>
+          </FormField>
 
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-            <div className="sm:col-span-2 space-y-1.5">
-              <label
-                htmlFor="royalty-recipient"
-                className="block text-xs font-medium text-on-surface-variant"
-              >
-                Destinatário do Royalty (Chave Pública Solana)
-              </label>
+            <FormField
+              id="royalty-recipient"
+              label="Destinatário do Royalty (Chave Pública Solana)"
+              className="sm:col-span-2"
+            >
               <input
                 id="royalty-recipient"
                 type="text"
                 value={recipientInput}
                 onChange={(e) => setRecipientInput(e.target.value)}
                 placeholder="Endereço da carteira criadora..."
-                className="w-full bg-surface-container border border-outline-variant rounded-lg px-3.5 py-2.5 text-sm font-code-sm text-on-surface placeholder:text-outline focus:outline-none focus:border-primary"
+                className={getFormControlClassName('primary', 'w-full px-3.5 py-2.5 font-code-sm')}
               />
-            </div>
+            </FormField>
 
-            <div className="space-y-1.5">
-              <label
-                htmlFor="royalty-amount"
-                className="block text-xs font-medium text-on-surface-variant"
-              >
-                Valor (SOL)
-              </label>
+            <FormField id="royalty-amount" label="Valor (SOL)">
               <input
                 id="royalty-amount"
                 type="number"
@@ -232,9 +222,9 @@ export default function RoyaltiesSolanaBlinks() {
                 step="0.001"
                 value={amountSol}
                 onChange={(e) => setAmountSol(e.target.value)}
-                className="w-full bg-surface-container border border-outline-variant rounded-lg px-3.5 py-2.5 text-sm font-code-sm text-on-surface tabular-nums focus:outline-none focus:border-primary"
+                className={getFormControlClassName('primary', 'w-full px-3.5 py-2.5 font-code-sm tabular-nums')}
               />
-            </div>
+            </FormField>
           </div>
 
           <div className="p-3.5 rounded-lg bg-surface-container border border-outline-variant/60 flex flex-wrap items-center justify-between gap-2 text-xs">
@@ -248,22 +238,20 @@ export default function RoyaltiesSolanaBlinks() {
           </div>
 
           {formError && (
-            <div className="flex items-start gap-2 p-3 rounded-lg bg-error-container/25 border border-error/40 text-xs text-error">
-              <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+            <StatusBanner variant="error">
               <span>{formError}</span>
-            </div>
+            </StatusBanner>
           )}
 
           {lastSig && (
-            <div className="flex items-start gap-2 p-3 rounded-lg bg-secondary-fixed/10 border border-secondary-fixed/30 text-xs text-secondary-fixed">
-              <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5" />
+            <StatusBanner variant="success">
               <span>
                 {isDemo
                   ? 'Royalty simulado localmente em Modo Demo! Referência: '
                   : 'Royalty liquidado on-chain! Assinatura: '}
                 <code className="font-code-sm break-all">{lastSig}</code>
               </span>
-            </div>
+            </StatusBanner>
           )}
 
           <div className="flex justify-end">

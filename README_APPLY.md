@@ -1,30 +1,30 @@
-# Arkhe Phase A — invariant test architecture
+# Arkhe Fase A — arquitetura de testes de invariantes
 
-This bundle implements the test architecture agreed for Phase A:
+Este pacote implementa a arquitetura de testes acordada para a Fase A:
 
-- `mockall` is a **dev-dependency only**;
-- generated Mockall types exist only under `#[cfg(test)]` unit-test compilation;
-- external integration tests define **manual local fakes** and never require exported mocks;
-- PostgreSQL persistence invariants are verified against an ephemeral real PostgreSQL server via `postgresql_embedded`;
-- successful provenance results are withheld if append-only metering cannot commit;
-- Phase A records zero billable amount and no Solana write.
+- `mockall` é **apenas uma dependência de desenvolvimento** (`dev-dependency`);
+- os tipos gerados pelo Mockall existem somente sob compilação de testes unitários `#[cfg(test)]`;
+- os testes de integração externos definem **fakes locais manuais** e nunca exigem mocks exportados;
+- os invariantes de persistência do PostgreSQL são verificados contra um servidor PostgreSQL real e efêmero via `postgresql_embedded`;
+- resultados bem-sucedidos de proveniência são retidos se a medição somente-acréscimo (append-only) não conseguir confirmar a gravação;
+- a Fase A registra valor faturável igual a zero e nenhuma escrita na Solana.
 
-## Files
+## Arquivos
 
-- `crates/arkhe-provenance-mcp/src/metering.rs` — `UsageLedgerPort` + PostgreSQL adapter.
-- `crates/arkhe-provenance-mcp/src/preflight.rs` — `PreflightPort` + HTTP adapter + structured evidence validation.
-- `crates/arkhe-provenance-mcp/src/tools/provenance.rs` — `ProvenanceService`, DI, inline Mockall unit tests.
-- `crates/arkhe-provenance-mcp/tests/integration_invariants.rs` — local manual fakes only.
-- `crates/arkhe-provenance-mcp/tests/postgres_invariants.rs` — ephemeral real PostgreSQL tests.
-- `database/migrations/003_phase_a_metering.sql` — append-only usage ledger.
-- `.cargo/audit.toml` — no permanent RUSTSEC ignore by default.
-- `docs/security/RUSTSEC-2023-0071.md` — dependency-removal policy.
+- `crates/arkhe-provenance-mcp/src/metering.rs` — `UsageLedgerPort` + adaptador PostgreSQL.
+- `crates/arkhe-provenance-mcp/src/preflight.rs` — `PreflightPort` + adaptador HTTP + validação estruturada de evidências.
+- `crates/arkhe-provenance-mcp/src/tools/provenance.rs` — `ProvenanceService`, injeção de dependência (DI) e testes unitários inline com Mockall.
+- `crates/arkhe-provenance-mcp/tests/integration_invariants.rs` — apenas fakes locais manuais.
+- `crates/arkhe-provenance-mcp/tests/postgres_invariants.rs` — testes com PostgreSQL real efêmero.
+- `database/migrations/003_phase_a_metering.sql` — registro imutável somente-acréscimo de uso.
+- `.cargo/audit.toml` — sem exceção permanente de `RUSTSEC` por padrão.
+- `docs/security/RUSTSEC-2023-0071.md` — política de remoção de dependência.
 
-## Important integration note
+## Nota importante de integração
 
-This is a coherent reference implementation for the invariant architecture. If the local branch already contains richer MCP/RMCP handlers, keep those handlers and route them through `ProvenanceService`; do not replace working transport code merely to adopt these tests.
+Esta é uma implementação de referência coerente para a arquitetura de invariantes. Se a branch local já contiver handlers MCP/RMCP mais ricos, mantenha esses handlers e encaminhe-os através de `ProvenanceService`; não substitua código de transporte funcional apenas para adotar estes testes.
 
-## Required gates
+## Portões obrigatórios
 
 ```bash
 cargo check --locked --workspace
@@ -34,10 +34,10 @@ cargo tree --locked -p arkhe-provenance-mcp -i rsa
 cargo audit
 ```
 
-Then run the system E2E only after the real structured preflight HTTP wrapper is available:
+Em seguida, execute o teste E2E do sistema somente após o wrapper HTTP real de preflight estruturado estar disponível:
 
-MCP -> POST /internal/verify -> structured v23 evidence -> UsageEvent commit -> MCP response.
+MCP -> POST /internal/verify -> evidência estruturada v23 -> commit de UsageEvent -> resposta MCP.
 
-## Security boundaries still not solved by these files
+## Fronteiras de segurança ainda não resolvidas por estes arquivos
 
-These files do **not** solve the public URL SSRF/TOCTOU boundary, caller-controlled tenant identity, raw duplicate-JSON-key preservation, production C2PA verification, or public-edge rate limiting. Those remain independent gates before internet exposure.
+Estes arquivos **não** resolvem a fronteira de SSRF/TOCTOU de URLs públicas, a identidade de tenant controlada pelo chamador, a preservação bruta de chaves JSON duplicadas, a verificação C2PA em produção ou a limitação de taxa (rate limiting) na borda pública. Esses pontos permanecem como portões independentes antes da exposição à internet.
