@@ -3,18 +3,25 @@ use crate::{
     preflight::HttpPreflightClient,
     royalty::{RoyaltyStatusArgs, RoyaltyStore},
     runtime_client::{HttpRuntimeEvidenceClient, NoopRuntimeEvidenceClient, RuntimeEvidencePort},
-    settlement::{NoopSolanaSettlement, RpcSolanaSettlement, SolanaSettlementPort},
+    settlement::{
+        BridgeSettlementDispatcher, NoopSolanaSettlement, RpcSolanaSettlement,
+        SolanaSettlementPort, SolanaSigner,
+    },
     tools::provenance::{ProvenanceService, VerifyProvenanceRequest},
 };
-use arkhe_runtime_client::{ArkheRuntimeClient, ProposedWork};
+use chrono::Utc;
 use rmcp::{handler::server::wrapper::Parameters, tool, tool_router};
+use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use sqlx::PgPool;
+use std::fmt;
 use std::str::FromStr;
 use std::sync::Arc;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::Instant;
+use uuid::Uuid;
 
-const DEFAULT_SOLANA_PROGRAM_ID: &str = "ArkheVerify11111111111111111111111111111111";
+pub const DEFAULT_SOLANA_PROGRAM_ID: &str = "85bCURXZaXqGuFG6iwAUVnjexm5FwNZwUj9odzUAJwaY";
 
 #[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct RuntimeEvidenceLookupArgs {
@@ -25,7 +32,7 @@ pub struct RuntimeEvidenceLookupArgs {
     pub object_kind: Option<String>,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct ArkheMcpConfig {
     pub sol_price_usd: Option<String>,
     pub verify_cost_usd: Option<String>,
@@ -33,8 +40,39 @@ pub struct ArkheMcpConfig {
     pub price_book_version: String,
     pub solana_rpc_url: Option<String>,
     pub solana_program_id: Option<String>,
+    pub solana_signer_keypair_path: Option<String>,
+    pub solana_signer_keypair_json: Option<String>,
     pub runtime_url: Option<String>,
     pub runtime_token: Option<String>,
+}
+
+impl fmt::Debug for ArkheMcpConfig {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ArkheMcpConfig")
+            .field("sol_price_usd", &self.sol_price_usd)
+            .field("verify_cost_usd", &self.verify_cost_usd)
+            .field("royalty_lookup_cost_usd", &self.royalty_lookup_cost_usd)
+            .field("price_book_version", &self.price_book_version)
+            .field("solana_rpc_url", &self.solana_rpc_url)
+            .field("solana_program_id", &self.solana_program_id)
+            .field(
+                "solana_signer_keypair_path",
+                &self.solana_signer_keypair_path,
+            )
+            .field(
+                "solana_signer_keypair_json",
+                &self
+                    .solana_signer_keypair_json
+                    .as_ref()
+                    .map(|_| "[REDACTED]"),
+            )
+            .field("runtime_url", &self.runtime_url)
+            .field(
+                "runtime_token",
+                &self.runtime_token.as_ref().map(|_| "[REDACTED]"),
+            )
+            .finish()
+    }
 }
 
 impl ArkheMcpConfig {
@@ -47,6 +85,8 @@ impl ArkheMcpConfig {
                 .unwrap_or_else(|_| "phase-b-settlement-v1".into()),
             solana_rpc_url: std::env::var("ARKHE_SOLANA_RPC_URL").ok(),
             solana_program_id: std::env::var("ARKHE_SOLANA_PROGRAM_ID").ok(),
+            solana_signer_keypair_path: std::env::var("ARKHE_SOLANA_SIGNER_KEYPAIR_PATH").ok(),
+            solana_signer_keypair_json: std::env::var("ARKHE_SOLANA_SIGNER_KEYPAIR_JSON").ok(),
             runtime_url: std::env::var("ARKHE_RUNTIME_URL").ok(),
             runtime_token: std::env::var("ARKHE_RUNTIME_TOKEN").ok(),
         }
@@ -63,6 +103,30 @@ impl ArkheMcpConfig {
             .as_deref()
             .and_then(|s| Decimal::from_str(s).ok())
     }
+
+    /// Loads the configured Solana signer strictly from `ARKHE_SOLANA_SIGNER_KEYPAIR_PATH`
+    /// or `ARKHE_SOLANA_SIGNER_KEYPAIR_JSON`. Fails closed if neither is configured.
+    pub fn load_solana_signer(&self) -> anyhow::Result<SolanaSigner> {
+        if let Some(path) = self
+            .solana_signer_keypair_path
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            return Ok(SolanaSigner::from_file(path)?);
+        }
+        if let Some(raw_json) = self
+            .solana_signer_keypair_json
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            return Ok(SolanaSigner::from_json_str(raw_json)?);
+        }
+        anyhow::bail!(
+            "ARKHE_SOLANA_RPC_URL is configured without a valid Solana signer keypair; set ARKHE_SOLANA_SIGNER_KEYPAIR_PATH or ARKHE_SOLANA_SIGNER_KEYPAIR_JSON"
+        )
+    }
 }
 
 #[derive(Clone)]
@@ -72,7 +136,6 @@ pub struct ArkheMcp {
     pub(crate) config: ArkheMcpConfig,
     pub(crate) runtime_evidence: Arc<dyn RuntimeEvidencePort>,
     pub(crate) provenance_service: ProvenanceService,
-    pub(crate) runtime_evidence: Arc<dyn RuntimeEvidencePort>,
 }
 
 impl ArkheMcp {
@@ -99,7 +162,8 @@ impl ArkheMcp {
                         .as_deref()
                         .filter(|s| !s.trim().is_empty())
                         .unwrap_or(DEFAULT_SOLANA_PROGRAM_ID);
-                    Arc::new(RpcSolanaSettlement::new(rpc_url, program_id)?)
+                    let signer = config.load_solana_signer()?;
+                    Arc::new(RpcSolanaSettlement::new(rpc_url, program_id, signer)?)
                 }
                 _ => Arc::new(NoopSolanaSettlement),
             };
@@ -111,11 +175,14 @@ impl ArkheMcp {
             _ => Arc::new(NoopRuntimeEvidenceClient),
         };
 
-        let provenance_service = ProvenanceService::with_settlement_and_runtime(
+        let provenance_service = ProvenanceService::with_full_settlement_and_runtime(
             Arc::new(usage.clone()),
             Arc::new(preflight),
-            Arc::clone(&settlement),
+            Arc::clone(&solana_settlement),
+            bridge_dispatcher.clone(),
             Arc::clone(&runtime_evidence),
+            config.price_book_version.clone(),
+            config.verify_estimated_cost(),
         );
 
         let royalties =
@@ -127,7 +194,6 @@ impl ArkheMcp {
             config,
             runtime_evidence,
             provenance_service,
-            runtime_evidence,
         })
     }
 
@@ -141,7 +207,7 @@ impl ArkheMcp {
 
     /// Indica se o cliente HTTP de evidências do `arkhe-runtime` está configurado.
     pub fn runtime_evidence_configured(&self) -> bool {
-        self.runtime_evidence.is_configured()
+        self.runtime_evidence.is_enabled()
     }
 }
 

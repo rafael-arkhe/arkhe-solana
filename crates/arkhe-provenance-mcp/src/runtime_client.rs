@@ -240,7 +240,9 @@ impl RuntimeEvidencePort for HttpRuntimeEvidenceClient {
             return Err(RuntimeEvidenceError::Unauthorized);
         }
         if status.as_u16() == 404 {
-            return Err(RuntimeEvidenceError::NotFound(format!("{kind}/{normalized}")));
+            return Err(RuntimeEvidenceError::NotFound(format!(
+                "{kind}/{normalized}"
+            )));
         }
         if !status.is_success() {
             return Err(RuntimeEvidenceError::UnexpectedStatus {
@@ -324,7 +326,9 @@ mod tests {
                             }
                             (
                                 StatusCode::OK,
-                                Json(json!({ "kind": kind, "digest": digest, "intent": "Publish" })),
+                                Json(
+                                    json!({ "kind": kind, "digest": digest, "intent": "Publish" }),
+                                ),
                             )
                         }
                     },
@@ -337,11 +341,9 @@ mod tests {
             let _ = axum::serve(listener, app).await;
         });
 
-        let client = HttpRuntimeEvidenceClient::new(
-            format!("http://{addr}"),
-            Some("runtime-secret".into()),
-        )
-        .unwrap();
+        let client =
+            HttpRuntimeEvidenceClient::new(format!("http://{addr}"), Some("runtime-secret".into()))
+                .unwrap();
 
         let env = client.get_evidence(&expected_digest).await.unwrap();
         assert_eq!(env.record_hash, expected_digest);
@@ -361,8 +363,7 @@ mod tests {
             Err(RuntimeEvidenceError::InvalidDigest(_))
         ));
 
-        let unauth_client =
-            HttpRuntimeEvidenceClient::new(format!("http://{addr}"), None).unwrap();
+        let unauth_client = HttpRuntimeEvidenceClient::new(format!("http://{addr}"), None).unwrap();
         assert!(matches!(
             unauth_client.get_evidence(&expected_digest).await,
             Err(RuntimeEvidenceError::Unauthorized)

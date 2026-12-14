@@ -5,8 +5,8 @@ use crate::runtime_client::{
 };
 use crate::settlement::{
     AnchorSettlementInput, AnchorSettlementOutcome, BridgeDispatchSpec, NoopSettlementAnchor,
-    NoopSolanaSettlement, SettlementAnchorPort, SettlementError, SolanaAnchorRequest,
-    SolanaSettlementPort,
+    NoopSolanaSettlement, SettlementAnchorPort, SettlementError, SolanaAnchorReceipt,
+    SolanaAnchorRequest, SolanaSettlementPort,
 };
 use chrono::Utc;
 use rust_decimal::Decimal;
@@ -48,6 +48,14 @@ pub struct VerifyProvenanceResponse {
     pub onchain_write: bool,
     pub solana_tx_signature: Option<String>,
     #[serde(default)]
+    pub solana_slot: Option<u64>,
+    #[serde(default)]
+    pub solana_tx_count: u64,
+    #[serde(default)]
+    pub solana_tx_signatures: Vec<String>,
+    #[serde(default)]
+    pub bridge_receipt_id: Option<String>,
+    #[serde(default)]
     pub runtime_evidence_digest: Option<String>,
     #[serde(default)]
     pub runtime_evidence_kind: Option<String>,
@@ -74,7 +82,10 @@ pub struct ProvenanceService {
     ledger: Arc<dyn UsageLedgerPort>,
     preflight: Arc<dyn PreflightPort>,
     settlement: Arc<dyn SolanaSettlementPort>,
+    bridge_settlement: Arc<dyn SettlementAnchorPort>,
     runtime_evidence: Arc<dyn RuntimeEvidencePort>,
+    price_book_version: String,
+    estimated_cost_usd: Option<Decimal>,
 }
 
 impl ProvenanceService {
@@ -129,11 +140,14 @@ impl ProvenanceService {
         price_book_version: impl Into<String>,
         estimated_cost_usd: Option<Decimal>,
     ) -> Self {
-        Self::with_settlement_and_runtime(
+        Self::with_full_settlement_and_runtime(
             ledger,
             preflight,
-            settlement,
+            solana_settlement,
+            bridge_settlement,
             Arc::new(NoopRuntimeEvidenceClient),
+            price_book_version,
+            estimated_cost_usd,
         )
     }
 
@@ -143,11 +157,34 @@ impl ProvenanceService {
         settlement: Arc<dyn SolanaSettlementPort>,
         runtime_evidence: Arc<dyn RuntimeEvidencePort>,
     ) -> Self {
+        Self::with_full_settlement_and_runtime(
+            ledger,
+            preflight,
+            settlement,
+            Arc::new(NoopSettlementAnchor),
+            runtime_evidence,
+            DEFAULT_PRICE_BOOK_VERSION,
+            None,
+        )
+    }
+
+    pub fn with_full_settlement_and_runtime(
+        ledger: Arc<dyn UsageLedgerPort>,
+        preflight: Arc<dyn PreflightPort>,
+        settlement: Arc<dyn SolanaSettlementPort>,
+        bridge_settlement: Arc<dyn SettlementAnchorPort>,
+        runtime_evidence: Arc<dyn RuntimeEvidencePort>,
+        price_book_version: impl Into<String>,
+        estimated_cost_usd: Option<Decimal>,
+    ) -> Self {
         Self {
             ledger,
             preflight,
             settlement,
+            bridge_settlement,
             runtime_evidence,
+            price_book_version: price_book_version.into(),
+            estimated_cost_usd,
         }
     }
 
@@ -225,6 +262,28 @@ impl ProvenanceService {
             None
         };
 
+        // Fail-closed bridge check before submitting any on-chain Solana write:
+        // if a cross-chain bridge dispatch is requested without a configured live relayer,
+        // reject immediately without side effects or fabricated receipts.
+        let bridge_outcome = if verified.evidence.result == "PASS" {
+            if let Some(spec) = bridge_spec {
+                let work_id = spec.work_id.clone();
+                self.bridge_settlement
+                    .anchor_and_dispatch(AnchorSettlementInput {
+                        work_id,
+                        content_hash: verified.evidence.content_hash.clone(),
+                        evidence_hash: evidence_hash.clone(),
+                        idempotency_key: request.idempotency_key.clone(),
+                        bridge: Some(spec),
+                    })
+                    .await?
+            } else {
+                AnchorSettlementOutcome::none()
+            }
+        } else {
+            AnchorSettlementOutcome::none()
+        };
+
         let anchor_receipt = if verified.evidence.result == "PASS" && self.settlement.is_enabled() {
             self.settlement
                 .anchor_evidence(SolanaAnchorRequest {
@@ -232,13 +291,11 @@ impl ProvenanceService {
                     tenant_id: request.tenant_id.clone(),
                     evidence_hash: evidence_hash.clone(),
                     content_hash: verified.evidence.content_hash.clone(),
-                    evidence_hash: evidence_hash.clone(),
-                    idempotency_key: request.idempotency_key.clone(),
-                    bridge: bridge_spec,
+                    envelope_hash: verified.evidence.envelope_hash.clone(),
                 })
                 .await?
         } else {
-            AnchorSettlementOutcome::none()
+            None
         };
 
         let mut combined_signatures = Vec::new();
@@ -272,6 +329,8 @@ impl ProvenanceService {
             evidence_hash.clone(),
             &verified,
             anchor_receipt.as_ref(),
+            &combined_outcome,
+            primary_signature.clone(),
             runtime_evidence_verified
                 .as_ref()
                 .map(|(envelope, _)| envelope),
@@ -284,16 +343,24 @@ impl ProvenanceService {
             Some(receipt) => serde_json::json!({
                 "phase": "B",
                 "onchain_write": true,
-                "solana_tx_count": solana_tx_count,
+                "solana_tx_count": combined_outcome.solana_tx_count,
                 "solana_tx_signature": receipt.tx_signature,
+                "solana_tx_signatures": combined_outcome.solana_tx_signatures,
                 "solana_slot": receipt.slot,
                 "solana_program_id": receipt.program_id,
                 "solana_commitment": receipt.commitment,
+                "bridge_protocol": combined_outcome.bridge_protocol,
+                "bridge_tx_count": combined_outcome.bridge_tx_count,
+                "bridge_receipt_id": combined_outcome.bridge_receipt_id,
             }),
             None => serde_json::json!({
-                "phase": "A",
-                "onchain_write": false,
-                "solana_tx_count": 0,
+                "phase": if combined_outcome.onchain_write { "B" } else { "A" },
+                "onchain_write": combined_outcome.onchain_write,
+                "solana_tx_count": combined_outcome.solana_tx_count,
+                "solana_tx_signatures": combined_outcome.solana_tx_signatures,
+                "bridge_protocol": combined_outcome.bridge_protocol,
+                "bridge_tx_count": combined_outcome.bridge_tx_count,
+                "bridge_receipt_id": combined_outcome.bridge_receipt_id,
             }),
         };
 
@@ -334,7 +401,7 @@ impl ProvenanceService {
             billable_units: 1,
             billable_amount_usd: Decimal::ZERO,
             evidence_hash: Some(evidence_hash),
-            metadata: meta,
+            metadata,
         };
 
         // A1/A7 enforcement point: no successful domain response is released
@@ -391,6 +458,8 @@ fn response_from_verified(
     evidence_hash: String,
     verified: &VerifiedPreflight,
     anchor: Option<&SolanaAnchorReceipt>,
+    outcome: &AnchorSettlementOutcome,
+    primary_signature: Option<String>,
     runtime_evidence: Option<&RuntimeEvidenceEnvelope>,
 ) -> VerifyProvenanceResponse {
     VerifyProvenanceResponse {
@@ -400,8 +469,12 @@ fn response_from_verified(
         evidence_hash,
         content_hash: verified.evidence.content_hash.clone(),
         envelope_hash: verified.evidence.envelope_hash.clone(),
-        onchain_write: anchor.is_some(),
-        solana_tx_signature: anchor.map(|a| a.tx_signature.clone()),
+        onchain_write: outcome.onchain_write,
+        solana_tx_signature: primary_signature,
+        solana_slot: anchor.map(|a| a.slot),
+        solana_tx_count: outcome.solana_tx_count,
+        solana_tx_signatures: outcome.solana_tx_signatures.clone(),
+        bridge_receipt_id: outcome.bridge_receipt_id.clone(),
         runtime_evidence_digest: runtime_evidence.map(|e| e.record_hash.clone()),
         runtime_evidence_kind: runtime_evidence.map(|e| e.kind.clone()),
     }
@@ -418,7 +491,7 @@ mod tests {
     use crate::metering::{MockUsageLedgerPort, UsageEvent};
     use crate::preflight::{MockPreflightPort, PreflightCheck, PreflightEvidence};
     use crate::runtime_client::{MockRuntimeEvidencePort, RuntimeObjectRecord};
-    use crate::settlement::MockSolanaSettlementPort;
+    use crate::settlement::{BridgeSettlementDispatcher, MockSolanaSettlementPort};
     use mockall::predicate;
 
     fn request() -> VerifyProvenanceRequest {
@@ -517,7 +590,7 @@ mod tests {
             Ok(Some(SolanaAnchorReceipt {
                 tx_signature: "5eykt4UsFv8P8NJdTREpY1vzqKqZKvdpKuc147dw2N9d".into(),
                 slot: 312_440_120,
-                program_id: "ArkheVerify11111111111111111111111111111111".into(),
+                program_id: "85bCURXZaXqGuFG6iwAUVnjexm5FwNZwUj9odzUAJwaY".into(),
                 commitment: "finalized".into(),
             }))
         });
@@ -596,7 +669,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn records_real_solana_and_cctp_bridge_tx_counts_and_signatures_in_usage_events() {
+    async fn bridge_settlement_fails_closed_without_live_relayer_and_commits_no_receipt() {
         let mut req = request();
         req.report = serde_json::json!({
             "content_hash": "abc",
@@ -621,19 +694,7 @@ mod tests {
             .expect_find_idempotency()
             .times(1)
             .returning(|_, _| Ok(None));
-        ledger
-            .expect_append()
-            .withf(|event: &UsageEvent| {
-                event.metadata["onchain_write"] == true
-                    && event.metadata["solana_tx_count"] == 2
-                    && event.metadata["bridge_tx_count"] == 1
-                    && event.metadata["bridge_protocol"] == "circle_cctp"
-                    && event.metadata["solana_tx_signatures"]
-                        .as_array()
-                        .is_some_and(|a| a.len() == 2)
-            })
-            .times(1)
-            .returning(|_| Ok(()));
+        ledger.expect_append().times(0);
 
         let mut preflight = MockPreflightPort::new();
         preflight
@@ -650,27 +711,34 @@ mod tests {
             None,
         );
 
-        let response = service.verify(req).await.unwrap();
-        assert!(response.onchain_write);
-        assert_eq!(response.solana_tx_count, 2);
-        assert_eq!(response.solana_tx_signatures.len(), 2);
-        assert!(response.bridge_receipt_id.is_some());
+        let err = service.verify(req).await.unwrap_err();
+        assert!(matches!(
+            err,
+            ProvenanceError::Settlement(SettlementError::DispatchFailed(_))
+        ));
 
         let receipts = crate::settlement::RoyaltyReceiptSource::receipts_for_work(
             dispatcher.as_ref(),
             "work-cctp-001",
         )
         .await;
-        assert_eq!(receipts.len(), 1);
-        assert_eq!(receipts[0].protocol, SettlementProtocol::CircleCctp);
+        assert!(receipts.is_empty());
     }
 
     #[test]
     fn evidence_hash_is_sha256_of_exact_raw_preflight_bytes() {
         let verified = verified_pass();
         let expected = sha256_hex(&verified.raw_response);
-        let response =
-            response_from_verified(Uuid::new_v4(), expected.clone(), &verified, None, None);
+        let outcome = AnchorSettlementOutcome::none();
+        let response = response_from_verified(
+            Uuid::new_v4(),
+            expected.clone(),
+            &verified,
+            None,
+            &outcome,
+            None,
+            None,
+        );
         assert_eq!(response.evidence_hash, expected);
     }
 
@@ -707,7 +775,7 @@ mod tests {
             Ok(Some(SolanaAnchorReceipt {
                 tx_signature: "5eykt4UsFv8P8NJdTREpY1vzqKqZKvdpKuc147dw2N9d".into(),
                 slot: 312_440_121,
-                program_id: "ArkheVerify11111111111111111111111111111111".into(),
+                program_id: "85bCURXZaXqGuFG6iwAUVnjexm5FwNZwUj9odzUAJwaY".into(),
                 commitment: "finalized".into(),
             }))
         });
@@ -757,7 +825,10 @@ mod tests {
             Arc::new(runtime),
         );
         let response = service.verify(req).await.unwrap();
-        assert_eq!(response.runtime_evidence_digest.as_deref(), Some(digest.as_str()));
+        assert_eq!(
+            response.runtime_evidence_digest.as_deref(),
+            Some(digest.as_str())
+        );
         assert_eq!(
             response.runtime_evidence_kind.as_deref(),
             Some("EvidenceEnvelope")
