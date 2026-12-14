@@ -39,7 +39,6 @@ import sys
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
-from typing import Optional
 
 try:
     import rfc8785
@@ -63,6 +62,7 @@ except ImportError:
 
 try:
     from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
+
     PYDANTIC_AVAILABLE = True
 except ImportError:
     BaseModel = object
@@ -74,6 +74,7 @@ except ImportError:
 
 try:
     from scipy.stats import beta as scipy_beta
+
     SCIPY_AVAILABLE = True
 except ImportError:
     scipy_beta = None
@@ -136,7 +137,9 @@ def _h_ascii(s: str) -> str:
 def canonical_bytes(obj) -> bytes:
     if rfc8785 is not None:
         return rfc8785.dumps(obj)
-    return json.dumps(obj, sort_keys=True, separators=(',', ':'), ensure_ascii=False).encode('utf-8')
+    return json.dumps(obj, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode(
+        "utf-8"
+    )
 
 
 def canonical_sha256(obj) -> str:
@@ -153,6 +156,7 @@ def pair_id_canonical(sha_a: str, sha_b: str) -> str:
 # ────────────────────────────────────────────────────────────
 # MMR primitivas (produção)
 # ────────────────────────────────────────────────────────────
+
 
 def _fold_path(leaf_hex: str, path: list) -> str:
     current = leaf_hex
@@ -193,6 +197,7 @@ def expected_directions(local_index: int, height: int) -> list:
 # Resultado
 # ────────────────────────────────────────────────────────────
 
+
 @dataclass
 class Check:
     id: str
@@ -205,9 +210,9 @@ class Check:
 @dataclass
 class PreflightResult:
     checks: list = field(default_factory=list)
-    content_hash: Optional[str] = None
-    tx_signature: Optional[str] = None
-    block_time: Optional[int] = None
+    content_hash: str | None = None
+    tx_signature: str | None = None
+    block_time: int | None = None
 
     def add(self, check):
         self.checks.append(check)
@@ -279,7 +284,7 @@ if PYDANTIC_AVAILABLE:
         pair_id: str
         sha256_a: str
         sha256_b: str
-        name: Optional[str] = None
+        name: str | None = None
 
         @field_validator("label")
         @classmethod
@@ -317,7 +322,7 @@ if PYDANTIC_AVAILABLE:
         composers: list[str] = Field(default_factory=list)
         sha256: str
         acoustid_gate: bool = False
-        creator_did: Optional[str] = None
+        creator_did: str | None = None
 
         @field_validator("sha256")
         @classmethod
@@ -337,8 +342,8 @@ if PYDANTIC_AVAILABLE:
         peak_index: int
         peaks: list[Peak]
         path: list[PathStep]
-        timestamp: Optional[str] = None
-        anchor_commitment: Optional[str] = None
+        timestamp: str | None = None
+        anchor_commitment: str | None = None
 
         @field_validator("mmr_root")
         @classmethod
@@ -366,7 +371,7 @@ if PYDANTIC_AVAILABLE:
         integrity: str
         signature: str
         hard_binding: str
-        trust: Optional[str] = None
+        trust: str | None = None
 
     class C2PAModel(BaseModel):
         model_config = ConfigDict(extra="forbid", strict=True)
@@ -378,7 +383,7 @@ if PYDANTIC_AVAILABLE:
         verifier: str
         verifier_version: str
         trust_basis: str
-        trust_snapshot: Optional[str] = None
+        trust_snapshot: str | None = None
 
     class CalibrationModel(BaseModel):
         model_config = ConfigDict(extra="forbid", strict=True)
@@ -394,7 +399,7 @@ if PYDANTIC_AVAILABLE:
         fn: int = 0
         calibration_valid: bool = False
         alpha_guaranteed: bool = False
-        decision: Optional[str] = None
+        decision: str | None = None
 
         @field_validator("confidence_alpha")
         @classmethod
@@ -427,13 +432,13 @@ if PYDANTIC_AVAILABLE:
     class MelodicModel(BaseModel):
         model_config = ConfigDict(extra="forbid", strict=True)
         status: str = "unknown"
-        similarity: Optional[dict] = None
-        calibration: Optional[CalibrationModel] = None
+        similarity: dict | None = None
+        calibration: CalibrationModel | None = None
 
     class SimilarityModel(BaseModel):
         model_config = ConfigDict(extra="forbid", strict=True)
-        clap_cosine: Optional[float] = None
-        melodic: Optional[MelodicModel] = None
+        clap_cosine: float | None = None
+        melodic: MelodicModel | None = None
 
         @field_validator("clap_cosine")
         @classmethod
@@ -451,12 +456,12 @@ if PYDANTIC_AVAILABLE:
         target_a: TargetModel
         target_b: TargetModel
         similarity: SimilarityModel
-        anchor: Optional[AnchorModel] = None
-        c2pa: Optional[C2PAModel] = None
+        anchor: AnchorModel | None = None
+        c2pa: C2PAModel | None = None
         manifest: dict
         script_sha256: str
-        content_hash: Optional[str] = None
-        envelope_hash: Optional[str] = None
+        content_hash: str | None = None
+        envelope_hash: str | None = None
         trust_policy: str
         trust_context: TrustContext
 
@@ -492,6 +497,7 @@ else:
 # Parse (com rejeição de chaves duplicadas)
 # ────────────────────────────────────────────────────────────
 
+
 def _reject_duplicate_keys(pairs):
     seen = {}
     for key, value in pairs:
@@ -520,15 +526,20 @@ def parse_and_validate(data, result):
         return None, None
 
     if "schema_version" not in raw:
-        result.add(Check("SCHEMA", "schema_version", FAIL,
-                         "obrigatório no JSON cru", "hard"))
+        result.add(Check("SCHEMA", "schema_version", FAIL, "obrigatório no JSON cru", "hard"))
         return raw, None
 
     sv = raw.get("schema_version")
     if sv not in KNOWN_SCHEMAS:
-        result.add(Check("SCHEMA", "schema_version suportado", FAIL,
-                         f"{sv} não suportado; aceites {sorted(KNOWN_SCHEMAS)}",
-                         "hard"))
+        result.add(
+            Check(
+                "SCHEMA",
+                "schema_version suportado",
+                FAIL,
+                f"{sv} não suportado; aceites {sorted(KNOWN_SCHEMAS)}",
+                "hard",
+            )
+        )
         return raw, None
 
     try:
@@ -544,6 +555,7 @@ def parse_and_validate(data, result):
 # Utilitários
 # ────────────────────────────────────────────────────────────
 
+
 def sha256_file(path):
     h = hashlib.sha256()
     with open(path, "rb") as f:
@@ -556,50 +568,82 @@ def sha256_file(path):
 # P0a/P0b — trust policy binding
 # ────────────────────────────────────────────────────────────
 
+
 def check_trust_policy_binding(result, ledger, require_policy):
     effective = ledger.trust_policy
-    result.add(Check("P0a", "trust_policy comprometido", PASS,
-                     f"efectivo={effective}", "hard"))
+    result.add(Check("P0a", "trust_policy comprometido", PASS, f"efectivo={effective}", "hard"))
 
     if require_policy is None:
-        result.add(Check("P0b", "restrição externa de trust policy", PASS,
-                         "nenhuma restrição adicional solicitada", "hard"))
+        result.add(
+            Check(
+                "P0b",
+                "restrição externa de trust policy",
+                PASS,
+                "nenhuma restrição adicional solicitada",
+                "hard",
+            )
+        )
     elif require_policy != effective:
-        result.add(Check("P0b", "restrição externa de trust policy", FAIL,
-                         f"exigido={require_policy} ≠ artefacto={effective}",
-                         "hard"))
+        result.add(
+            Check(
+                "P0b",
+                "restrição externa de trust policy",
+                FAIL,
+                f"exigido={require_policy} ≠ artefacto={effective}",
+                "hard",
+            )
+        )
     else:
-        result.add(Check("P0b", "restrição externa de trust policy", PASS,
-                         f"exigido={require_policy} == artefacto", "hard"))
+        result.add(
+            Check(
+                "P0b",
+                "restrição externa de trust policy",
+                PASS,
+                f"exigido={require_policy} == artefacto",
+                "hard",
+            )
+        )
 
 
 # ────────────────────────────────────────────────────────────
 # I1 — Áudio
 # ────────────────────────────────────────────────────────────
 
+
 def check_audio_binding(result, ledger, audio_a, audio_b, mode):
     if audio_a is None or not audio_a.exists():
-        result.add(Check("I1a", "Audio A existe", FAIL,
-                         f"não encontrado: {audio_a}", "hard"))
+        result.add(Check("I1a", "Audio A existe", FAIL, f"não encontrado: {audio_a}", "hard"))
         return
     if audio_b is None or not audio_b.exists():
-        result.add(Check("I1b", "Audio B existe", FAIL,
-                         f"não encontrado: {audio_b}", "hard"))
+        result.add(Check("I1b", "Audio B existe", FAIL, f"não encontrado: {audio_b}", "hard"))
         return
 
     aa = sha256_file(audio_a)
     ab = sha256_file(audio_b)
-    result.add(Check("I1a", "Audio A SHA-256",
-                     PASS if aa == ledger.target_a.sha256 else FAIL,
-                     aa[:16] + "…", "hard"))
-    result.add(Check("I1b", "Audio B SHA-256",
-                     PASS if ab == ledger.target_b.sha256 else FAIL,
-                     ab[:16] + "…", "hard"))
+    result.add(
+        Check(
+            "I1a",
+            "Audio A SHA-256",
+            PASS if aa == ledger.target_a.sha256 else FAIL,
+            aa[:16] + "…",
+            "hard",
+        )
+    )
+    result.add(
+        Check(
+            "I1b",
+            "Audio B SHA-256",
+            PASS if ab == ledger.target_b.sha256 else FAIL,
+            ab[:16] + "…",
+            "hard",
+        )
+    )
 
 
 # ────────────────────────────────────────────────────────────
 # I2/I3 — content_hash
 # ────────────────────────────────────────────────────────────
+
 
 def compute_content_hash(ledger):
     raw = ledger.model_dump()
@@ -639,14 +683,12 @@ def check_report_hash(result, ledger):
         result.add(Check("I2", "content_hash", PASS, claimed[:16] + "…", "hard"))
         result.content_hash = claimed
     else:
-        result.add(Check("I2", "content_hash", FAIL,
-                         f"{computed[:16]}… ≠ {claimed[:16]}…", "hard"))
+        result.add(Check("I2", "content_hash", FAIL, f"{computed[:16]}… ≠ {claimed[:16]}…", "hard"))
 
 
 def check_covered_fields(result, ledger):
     raw = ledger.model_dump()
-    missing = [k for k in CONTENT_FIELDS[ledger.schema_version]
-               if k not in raw or raw[k] is None]
+    missing = [k for k in CONTENT_FIELDS[ledger.schema_version] if k not in raw or raw[k] is None]
     if missing:
         result.add(Check("I3", "Campos cobertos", FAIL, str(missing), "hard"))
     else:
@@ -656,6 +698,7 @@ def check_covered_fields(result, ledger):
 # ────────────────────────────────────────────────────────────
 # I4 — tx_signature
 # ────────────────────────────────────────────────────────────
+
 
 def check_signature_format(result, ledger):
     if not ledger.anchor:
@@ -674,8 +717,7 @@ def check_signature_format(result, ledger):
         result.add(Check("I4", "tx_signature 64 bytes", PASS, sig[:16] + "…", "hard"))
         result.tx_signature = sig
     else:
-        result.add(Check("I4", "tx_signature 64 bytes", FAIL,
-                         f"{len(decoded)} bytes", "hard"))
+        result.add(Check("I4", "tx_signature 64 bytes", FAIL, f"{len(decoded)} bytes", "hard"))
 
 
 # ────────────────────────────────────────────────────────────
@@ -688,21 +730,30 @@ MEMO_PREFIX = "ARKHE:v1:"
 
 
 def compute_anchor_commitment(content_hash, mmr_root):
-    return hashlib.sha256(COMMITMENT_DOMAIN + bytes.fromhex(content_hash)
-                          + bytes.fromhex(mmr_root)).digest()
+    return hashlib.sha256(
+        COMMITMENT_DOMAIN + bytes.fromhex(content_hash) + bytes.fromhex(mmr_root)
+    ).digest()
 
 
 def expected_memo(content_hash, mmr_root):
-    return MEMO_PREFIX + base58.b58encode(
-        compute_anchor_commitment(content_hash, mmr_root)).decode()
+    return (
+        MEMO_PREFIX + base58.b58encode(compute_anchor_commitment(content_hash, mmr_root)).decode()
+    )
 
 
 def fetch_transaction(rpc_url, signature):
     payload = {
-        "jsonrpc": "2.0", "id": 1, "method": "getTransaction",
-        "params": [signature, {"encoding": "jsonParsed",
-                                "maxSupportedTransactionVersion": 0,
-                                "commitment": "finalized"}],
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "getTransaction",
+        "params": [
+            signature,
+            {
+                "encoding": "jsonParsed",
+                "maxSupportedTransactionVersion": 0,
+                "commitment": "finalized",
+            },
+        ],
     }
     resp = requests.post(rpc_url, json=payload, timeout=15)
     resp.raise_for_status()
@@ -784,8 +835,7 @@ def check_solana_anchor(result, ledger, rpc_url, online):
         if any(m == exp for m in memos):
             result.add(Check("I6", "Binding", PASS, exp[:32] + "…", "hard"))
         else:
-            result.add(Check("I6", "Binding", FAIL,
-                             f"esperado {exp[:32]}…", "hard"))
+            result.add(Check("I6", "Binding", FAIL, f"esperado {exp[:32]}…", "hard"))
 
     block_time = tx.get("blockTime")
     gen = ledger.generated_at
@@ -794,12 +844,10 @@ def check_solana_anchor(result, ledger, rpc_url, online):
             gdt = _parse_iso(gen)
             gts = int(gdt.timestamp())
             if block_time >= gts:
-                result.add(Check("I7", "blockTime", PASS,
-                                 f"{block_time} >= {gts}", "hard"))
+                result.add(Check("I7", "blockTime", PASS, f"{block_time} >= {gts}", "hard"))
                 result.block_time = block_time
             else:
-                result.add(Check("I7", "blockTime", FAIL,
-                                 f"{block_time} < {gts}", "hard"))
+                result.add(Check("I7", "blockTime", FAIL, f"{block_time} < {gts}", "hard"))
         except Exception as e:
             result.add(Check("I7", "parse", FAIL, str(e), "hard"))
     else:
@@ -809,6 +857,7 @@ def check_solana_anchor(result, ledger, rpc_url, online):
 # ────────────────────────────────────────────────────────────
 # I8 — MMR
 # ────────────────────────────────────────────────────────────
+
 
 def check_mmr(result, ledger):
     if not ledger.anchor:
@@ -827,8 +876,9 @@ def check_mmr(result, ledger):
     if a.mmr_algorithm != MMR_ALGORITHM:
         result.add(Check("I8c", "MMR algorithm", FAIL, a.mmr_algorithm, "hard"))
         return
-    result.add(Check("I8c", "MMR version/algorithm", PASS,
-                     f"{MMR_VERSION}/{MMR_ALGORITHM}", "hard"))
+    result.add(
+        Check("I8c", "MMR version/algorithm", PASS, f"{MMR_VERSION}/{MMR_ALGORITHM}", "hard")
+    )
 
     try:
         exp_peak, local_idx, height = leaf_to_mountain(a.leaf_index, a.leaf_count)
@@ -837,16 +887,17 @@ def check_mmr(result, ledger):
         return
 
     if a.peak_index != exp_peak:
-        result.add(Check("I8b", "MMR peak_index", FAIL,
-                         f"{a.peak_index} ≠ {exp_peak}", "hard"))
+        result.add(Check("I8b", "MMR peak_index", FAIL, f"{a.peak_index} ≠ {exp_peak}", "hard"))
         return
 
-    exp_heights = sorted([i for i in range(a.leaf_count.bit_length())
-                          if (a.leaf_count >> i) & 1], reverse=True)
+    exp_heights = sorted(
+        [i for i in range(a.leaf_count.bit_length()) if (a.leaf_count >> i) & 1], reverse=True
+    )
     actual_heights = [p.height for p in a.peaks]
     if actual_heights != exp_heights:
-        result.add(Check("I8b", "MMR peak heights", FAIL,
-                         f"{actual_heights} ≠ {exp_heights}", "hard"))
+        result.add(
+            Check("I8b", "MMR peak heights", FAIL, f"{actual_heights} ≠ {exp_heights}", "hard")
+        )
         return
 
     if len(a.peaks) != bin(a.leaf_count).count("1"):
@@ -854,15 +905,13 @@ def check_mmr(result, ledger):
         return
 
     if len(a.path) != height:
-        result.add(Check("I8b", "MMR path length", FAIL,
-                         f"{len(a.path)} ≠ {height}", "hard"))
+        result.add(Check("I8b", "MMR path length", FAIL, f"{len(a.path)} ≠ {height}", "hard"))
         return
 
     exp_dirs = expected_directions(local_idx, height)
     actual_dirs = [s.direction for s in a.path]
     if actual_dirs != exp_dirs:
-        result.add(Check("I8b", "MMR path directions", FAIL,
-                         f"{actual_dirs} ≠ {exp_dirs}", "hard"))
+        result.add(Check("I8b", "MMR path directions", FAIL, f"{actual_dirs} ≠ {exp_dirs}", "hard"))
         return
 
     leaf = result.content_hash
@@ -877,8 +926,15 @@ def check_mmr(result, ledger):
         return
 
     if folded != a.peaks[exp_peak].hash:
-        result.add(Check("I8b", "MMR leaf→peak", FAIL,
-                         f"{folded[:16]}… ≠ {a.peaks[exp_peak].hash[:16]}…", "hard"))
+        result.add(
+            Check(
+                "I8b",
+                "MMR leaf→peak",
+                FAIL,
+                f"{folded[:16]}… ≠ {a.peaks[exp_peak].hash[:16]}…",
+                "hard",
+            )
+        )
         return
 
     try:
@@ -888,12 +944,20 @@ def check_mmr(result, ledger):
         return
 
     if bagged != a.mmr_root:
-        result.add(Check("I8b", "MMR root bagged", FAIL,
-                         f"{bagged[:16]}… ≠ {a.mmr_root[:16]}…", "hard"))
+        result.add(
+            Check("I8b", "MMR root bagged", FAIL, f"{bagged[:16]}… ≠ {a.mmr_root[:16]}…", "hard")
+        )
         return
 
-    result.add(Check("I8b", "MMR inclusion proof", PASS,
-                     f"leaf {leaf[:16]}… @ {a.leaf_index}/{a.leaf_count}", "hard"))
+    result.add(
+        Check(
+            "I8b",
+            "MMR inclusion proof",
+            PASS,
+            f"leaf {leaf[:16]}… @ {a.leaf_index}/{a.leaf_count}",
+            "hard",
+        )
+    )
 
 
 # ────────────────────────────────────────────────────────────
@@ -914,13 +978,14 @@ def _check_one_did(result, suffix, did):
         result.add(Check(f"I9{suffix}", "base58", FAIL, "pip install base58", "hard"))
         return False
     try:
-        decoded = base58.b58decode(did[len("did:key:"):][1:])
+        decoded = base58.b58decode(did[len("did:key:") :][1:])
     except Exception as e:
         result.add(Check(f"I9{suffix}", f"DID {suffix} decode", FAIL, str(e), "hard"))
         return False
     if len(decoded) < 34 or decoded[:2] != ED25519_PREFIX or len(decoded[2:]) != 32:
-        result.add(Check(f"I9{suffix}", f"DID {suffix} estrutura", FAIL,
-                         f"len={len(decoded)}", "hard"))
+        result.add(
+            Check(f"I9{suffix}", f"DID {suffix} estrutura", FAIL, f"len={len(decoded)}", "hard")
+        )
         return False
     if Ed25519PublicKey is not None:
         try:
@@ -945,15 +1010,22 @@ def check_did(result, ledger):
 # I10 — C2PA
 # ────────────────────────────────────────────────────────────
 
+
 def check_c2pa(result, ledger, c2pa_a, c2pa_b, mode):
     effective_policy = ledger.trust_policy
 
     if mode == "release":
         if c2pa_verify is None:
-            result.add(Check("I10vA", "C2PA verify disponível", FAIL,
-                             "encypher-c2pa não instalado", "hard"))
-            result.add(Check("I10vB", "C2PA verify disponível", FAIL,
-                             "encypher-c2pa não instalado", "hard"))
+            result.add(
+                Check(
+                    "I10vA", "C2PA verify disponível", FAIL, "encypher-c2pa não instalado", "hard"
+                )
+            )
+            result.add(
+                Check(
+                    "I10vB", "C2PA verify disponível", FAIL, "encypher-c2pa não instalado", "hard"
+                )
+            )
             return
 
         paths = {"A": c2pa_a, "B": c2pa_b}
@@ -961,8 +1033,15 @@ def check_c2pa(result, ledger, c2pa_a, c2pa_b, mode):
         for suffix in ("A", "B"):
             path = paths[suffix]
             if not path or not path.exists():
-                result.add(Check(f"I10v{suffix}", f"C2PA verificado {suffix}",
-                                 FAIL, "ficheiro ausente em release", "hard"))
+                result.add(
+                    Check(
+                        f"I10v{suffix}",
+                        f"C2PA verificado {suffix}",
+                        FAIL,
+                        "ficheiro ausente em release",
+                        "hard",
+                    )
+                )
                 continue
             try:
                 rep = c2pa_verify(str(path))
@@ -971,9 +1050,7 @@ def check_c2pa(result, ledger, c2pa_a, c2pa_b, mode):
                 hard_binding = rep.get("hard_binding")
                 trust = rep.get("trust", {}).get("status")
 
-                base_ok = (integrity == "valid"
-                           and signature == "valid"
-                           and hard_binding == "match")
+                base_ok = integrity == "valid" and signature == "valid" and hard_binding == "match"
 
                 if effective_policy == TRUST_POLICY_SIGNER_TRUSTED:
                     trust_ok = trust in ACCEPTED_TRUST_STATUSES
@@ -981,9 +1058,11 @@ def check_c2pa(result, ledger, c2pa_a, c2pa_b, mode):
                 else:
                     ok = base_ok
 
-                detail = (f"integrity={integrity} signature={signature} "
-                          f"hard_binding={hard_binding} trust={trust} "
-                          f"policy={effective_policy}")
+                detail = (
+                    f"integrity={integrity} signature={signature} "
+                    f"hard_binding={hard_binding} trust={trust} "
+                    f"policy={effective_policy}"
+                )
 
                 verified[suffix] = {
                     "integrity": integrity,
@@ -991,12 +1070,19 @@ def check_c2pa(result, ledger, c2pa_a, c2pa_b, mode):
                     "hard_binding": hard_binding,
                     "trust": trust,
                 }
-                result.add(Check(f"I10v{suffix}", f"C2PA verificado {suffix}",
-                                 PASS if ok else FAIL, detail,
-                                 "external" if ok else "hard"))
+                result.add(
+                    Check(
+                        f"I10v{suffix}",
+                        f"C2PA verificado {suffix}",
+                        PASS if ok else FAIL,
+                        detail,
+                        "external" if ok else "hard",
+                    )
+                )
             except Exception as e:
-                result.add(Check(f"I10v{suffix}", f"C2PA verificado {suffix}",
-                                 FAIL, str(e), "external"))
+                result.add(
+                    Check(f"I10v{suffix}", f"C2PA verificado {suffix}", FAIL, str(e), "external")
+                )
 
         if ledger.c2pa and len(verified) == 2:
             declared = {
@@ -1014,54 +1100,87 @@ def check_c2pa(result, ledger, c2pa_a, c2pa_b, mode):
                 },
             }
             if declared != verified:
-                result.add(Check("I10c", "C2PA declared == verified", FAIL,
-                                 f"declarado {declared} ≠ verificado {verified}",
-                                 "hard"))
+                result.add(
+                    Check(
+                        "I10c",
+                        "C2PA declared == verified",
+                        FAIL,
+                        f"declarado {declared} ≠ verificado {verified}",
+                        "hard",
+                    )
+                )
             else:
-                result.add(Check("I10c", "C2PA declared == verified", PASS,
-                                 "consistente", "hard"))
+                result.add(Check("I10c", "C2PA declared == verified", PASS, "consistente", "hard"))
         elif ledger.c2pa:
-            result.add(Check("I10c", "C2PA declared == verified", NOT_CHECKED,
-                             "verificação incompleta", "external"))
+            result.add(
+                Check(
+                    "I10c",
+                    "C2PA declared == verified",
+                    NOT_CHECKED,
+                    "verificação incompleta",
+                    "external",
+                )
+            )
         else:
-            result.add(Check("I10c", "C2PA declared == verified", FAIL,
-                             "bloco c2pa ausente no relatório", "hard"))
+            result.add(
+                Check(
+                    "I10c",
+                    "C2PA declared == verified",
+                    FAIL,
+                    "bloco c2pa ausente no relatório",
+                    "hard",
+                )
+            )
         return
 
     if ledger.c2pa:
         for suffix in ("A", "B"):
             entry = getattr(ledger.c2pa, suffix.lower())
-            base_ok = (entry.integrity == "valid"
-                       and entry.signature == "valid"
-                       and entry.hard_binding == "match")
+            base_ok = (
+                entry.integrity == "valid"
+                and entry.signature == "valid"
+                and entry.hard_binding == "match"
+            )
             if effective_policy == TRUST_POLICY_SIGNER_TRUSTED:
                 ok = base_ok and (entry.trust in ACCEPTED_TRUST_STATUSES)
             else:
                 ok = base_ok
-            result.add(Check(f"I10d{suffix}", f"C2PA declarado {suffix}",
-                             PASS if ok else FAIL,
-                             f"trust={entry.trust} policy={effective_policy}",
-                             "external" if ok else "hard"))
+            result.add(
+                Check(
+                    f"I10d{suffix}",
+                    f"C2PA declarado {suffix}",
+                    PASS if ok else FAIL,
+                    f"trust={entry.trust} policy={effective_policy}",
+                    "external" if ok else "hard",
+                )
+            )
     else:
-        result.add(Check("I10dA", "C2PA declarado A", NOT_CHECKED,
-                         "sem bloco c2pa", "external"))
-        result.add(Check("I10dB", "C2PA declarado B", NOT_CHECKED,
-                         "sem bloco c2pa", "external"))
+        result.add(Check("I10dA", "C2PA declarado A", NOT_CHECKED, "sem bloco c2pa", "external"))
+        result.add(Check("I10dB", "C2PA declarado B", NOT_CHECKED, "sem bloco c2pa", "external"))
 
 
 # ────────────────────────────────────────────────────────────
 # I10ctx — trust context binding
 # ────────────────────────────────────────────────────────────
 
+
 def check_trust_context(result, ledger, mode):
     if mode != "release":
-        result.add(Check("I10ctx", "trust_context binding", NOT_CHECKED,
-                         "verificação apenas em release", "external"))
+        result.add(
+            Check(
+                "I10ctx",
+                "trust_context binding",
+                NOT_CHECKED,
+                "verificação apenas em release",
+                "external",
+            )
+        )
         return
 
     if c2pa_verify is None:
-        result.add(Check("I10ctx", "trust_context binding", FAIL,
-                         "c2pa_verify indisponível", "hard"))
+        result.add(
+            Check("I10ctx", "trust_context binding", FAIL, "c2pa_verify indisponível", "hard")
+        )
         return
 
     ctx = ledger.trust_context
@@ -1069,47 +1188,82 @@ def check_trust_context(result, ledger, mode):
     module_name = getattr(c2pa_verify, "__module__", "").split(".")[0]
     accepted_names = {"encypher_c2pa", "encypher-c2pa"}
     if ctx.verifier not in accepted_names and ctx.verifier != module_name:
-        result.add(Check("I10ctx.verifier", "verifier declarado", FAIL,
-                         f"declarado={ctx.verifier} módulo={module_name}",
-                         "hard"))
+        result.add(
+            Check(
+                "I10ctx.verifier",
+                "verifier declarado",
+                FAIL,
+                f"declarado={ctx.verifier} módulo={module_name}",
+                "hard",
+            )
+        )
         return
 
     try:
         from importlib.metadata import version as _pkg_version
+
         installed_version = _pkg_version("encypher-c2pa")
     except Exception:
         installed_version = None
 
     if installed_version is None:
-        result.add(Check("I10ctx.version", "verifier_version", FAIL,
-                         "versão instalada indeterminada", "hard"))
+        result.add(
+            Check(
+                "I10ctx.version", "verifier_version", FAIL, "versão instalada indeterminada", "hard"
+            )
+        )
         return
     if ctx.verifier_version != installed_version:
-        result.add(Check("I10ctx.version", "verifier_version", FAIL,
-                         f"declarado={ctx.verifier_version} "
-                         f"instalado={installed_version}", "hard"))
+        result.add(
+            Check(
+                "I10ctx.version",
+                "verifier_version",
+                FAIL,
+                f"declarado={ctx.verifier_version} instalado={installed_version}",
+                "hard",
+            )
+        )
         return
 
     if ctx.trust_basis != ACCEPTED_TRUST_BASIS:
-        result.add(Check("I10ctx.basis", "trust_basis", FAIL,
-                         f"declarado={ctx.trust_basis} "
-                         f"aceite={ACCEPTED_TRUST_BASIS}", "hard"))
+        result.add(
+            Check(
+                "I10ctx.basis",
+                "trust_basis",
+                FAIL,
+                f"declarado={ctx.trust_basis} aceite={ACCEPTED_TRUST_BASIS}",
+                "hard",
+            )
+        )
         return
 
     if ctx.trust_snapshot is not None:
-        result.add(Check("I10ctx.snapshot", "trust_snapshot", FAIL,
-                         "SDK bundled não expõe snapshot; declarar é proibido",
-                         "hard"))
+        result.add(
+            Check(
+                "I10ctx.snapshot",
+                "trust_snapshot",
+                FAIL,
+                "SDK bundled não expõe snapshot; declarar é proibido",
+                "hard",
+            )
+        )
         return
 
-    result.add(Check("I10ctx", "trust_context binding", PASS,
-                     f"verifier={ctx.verifier} version={installed_version} "
-                     f"basis={ctx.trust_basis}", "hard"))
+    result.add(
+        Check(
+            "I10ctx",
+            "trust_context binding",
+            PASS,
+            f"verifier={ctx.verifier} version={installed_version} basis={ctx.trust_basis}",
+            "hard",
+        )
+    )
 
 
 # ────────────────────────────────────────────────────────────
 # I11 — Calibração
 # ────────────────────────────────────────────────────────────
+
 
 def clopper_pearson_upper(fp, n, confidence_alpha):
     if n == 0:
@@ -1143,52 +1297,59 @@ def check_calibration(result, ledger, mode):
     fn = sum(1 for v in vals if v.label == "positive" and v.score < cal.threshold)
 
     if (tp, fp, tn, fn) != (cal.tp, cal.fp, cal.tn, cal.fn):
-        result.add(Check("I11", "Métricas", FAIL,
-                         f"recomp ({tp},{fp},{tn},{fn}) ≠ declarado", "hard"))
+        result.add(
+            Check("I11", "Métricas", FAIL, f"recomp ({tp},{fp},{tn},{fn}) ≠ declarado", "hard")
+        )
         return
-    result.add(Check("I11", "Métricas", PASS,
-                     f"tp={tp} fp={fp} tn={tn} fn={fn}", "hard"))
+    result.add(Check("I11", "Métricas", PASS, f"tp={tp} fp={fp} tn={tn} fn={fn}", "hard"))
 
     if cal.n_negatives != n_neg:
-        result.add(Check("I11c", "n_negatives", FAIL,
-                         f"{cal.n_negatives} ≠ {n_neg}", "hard"))
+        result.add(Check("I11c", "n_negatives", FAIL, f"{cal.n_negatives} ≠ {n_neg}", "hard"))
     else:
         result.add(Check("I11c", "n_negatives", PASS, str(n_neg), "hard"))
 
     upper = clopper_pearson_upper(fp, n_neg, cal.confidence_alpha)
     if upper is None:
-        result.add(Check("I11b", "Clopper-Pearson", FAIL,
-                         "FP>0 e SciPy ausente", "hard"))
+        result.add(Check("I11b", "Clopper-Pearson", FAIL, "FP>0 e SciPy ausente", "hard"))
     elif upper <= cal.max_fpr:
-        result.add(Check("I11b", "FPR upper bound", PASS,
-                         f"CP({fp}/{n_neg}, {cal.confidence_alpha}) = {upper:.4f} "
-                         f"<= {cal.max_fpr}", "hard"))
+        result.add(
+            Check(
+                "I11b",
+                "FPR upper bound",
+                PASS,
+                f"CP({fp}/{n_neg}, {cal.confidence_alpha}) = {upper:.4f} <= {cal.max_fpr}",
+                "hard",
+            )
+        )
     else:
-        result.add(Check("I11b", "FPR upper bound", FAIL,
-                         f"CP({fp}/{n_neg}, {cal.confidence_alpha}) = {upper:.4f} "
-                         f"> {cal.max_fpr}", "hard"))
+        result.add(
+            Check(
+                "I11b",
+                "FPR upper bound",
+                FAIL,
+                f"CP({fp}/{n_neg}, {cal.confidence_alpha}) = {upper:.4f} > {cal.max_fpr}",
+                "hard",
+            )
+        )
 
     tpr = tp / n_pos if n_pos > 0 else 0.0
     if mode == "release":
         if n_pos == 0:
-            result.add(Check("I11d", "n_pos > 0", FAIL,
-                             "release exige positivos", "hard"))
+            result.add(Check("I11d", "n_pos > 0", FAIL, "release exige positivos", "hard"))
             return
         if cal.tau <= 0.0:
-            result.add(Check("I11d", "tau > 0", FAIL,
-                             "release exige tau > 0", "hard"))
+            result.add(Check("I11d", "tau > 0", FAIL, "release exige tau > 0", "hard"))
             return
     if tpr >= cal.tau:
-        result.add(Check("I11d", "TPR >= tau", PASS,
-                         f"{tpr:.4f} >= {cal.tau}", "hard"))
+        result.add(Check("I11d", "TPR >= tau", PASS, f"{tpr:.4f} >= {cal.tau}", "hard"))
     else:
-        result.add(Check("I11d", "TPR >= tau", FAIL,
-                         f"{tpr:.4f} < {cal.tau}", "hard"))
+        result.add(Check("I11d", "TPR >= tau", FAIL, f"{tpr:.4f} < {cal.tau}", "hard"))
 
 
 # ────────────────────────────────────────────────────────────
 # I12 — Separação
 # ────────────────────────────────────────────────────────────
+
 
 def check_calibration_leakage(result, ledger):
     melodic = ledger.similarity.melodic if ledger.similarity else None
@@ -1202,8 +1363,7 @@ def check_calibration_leakage(result, ledger):
 
     for v in melodic.calibration.val_scores:
         if v.pair_id in seen_pair_ids:
-            result.add(Check("I12", "pair_id único", FAIL,
-                             f"duplicado: {v.pair_id[:16]}…", "hard"))
+            result.add(Check("I12", "pair_id único", FAIL, f"duplicado: {v.pair_id[:16]}…", "hard"))
             return
         seen_pair_ids.add(v.pair_id)
 
@@ -1213,29 +1373,32 @@ def check_calibration_leakage(result, ledger):
             result.add(Check("I12", "pair_id derivado", FAIL, str(e), "hard"))
             return
         if v.pair_id != expected:
-            result.add(Check("I12", "pair_id derivado", FAIL,
-                             f"{v.pair_id[:16]}… ≠ {expected[:16]}…", "hard"))
+            result.add(
+                Check(
+                    "I12", "pair_id derivado", FAIL, f"{v.pair_id[:16]}… ≠ {expected[:16]}…", "hard"
+                )
+            )
             return
 
         if v.sha256_a in targets or v.sha256_b in targets:
             overlap.add(v.pair_id[:16] + "…")
 
     if overlap:
-        result.add(Check("I12", "Separação", FAIL,
-                         f"targets presentes: {sorted(overlap)}", "hard"))
+        result.add(Check("I12", "Separação", FAIL, f"targets presentes: {sorted(overlap)}", "hard"))
     else:
-        result.add(Check("I12", "Separação", PASS,
-                         f"{len(seen_pair_ids)} pairs, sem overlap", "hard"))
+        result.add(
+            Check("I12", "Separação", PASS, f"{len(seen_pair_ids)} pairs, sem overlap", "hard")
+        )
 
 
 # ────────────────────────────────────────────────────────────
 # I13/I14/I15
 # ────────────────────────────────────────────────────────────
 
+
 def check_required_fields(result, ledger):
     raw = ledger.model_dump()
-    missing = [k for k in CONTENT_FIELDS[ledger.schema_version]
-               if k not in raw or raw[k] is None]
+    missing = [k for k in CONTENT_FIELDS[ledger.schema_version] if k not in raw or raw[k] is None]
     if missing:
         result.add(Check("I13", "Campos obrigatórios", FAIL, str(missing), "hard"))
     else:
@@ -1250,8 +1413,15 @@ def check_script_hash(result, ledger):
     if ledger.script_sha256 == actual:
         result.add(Check("I14", "script_sha256", PASS, actual[:16] + "…", "hard"))
     else:
-        result.add(Check("I14", "script_sha256", FAIL,
-                         f"{ledger.script_sha256[:16]}… ≠ {actual[:16]}…", "hard"))
+        result.add(
+            Check(
+                "I14",
+                "script_sha256",
+                FAIL,
+                f"{ledger.script_sha256[:16]}… ≠ {actual[:16]}…",
+                "hard",
+            )
+        )
 
 
 def check_derived_hashes(result, ledger):
@@ -1262,10 +1432,17 @@ def check_derived_hashes(result, ledger):
     if a.anchor_commitment:
         try:
             exp = base58.b58encode(
-                compute_anchor_commitment(result.content_hash, a.mmr_root)).decode()
-            result.add(Check("I15a", "anchor_commitment",
-                             PASS if exp == a.anchor_commitment else FAIL,
-                             exp[:16] + "…", "hard"))
+                compute_anchor_commitment(result.content_hash, a.mmr_root)
+            ).decode()
+            result.add(
+                Check(
+                    "I15a",
+                    "anchor_commitment",
+                    PASS if exp == a.anchor_commitment else FAIL,
+                    exp[:16] + "…",
+                    "hard",
+                )
+            )
         except Exception as e:
             result.add(Check("I15a", "anchor_commitment", FAIL, str(e), "hard"))
     else:
@@ -1280,9 +1457,15 @@ def check_derived_hashes(result, ledger):
                 ledger.trust_policy,
                 ledger.trust_context.model_dump() if ledger.trust_context else None,
             )
-            result.add(Check("I15b", "envelope_hash",
-                             PASS if env == ledger.envelope_hash else FAIL,
-                             env[:16] + "…", "hard"))
+            result.add(
+                Check(
+                    "I15b",
+                    "envelope_hash",
+                    PASS if env == ledger.envelope_hash else FAIL,
+                    env[:16] + "…",
+                    "hard",
+                )
+            )
         except Exception as e:
             result.add(Check("I15b", "envelope_hash", FAIL, str(e), "hard"))
     else:
@@ -1292,8 +1475,8 @@ def check_derived_hashes(result, ledger):
 def check_heuristics(result, ledger):
     hashes = [ledger.target_a.sha256, ledger.target_b.sha256]
     if len(hashes) == 2:
-        wa = {hashes[0][i:i+16] for i in range(0, 49, 4)}
-        wb = {hashes[1][i:i+16] for i in range(0, 49, 4)}
+        wa = {hashes[0][i : i + 16] for i in range(0, 49, 4)}
+        wb = {hashes[1][i : i + 16] for i in range(0, 49, 4)}
         ov = wa & wb
         if ov:
             result.add(Check("H1", "Fragmentos", WARN, f"{len(ov)}", "heuristic"))
@@ -1305,30 +1488,37 @@ def check_heuristics(result, ledger):
 # Raw-wire audit
 # ────────────────────────────────────────────────────────────
 
+
 def audit_raw_wire(result, raw):
     if not raw:
         return
     anchor = raw.get("anchor", {})
-    for f in ["mmr_version", "mmr_algorithm", "leaf_index", "leaf_count",
-              "peak_index", "peaks", "path"]:
+    for f in [
+        "mmr_version",
+        "mmr_algorithm",
+        "leaf_index",
+        "leaf_count",
+        "peak_index",
+        "peaks",
+        "path",
+    ]:
         if f not in anchor:
-            result.add(Check(f"W.{f}", f"wire {f}", FAIL,
-                             "ausente no JSON cru", "hard"))
+            result.add(Check(f"W.{f}", f"wire {f}", FAIL, "ausente no JSON cru", "hard"))
     for f in ["trust_policy", "trust_context"]:
         if f not in raw:
-            result.add(Check(f"W.{f}", f"wire {f}", FAIL,
-                             "ausente no JSON cru", "hard"))
+            result.add(Check(f"W.{f}", f"wire {f}", FAIL, "ausente no JSON cru", "hard"))
     if "c2pa" not in raw:
-        result.add(Check("W.c2pa", "wire c2pa", FAIL,
-                         "bloco ausente no JSON cru", "hard"))
+        result.add(Check("W.c2pa", "wire c2pa", FAIL, "bloco ausente no JSON cru", "hard"))
 
 
 # ────────────────────────────────────────────────────────────
 # Golden vectors
 # ────────────────────────────────────────────────────────────
 
+
 class _StubStep:
     __slots__ = ("direction", "sibling_hash")
+
     def __init__(self, direction, sibling_hash):
         self.direction = direction
         self.sibling_hash = sibling_hash
@@ -1336,6 +1526,7 @@ class _StubStep:
 
 class _StubPeak:
     __slots__ = ("height", "hash")
+
     def __init__(self, height, hash_):
         self.height = height
         self.hash = hash_
@@ -1429,9 +1620,7 @@ def gv_duplicate_keys_rejected_production():
     if not parses:
         raise AssertionError("sem check PARSE")
     if "duplic" not in parses[0].detail.lower():
-        raise AssertionError(
-            f"falha não veio do hook de duplicatas: {parses[0].detail}"
-        )
+        raise AssertionError(f"falha não veio do hook de duplicatas: {parses[0].detail}")
     return True
 
 
@@ -1493,6 +1682,7 @@ def gv_trust_context_version_unknown_fails():
     c2pa_verify = _FakeVerify()
     importlib.metadata.version = _fail
     try:
+
         class _Ctx:
             verifier = "encypher-c2pa"
             verifier_version = "1.0.0"
@@ -1531,6 +1721,7 @@ def gv_trust_context_basis_restricted():
 
     importlib.metadata.version = _ver
     try:
+
         class _Ctx:
             verifier = "encypher-c2pa"
             verifier_version = "0.0.0"
@@ -1569,11 +1760,12 @@ def gv_trust_context_snapshot_forbidden():
 
     importlib.metadata.version = _ver
     try:
+
         class _Ctx:
             verifier = "encypher-c2pa"
             verifier_version = "0.0.0"
             trust_basis = "bundled_static_material"
-            trust_snapshot = "2026-10-11"    # proibido
+            trust_snapshot = "2026-10-11"  # proibido
 
         class _Ledger:
             trust_context = _Ctx()
@@ -1590,10 +1782,18 @@ def gv_trust_context_snapshot_forbidden():
 
 
 def gv_trust_context_differs_blocks():
-    ctx_a = {"verifier": "encypher-c2pa", "verifier_version": "1.0.0",
-             "trust_basis": "bundled_static_material", "trust_snapshot": None}
-    ctx_b = {"verifier": "encypher-c2pa", "verifier_version": "1.0.1",
-             "trust_basis": "bundled_static_material", "trust_snapshot": None}
+    ctx_a = {
+        "verifier": "encypher-c2pa",
+        "verifier_version": "1.0.0",
+        "trust_basis": "bundled_static_material",
+        "trust_snapshot": None,
+    }
+    ctx_b = {
+        "verifier": "encypher-c2pa",
+        "verifier_version": "1.0.1",
+        "trust_basis": "bundled_static_material",
+        "trust_snapshot": None,
+    }
     return canonical_sha256(ctx_a) != canonical_sha256(ctx_b)
 
 
@@ -1633,22 +1833,22 @@ def run_selftest():
 # ────────────────────────────────────────────────────────────
 
 REQUIRED_GROUPS = {
-    "I1":  ("ALL", ["I1a", "I1b"]),
-    "I2":  ("ANY", ["I2"]),
-    "I3":  ("ANY", ["I3"]),
-    "I4":  ("ANY", ["I4"]),
-    "I5":  ("ANY", ["I5"]),
-    "I6":  ("ANY", ["I6"]),
-    "I7":  ("ANY", ["I7"]),
-    "I8":  ("ALL", ["I8a", "I8b", "I8c"]),
-    "I9":  ("ALL", ["I9A", "I9B"]),
+    "I1": ("ALL", ["I1a", "I1b"]),
+    "I2": ("ANY", ["I2"]),
+    "I3": ("ANY", ["I3"]),
+    "I4": ("ANY", ["I4"]),
+    "I5": ("ANY", ["I5"]),
+    "I6": ("ANY", ["I6"]),
+    "I7": ("ANY", ["I7"]),
+    "I8": ("ALL", ["I8a", "I8b", "I8c"]),
+    "I9": ("ALL", ["I9A", "I9B"]),
     "I10": ("ALL", ["I10vA", "I10vB", "I10c", "I10ctx"]),
     "I11": ("ALL", ["I11", "I11b", "I11c", "I11d"]),
     "I12": ("ANY", ["I12"]),
     "I13": ("ANY", ["I13"]),
     "I14": ("ANY", ["I14"]),
     "I15": ("ALL", ["I15a", "I15b"]),
-    "P0":  ("ALL", ["P0a", "P0b"]),
+    "P0": ("ALL", ["P0a", "P0b"]),
 }
 
 
@@ -1675,6 +1875,7 @@ def enforce_release(result):
 # ────────────────────────────────────────────────────────────
 # Main
 # ────────────────────────────────────────────────────────────
+
 
 def run_checks(result, raw, ledger, args):
     check_required_fields(result, ledger)
@@ -1706,11 +1907,12 @@ def main():
     parser.add_argument("--mode", choices=["sanity", "release"], default="sanity")
     parser.add_argument("--online", action="store_true")
     parser.add_argument("--rpc", default="https://api.devnet.solana.com")
-    parser.add_argument("--require-trust-policy",
-                        choices=sorted(VALID_TRUST_POLICIES),
-                        default=None,
-                        help="Restrição: exige que o artefacto comprometa "
-                             "esta política")
+    parser.add_argument(
+        "--require-trust-policy",
+        choices=sorted(VALID_TRUST_POLICIES),
+        default=None,
+        help="Restrição: exige que o artefacto comprometa esta política",
+    )
     parser.add_argument("--selftest", action="store_true")
     parser.add_argument("--verbose", "-v", action="store_true")
     args = parser.parse_args()
@@ -1732,8 +1934,7 @@ def main():
             else:
                 passed += 1
         print()
-        print(f"RESULTADO: {'✓ PASS' if ok else '✗ FAIL'} "
-              f"({passed}/{len(results)})")
+        print(f"RESULTADO: {'✓ PASS' if ok else '✗ FAIL'} ({passed}/{len(results)})")
         return 0 if ok else 1
 
     if args.mode == "release":

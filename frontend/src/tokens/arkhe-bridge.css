@@ -2,7 +2,7 @@
 
 /* Thin CSS bridge: maps @arkhe/design-system semantic tokens into Tailwind v4 @theme inline
  * for arkhe-solana/frontend. Every declared font family (Inter, Space Grotesk, JetBrains Mono)
- * is loaded in index.html; unloaded Geist mappings are removed. */
+ * is bundled locally via @arkhe/offline-web-policy/fonts/solana.css with zero remote CDN fonts. */
 @theme inline {
   /* Core dark surfaces bridged from @arkhe/design-system */
   --color-background: var(--arkhe-bg);
@@ -23,7 +23,7 @@
   --color-inverse-surface: var(--arkhe-on-surface);
   --color-inverse-on-surface: var(--arkhe-surface-high);
   --color-outline: var(--arkhe-outline);
-  --color-outline-variant: var(--arkhe-outline-variant);
+  --color-outline-variant: var(--arkhe-input-border);
   --color-outline-interactive: var(--arkhe-input-border);
 
   /* Semantic accents & Solana status tokens */
@@ -60,7 +60,7 @@
   --color-on-error: #690005;
   --color-on-error-container: var(--arkhe-on-error-container);
 
-  /* Typography — aligned with loaded index.html fonts and @arkhe/design-system stacks */
+  /* Typography — aligned with bundled offline fonts and @arkhe/design-system stacks */
   --font-sans: var(--arkhe-font-sans);
   --font-mono: 'JetBrains Mono', var(--arkhe-font-mono);
   --font-body-sm: var(--arkhe-font-sans);

@@ -1,7 +1,9 @@
 import { Buffer } from 'buffer';
 import {
   Connection,
+  Ed25519Program,
   PublicKey,
+  SYSVAR_INSTRUCTIONS_PUBKEY,
   SystemProgram,
   Transaction,
   TransactionInstruction,
@@ -18,7 +20,10 @@ import {
 } from '../solana/config';
 
 export const ARKHE_MEMO_VERSION = 'arkhe-memo-v1' as const;
+export const ROYALTY_VOUCHER_DOMAIN = 'ARKHE-ROYALTY-V1' as const;
+export const ROYALTY_VOUCHER_MESSAGE_BYTES = 160;
 export const MAX_METADATA_URI_BYTES = 512;
+export const MAX_WORK_METADATA_URI_BYTES = 200;
 export const MAX_SPL_MEMO_BYTES = 800;
 export const SOLANA_TX_PACKET_LIMIT_BYTES = 1232;
 
@@ -48,11 +53,40 @@ export interface MmrRootCheckpointAccount {
   leafCount: bigint;
   updatedAtSlot: bigint;
   bump: number;
+  pendingAuthority?: string | null;
 }
 
-export type AnchorInstructionName = 'anchorMemo' | 'postMmrRoot' | 'settleRoyalty';
+export interface WorkAccount {
+  pda: string;
+  authority: string;
+  recordHash: Uint8Array;
+  recordHashHex: string;
+  metadataUri: string;
+  anchoredAtSlot: bigint;
+  bump: number;
+}
+
+export interface SignedSettlementVoucher {
+  authority: PublicKey;
+  settlementId: Uint8Array;
+  expirySlot: bigint;
+  signature: Uint8Array;
+}
+
+export type AnchorInstructionName =
+  | 'anchorMemo'
+  | 'anchorRecord'
+  | 'initializeCheckpoint'
+  | 'proposeAuthority'
+  | 'acceptAuthority'
+  | 'postMmrRoot'
+  | 'settleRoyalty';
 
 const MMR_ROOT_SEED = new TextEncoder().encode('mmr_root');
+const WORK_SEED = new TextEncoder().encode('work');
+const RECEIPT_SEED = new TextEncoder().encode('receipt');
+const ROYALTY_VOUCHER_DOMAIN_BYTES = new TextEncoder().encode(ROYALTY_VOUCHER_DOMAIN);
+const MMR_ROOT_CHECKPOINT_BYTE_LEN = 121;
 const textEncoder = new TextEncoder();
 const textDecoder = new TextDecoder('utf-8', { fatal: true });
 
@@ -224,31 +258,68 @@ export function parseArkheMemoPayload(rawMemo: string): ArkheMemoPayload | null 
 }
 
 /**
- * Builds an unsigned SPL Memo v2 transaction for rent-free provenance anchoring.
- * Encodes `record_hash`, `metadata_uri`, and `authority` into a versioned canonical
- * UTF-8 payload and requires `authority` as a signer on the SPL Memo instruction.
+ * Encodes a 32-bit unsigned little-endian integer (Borsh string length prefix).
+ */
+function encodeU32LE(value: number): Uint8Array {
+  const buf = new ArrayBuffer(4);
+  const view = new DataView(buf);
+  view.setUint32(0, value, true);
+  return new Uint8Array(buf);
+}
+
+/**
+ * Builds an unsigned `anchorRecord` transaction for `arkhe_verify` that initializes
+ * a deterministic `Work` PDA (`[b"work", record_hash]`) binding `recordHash` and
+ * `metadataUri` (<= 200 UTF-8 bytes) to the signing creator `authority`.
  */
 export async function buildAnchorRecordTx(params: {
   authority: PublicKey;
   recordHash: Uint8Array;
   metadataUri: string;
+  programId?: PublicKey;
 }): Promise<{
   transaction: Transaction;
+  workPda: PublicKey;
+  bump: number;
   memoPayload: ArkheMemoPayload;
   memoSerialized: string;
   memoBytes: Uint8Array;
 }> {
   const { payload, serialized, bytes } = encodeArkheMemoPayload(params);
+  const uriBytes = textEncoder.encode(payload.metadata_uri);
+  if (uriBytes.byteLength > MAX_WORK_METADATA_URI_BYTES) {
+    throw new Error(
+      `A URI de metadados C2PA excede o limite máximo de ${MAX_WORK_METADATA_URI_BYTES} bytes UTF-8.`
+    );
+  }
+
+  const programId = params.programId ?? getArkheProgramId();
+  const idlIx = getIdlInstruction('anchorRecord');
+  const discriminator = await computeAnchorDiscriminator('global', toSnakeCase(idlIx.name));
+  const [workPda, bump] = deriveWorkPda(params.recordHash, programId);
+
+  const data = concatBytes([
+    discriminator,
+    params.recordHash,
+    encodeU32LE(uriBytes.byteLength),
+    uriBytes,
+  ]);
 
   const instruction = new TransactionInstruction({
-    programId: SPL_MEMO_PROGRAM_ID,
-    keys: [{ pubkey: params.authority, isSigner: true, isWritable: false }],
-    data: Buffer.from(bytes),
+    programId,
+    keys: [
+      { pubkey: workPda, isSigner: false, isWritable: true },
+      { pubkey: params.authority, isSigner: true, isWritable: true },
+      { pubkey: SystemProgram.programId, isSigner: false, isWritable: false },
+    ],
+    data: Buffer.from(data),
   });
 
   const transaction = new Transaction().add(instruction);
   return {
     transaction,
+    workPda,
+    bump,
     memoPayload: payload,
     memoSerialized: serialized,
     memoBytes: bytes,
@@ -389,6 +460,96 @@ export function deriveMmrRootPda(
 }
 
 /**
+ * Derives the deterministic `Work` provenance PDA: seeds = [b"work", record_hash].
+ */
+export function deriveWorkPda(
+  recordHash: Uint8Array,
+  programId: PublicKey = getArkheProgramId()
+): [PublicKey, number] {
+  assertValid32ByteHash(recordHash, 'Resumo BLAKE3 da obra');
+  return PublicKey.findProgramAddressSync([WORK_SEED, recordHash], programId);
+}
+
+/**
+ * Decodes an on-chain Anchor `Work` account buffer:
+ * - [0..8]: 8-byte Anchor account discriminator
+ * - [8..40]: authority (Pubkey, 32 bytes)
+ * - [40..72]: record_hash ([u8; 32], 32 bytes)
+ * - [72..76]: metadata_uri byte length (u32 LE)
+ * - [76..76+len]: metadata_uri UTF-8 bytes
+ * - [76+len..84+len]: anchored_at_slot (u64 LE)
+ * - [84+len]: bump (u8)
+ */
+export function decodeWorkAccountData(pda: PublicKey, raw: Uint8Array): WorkAccount {
+  if (raw.length < 85) {
+    throw new Error('Dados da conta Work truncados ou inválidos.');
+  }
+  const view = new DataView(raw.buffer, raw.byteOffset, raw.byteLength);
+  const authority = new PublicKey(raw.slice(8, 40)).toBase58();
+  const recordHash = raw.slice(40, 72);
+  const uriLen = view.getUint32(72, true);
+  if (uriLen > MAX_WORK_METADATA_URI_BYTES || raw.length < 76 + uriLen + 9) {
+    throw new Error('Dados da conta Work truncados ou URI inválida.');
+  }
+  const metadataUri = textDecoder.decode(raw.slice(76, 76 + uriLen));
+  const anchoredAtSlot = view.getBigUint64(76 + uriLen, true);
+  const bump = raw[76 + uriLen + 8];
+  return {
+    pda: pda.toBase58(),
+    authority,
+    recordHash,
+    recordHashHex: bytesToHex(recordHash),
+    metadataUri,
+    anchoredAtSlot,
+    bump,
+  };
+}
+
+/**
+ * Derives the single-use `RoyaltyReceipt` PDA: seeds = [b"receipt", settlement_id].
+ */
+export function deriveRoyaltyReceiptPda(
+  settlementId: Uint8Array,
+  programId: PublicKey = getArkheProgramId()
+): [PublicKey, number] {
+  assertValid32ByteHash(settlementId, 'Identificador de liquidação');
+  return PublicKey.findProgramAddressSync([RECEIPT_SEED, settlementId], programId);
+}
+
+/**
+ * Builds the canonical 160-byte message signed by `checkpoint.authority` for an
+ * Ed25519 royalty settlement voucher.
+ */
+export function buildSettlementVoucherMessage(params: {
+  programId?: PublicKey;
+  recordHash: Uint8Array;
+  recipient: PublicKey;
+  amountLamports: bigint;
+  settlementId: Uint8Array;
+  expirySlot: bigint;
+}): Uint8Array {
+  assertValid32ByteHash(params.recordHash, 'Resumo BLAKE3 da obra');
+  assertValid32ByteHash(params.settlementId, 'Identificador de liquidação');
+  if (params.amountLamports <= 0n) {
+    throw new Error('O valor do royalty deve ser maior que zero lamports.');
+  }
+  if (params.expirySlot < 0n) {
+    throw new Error('O slot de expiração do voucher não pode ser negativo.');
+  }
+
+  const programId = params.programId ?? getArkheProgramId();
+  return concatBytes([
+    ROYALTY_VOUCHER_DOMAIN_BYTES,
+    programId.toBytes(),
+    params.recordHash,
+    params.recipient.toBytes(),
+    encodeU64LE(params.amountLamports),
+    params.settlementId,
+    encodeU64LE(params.expirySlot),
+  ]);
+}
+
+/**
  * Decodes an on-chain Anchor `MmrRootCheckpoint` account buffer:
  * - [0..8]: 8-byte Anchor account discriminator
  * - [8..40]: authority (Pubkey, 32 bytes)
@@ -396,12 +557,13 @@ export function deriveMmrRootPda(
  * - [72..80]: leaf_count (u64 LE)
  * - [80..88]: updated_at_slot (u64 LE)
  * - [88]: bump (u8)
+ * - [89..121]: pending_authority (Pubkey, 32 bytes)
  */
 export function decodeMmrRootCheckpointData(
   pda: PublicKey,
   raw: Uint8Array
 ): MmrRootCheckpointAccount {
-  if (raw.length < 89) {
+  if (raw.length < MMR_ROOT_CHECKPOINT_BYTE_LEN) {
     throw new Error('Dados da conta MmrRootCheckpoint truncados ou inválidos.');
   }
   const view = new DataView(raw.buffer, raw.byteOffset, raw.byteLength);
@@ -410,6 +572,10 @@ export function decodeMmrRootCheckpointData(
   const leafCount = view.getBigUint64(72, true);
   const updatedAtSlot = view.getBigUint64(80, true);
   const bump = raw[88];
+  const pendingAuthorityBytes = raw.slice(89, 121);
+  const pendingAuthority = isAllZero(pendingAuthorityBytes)
+    ? null
+    : new PublicKey(pendingAuthorityBytes).toBase58();
 
   return {
     pda: pda.toBase58(),
@@ -419,6 +585,7 @@ export function decodeMmrRootCheckpointData(
     leafCount,
     updatedAtSlot,
     bump,
+    pendingAuthority,
   };
 }
 
@@ -431,9 +598,13 @@ export async function encodeMmrRootCheckpointData(checkpoint: {
   leafCount: bigint;
   updatedAtSlot: bigint;
   bump: number;
+  pendingAuthority?: PublicKey | null;
 }): Promise<Uint8Array> {
   assertValid32ByteHash(checkpoint.root, 'Raiz MMR');
   const discriminator = await computeAnchorDiscriminator('account', IDL.accounts[0].name);
+  const pendingAuthorityBytes = checkpoint.pendingAuthority
+    ? checkpoint.pendingAuthority.toBytes()
+    : new Uint8Array(32);
   return concatBytes([
     discriminator,
     checkpoint.authority.toBytes(),
@@ -441,6 +612,7 @@ export async function encodeMmrRootCheckpointData(checkpoint: {
     encodeU64LE(checkpoint.leafCount),
     encodeU64LE(checkpoint.updatedAtSlot),
     new Uint8Array([checkpoint.bump & 0xff]),
+    pendingAuthorityBytes,
   ]);
 }
 
@@ -454,7 +626,7 @@ export async function fetchMmrRootCheckpoint(
 ): Promise<MmrRootCheckpointAccount | null> {
   const [checkpointPda] = deriveMmrRootPda(programId);
   const info = await connection.getAccountInfo(checkpointPda, 'confirmed');
-  if (!info || info.data.length < 89) return null;
+  if (!info || info.data.length < MMR_ROOT_CHECKPOINT_BYTE_LEN) return null;
 
   const data = new Uint8Array(info.data);
   const discriminator = await computeAnchorDiscriminator('account', IDL.accounts[0].name);
@@ -466,7 +638,15 @@ export async function fetchMmrRootCheckpoint(
   return decodeMmrRootCheckpointData(checkpointPda, data);
 }
 
-function getIdlInstruction(name: 'postMmrRoot' | 'settleRoyalty') {
+function getIdlInstruction(
+  name:
+    | 'initializeCheckpoint'
+    | 'proposeAuthority'
+    | 'acceptAuthority'
+    | 'postMmrRoot'
+    | 'anchorRecord'
+    | 'settleRoyalty'
+) {
   const ix = IDL.instructions.find((item) => item.name === name);
   if (!ix) {
     throw new Error(`Instrução ${name} não encontrada no IDL arkhe_verify.`);
@@ -475,7 +655,8 @@ function getIdlInstruction(name: 'postMmrRoot' | 'settleRoyalty') {
 }
 
 /**
- * Builds an unsigned `postMmrRoot` transaction for the minimal `arkhe_verify` Anchor program.
+ * Builds an unsigned `postMmrRoot` transaction for the `arkhe_verify` Anchor program.
+ * Requires the `MmrRootCheckpoint` PDA to have been initialized via `initializeCheckpoint`.
  */
 export async function buildPostMmrRootTx(params: {
   authority: PublicKey;
@@ -499,8 +680,7 @@ export async function buildPostMmrRootTx(params: {
     programId,
     keys: [
       { pubkey: checkpointPda, isSigner: false, isWritable: true },
-      { pubkey: params.authority, isSigner: true, isWritable: true },
-      { pubkey: SystemProgram.programId, isSigner: false, isWritable: false },
+      { pubkey: params.authority, isSigner: true, isWritable: false },
     ],
     data: Buffer.from(data),
   });
@@ -510,44 +690,93 @@ export async function buildPostMmrRootTx(params: {
 }
 
 /**
- * Builds an unsigned `settleRoyalty` transaction for the minimal `arkhe_verify` Anchor program.
- * Transfers SOL from `payer` to `recipient` via System Program CPI and emits a
- * `RoyaltySettledEvent` bound to `recordHash`.
+ * Builds an unsigned two-instruction `settleRoyalty` transaction for `arkhe_verify`:
+ * 1. Native Solana `Ed25519SigVerify` precompile instruction verifying the voucher
+ *    signed by `checkpoint.authority`.
+ * 2. `arkhe_verify::settle_royalty` instruction reading `checkpoint` and
+ *    `instructions_sysvar`, initializing the single-use `RoyaltyReceipt` PDA, and
+ *    transferring SOL from `payer` to `recipient` via System Program CPI.
  */
 export async function buildSettleRoyaltyTx(params: {
   recordHash: Uint8Array;
   payer: PublicKey;
   recipient: PublicKey;
   amountLamports: bigint;
+  voucher: SignedSettlementVoucher;
   programId?: PublicKey;
-}): Promise<{ transaction: Transaction }> {
+}): Promise<{
+  transaction: Transaction;
+  checkpointPda: PublicKey;
+  workPda: PublicKey;
+  receiptPda: PublicKey;
+  receiptBump: number;
+  voucherMessage: Uint8Array;
+}> {
   assertValid32ByteHash(params.recordHash, 'Resumo BLAKE3 da obra');
   if (params.amountLamports <= 0n) {
     throw new Error('O valor do royalty deve ser maior que zero lamports.');
+  }
+  assertValid32ByteHash(params.voucher.settlementId, 'Identificador de liquidação');
+  if (params.voucher.signature.length !== 64) {
+    throw new Error('A assinatura Ed25519 do voucher deve ter exatamente 64 bytes.');
+  }
+  if (params.voucher.expirySlot < 0n) {
+    throw new Error('O slot de expiração do voucher não pode ser negativo.');
   }
 
   const programId = params.programId ?? getArkheProgramId();
   const idlIx = getIdlInstruction('settleRoyalty');
   const discriminator = await computeAnchorDiscriminator('global', toSnakeCase(idlIx.name));
+  const [checkpointPda] = deriveMmrRootPda(programId);
+  const [workPda] = deriveWorkPda(params.recordHash, programId);
+  const [receiptPda, receiptBump] = deriveRoyaltyReceiptPda(params.voucher.settlementId, programId);
+
+  const voucherMessage = buildSettlementVoucherMessage({
+    programId,
+    recordHash: params.recordHash,
+    recipient: params.recipient,
+    amountLamports: params.amountLamports,
+    settlementId: params.voucher.settlementId,
+    expirySlot: params.voucher.expirySlot,
+  });
+
+  const ed25519Ix = Ed25519Program.createInstructionWithPublicKey({
+    publicKey: params.voucher.authority.toBytes(),
+    message: voucherMessage,
+    signature: params.voucher.signature,
+  });
 
   const data = concatBytes([
     discriminator,
     params.recordHash,
     encodeU64LE(params.amountLamports),
+    params.voucher.settlementId,
+    encodeU64LE(params.voucher.expirySlot),
   ]);
 
-  const instruction = new TransactionInstruction({
+  const settleIx = new TransactionInstruction({
     programId,
     keys: [
+      { pubkey: checkpointPda, isSigner: false, isWritable: false },
+      { pubkey: workPda, isSigner: false, isWritable: false },
+      { pubkey: receiptPda, isSigner: false, isWritable: true },
       { pubkey: params.payer, isSigner: true, isWritable: true },
       { pubkey: params.recipient, isSigner: false, isWritable: true },
+      { pubkey: SYSVAR_INSTRUCTIONS_PUBKEY, isSigner: false, isWritable: false },
       { pubkey: SystemProgram.programId, isSigner: false, isWritable: false },
     ],
     data: Buffer.from(data),
   });
 
-  const transaction = new Transaction().add(instruction);
-  return { transaction };
+  const transaction = new Transaction().add(ed25519Ix, settleIx);
+  return {
+    transaction,
+    checkpointPda,
+    workPda,
+    receiptPda,
+    receiptBump,
+    voucherMessage,
+  };
 }
 
 /**

@@ -69,7 +69,7 @@ export default function FullstackArchitecture() {
             {isDemo
               ? 'Pausado'
               : telemetry.slot !== null
-                ? telemetry.slot.toLocaleString('en-US')
+                ? telemetry.slot.toLocaleString('pt-BR')
                 : '—'}
           </p>
           <p className="text-[11px] text-outline mt-1">
