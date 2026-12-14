@@ -5,7 +5,9 @@ import {
   DEMO_WORKSPACE_STORAGE_KEY,
   appendDemoRoyaltyActivity,
   appendDemoWork,
+  buildUrlWithWorkspaceMode,
   createInitialDemoState,
+  parseWorkspaceModeFromSearch,
   toDemoMmrCheckpoint,
   toWorkspaceWorkRecords,
 } from './demoWorkspace';
@@ -66,5 +68,29 @@ describe('demoWorkspace isolated offline state', () => {
     expect(afterRoyalty.activities.length).toBe(afterWork.activities.length + 1);
     expect(afterRoyalty.activities[0].instruction).toBe('settleRoyalty');
     expect(afterRoyalty.activities[0].signature).toBe(royaltySig);
+  });
+
+  it('parses workspace mode from URL search query with live as default', () => {
+    expect(parseWorkspaceModeFromSearch('')).toBe('live');
+    expect(parseWorkspaceModeFromSearch('?sig=abc')).toBe('live');
+    expect(parseWorkspaceModeFromSearch('?mode=live')).toBe('live');
+    expect(parseWorkspaceModeFromSearch('?mode=invalid')).toBe('live');
+    expect(parseWorkspaceModeFromSearch('?mode=demo')).toBe('demo');
+    expect(parseWorkspaceModeFromSearch('?sig=abc&mode=demo')).toBe('demo');
+  });
+
+  it('builds URLs adding or clearing ?mode=demo while preserving path, other params, and hash', () => {
+    expect(buildUrlWithWorkspaceMode('http://localhost:5173/creator', 'demo')).toBe(
+      '/creator?mode=demo'
+    );
+    expect(buildUrlWithWorkspaceMode('http://localhost:5173/wormgraph?sig=123#top', 'demo')).toBe(
+      '/wormgraph?sig=123&mode=demo#top'
+    );
+    expect(buildUrlWithWorkspaceMode('http://localhost:5173/creator?mode=demo', 'live')).toBe(
+      '/creator'
+    );
+    expect(
+      buildUrlWithWorkspaceMode('http://localhost:5173/wormgraph?sig=123&mode=demo#top', 'live')
+    ).toBe('/wormgraph?sig=123#top');
   });
 });

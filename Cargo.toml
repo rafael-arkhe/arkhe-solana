@@ -2,10 +2,12 @@
 resolver = "2"
 members = [
     "crates/arkhe-solana-billing",
-    "crates/arkhe-mmr",
     "crates/arkhe-provenance-mcp",
     "crates/arkhe-attestation",
     "crates/arkhe-finance",
     "crates/arkhe-boot",
+    "programs/arkhe-verify",
 ]
-exclude = ["programs/arkhe-verify"]
+
+[profile.release]
+overflow-checks = true

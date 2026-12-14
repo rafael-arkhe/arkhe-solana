@@ -9,6 +9,24 @@ import { hexToBytes } from './config';
 
 export type WorkspaceMode = 'live' | 'demo';
 
+export const WORKSPACE_MODE_QUERY_PARAM = 'mode';
+export const DEMO_MODE_QUERY_VALUE = 'demo';
+
+export function parseWorkspaceModeFromSearch(search: string): WorkspaceMode {
+  const params = new URLSearchParams(search);
+  return params.get(WORKSPACE_MODE_QUERY_PARAM) === DEMO_MODE_QUERY_VALUE ? 'demo' : 'live';
+}
+
+export function buildUrlWithWorkspaceMode(currentHref: string, mode: WorkspaceMode): string {
+  const url = new URL(currentHref, 'http://localhost');
+  if (mode === 'demo') {
+    url.searchParams.set(WORKSPACE_MODE_QUERY_PARAM, DEMO_MODE_QUERY_VALUE);
+  } else {
+    url.searchParams.delete(WORKSPACE_MODE_QUERY_PARAM);
+  }
+  return `${url.pathname}${url.search}${url.hash}`;
+}
+
 export const DEMO_WORKSPACE_STORAGE_KEY = 'arkhe-solana-demo-workspace-v1';
 
 /**
@@ -193,6 +211,7 @@ export function toDemoMmrCheckpoint(
   return {
     pda: 'DemoMmrRootCheckpointPDA11111111111111111111',
     authority: DEMO_AUTHORITY_ADDRESS,
+    pendingAuthority: PublicKey.default.toBase58(),
     root: hexToBytes(state.mmrRootHex),
     rootHex: state.mmrRootHex,
     leafCount: BigInt(state.leafCount),
