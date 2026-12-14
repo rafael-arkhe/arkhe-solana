@@ -6,6 +6,8 @@ members = [
     "crates/arkhe-attestation",
     "crates/arkhe-finance",
     "crates/arkhe-boot",
+    "bridge/circle-gateway",
+    "bridge/wormhole-ntt",
     "programs/arkhe-verify",
 ]
 

@@ -4,88 +4,93 @@
 from __future__ import annotations
 
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
 
-import check_repo_hygiene as hygiene
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import check_repo_hygiene as hygiene  # noqa: E402
 
 
-def init_git_repo(root: Path) -> None:
-    subprocess.run(["git", "init", "-q", str(root)], check=True)
-    subprocess.run(["git", "-C", str(root), "config", "user.email", "test@arkhe.dev"], check=True)
-    subprocess.run(["git", "-C", str(root), "config", "user.name", "Arkhe Test"], check=True)
+def _init_git_repo(tmp: Path) -> None:
+    subprocess.run(["git", "init", "-q"], cwd=tmp, check=True)
+    subprocess.run(["git", "config", "user.email", "test@arkhe.local"], cwd=tmp, check=True)
+    subprocess.run(["git", "config", "user.name", "Test"], cwd=tmp, check=True)
 
 
-def track_file(root: Path, rel: str, content: bytes | str) -> Path:
-    path = root / rel
-    path.parent.mkdir(parents=True, exist_ok=True)
+def _track(tmp: Path, rel: str, content: bytes | str) -> None:
+    target = tmp / rel
+    target.parent.mkdir(parents=True, exist_ok=True)
     if isinstance(content, bytes):
-        path.write_bytes(content)
+        target.write_bytes(content)
     else:
-        path.write_text(content, encoding="utf-8")
-    subprocess.run(["git", "-C", str(root), "add", rel], check=True)
-    return path
+        target.write_text(content, encoding="utf-8")
+    subprocess.run(["git", "add", rel], cwd=tmp, check=True)
 
 
 class RepoHygieneTests(unittest.TestCase):
-    def test_rejects_5_byte_parquet_placeholder(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            init_git_repo(root)
-            track_file(root, "data.parquet", b"PAR1\n")
-            self.assertEqual(hygiene.main(["--root", str(root)]), 1)
+    def test_rejects_synthetic_placeholders_and_truncated_certs(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            _init_git_repo(root)
+            _track(root, "data.parquet", b"PAR1\n")
+            _track(root, "signature.sig", b"SIG1\n")
+            _track(root, "data.jsonl", '{"id":1}\n{"id":2}\n')
+            _track(
+                root,
+                "trust.crt",
+                "-----BEGIN CERTIFICATE-----\nMIIDdTCCAl2gAwIBAgILBAAAAAABFUtaw5Qw\n-----END CERTIFICATE-----\n",
+            )
+            _track(
+                root,
+                "release.asc",
+                "-----BEGIN PGP MESSAGE-----\nVersion: GnuPG v1\n\nowGbwMvMwCG2z/Fz\n-----END PGP MESSAGE-----\n",
+            )
+
+            res = hygiene.check_repo(root)
+            invalid_files = {rel for rel, _ in res["invalid_artifacts"]}
+            self.assertEqual(
+                invalid_files,
+                {"data.parquet", "signature.sig", "data.jsonl", "trust.crt", "release.asc"},
+            )
 
     def test_accepts_valid_parquet_magic_header_and_footer(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            init_git_repo(root)
-            track_file(root, "data.parquet", b"PAR1" + b"\x00" * 16 + b"PAR1")
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            _init_git_repo(root)
+            _track(root, "data.parquet", b"PAR1" + b"\x00" * 16 + b"PAR1")
             self.assertEqual(hygiene.main(["--root", str(root)]), 0)
 
-    def test_rejects_fabricated_certificate_placeholder(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            init_git_repo(root)
-            fake_pem = (
-                "-----BEGIN CERTIFICATE-----\n"
-                "MIIDdTCCAl2gAwIBAgILBAAAAAABFUtaw5QwDQYJKoZIhvcNAQEFBQAwVzELMAkG\n"
-                "-----END CERTIFICATE-----\n"
+    def test_rejects_empty_contract_and_constructor_only_abi(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            _init_git_repo(root)
+            _track(
+                root,
+                "bridge/stub/ArkheRoyaltyGateway.sol",
+                "// SPDX-License-Identifier: MIT\npragma solidity 0.8.28;\ncontract ArkheRoyaltyGateway { constructor() {} }\n",
             )
-            track_file(root, "trust.crt", fake_pem)
-            self.assertEqual(hygiene.main(["--root", str(root)]), 1)
+            _track(
+                root,
+                "bridge/stub/ArkheRoyaltyGateway.abi",
+                '[{"inputs": [], "stateMutability": "nonpayable", "type": "constructor"}]\n',
+            )
 
-    def test_rejects_fabricated_pgp_asc_placeholder(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            init_git_repo(root)
-            fake_asc = (
-                "-----BEGIN PGP MESSAGE-----\n"
-                "Version: GnuPG v1\n\n"
-                "owGbwMvMwCG2z/Fz/4b8w0yMpwlEMSXP\n"
-                "-----END PGP MESSAGE-----\n"
+            res = hygiene.check_repo(root)
+            bad = {rel for rel, _ in res["empty_contracts_abis"]}
+            self.assertEqual(
+                bad,
+                {
+                    "bridge/stub/ArkheRoyaltyGateway.sol",
+                    "bridge/stub/ArkheRoyaltyGateway.abi",
+                },
             )
-            track_file(root, "release.asc", fake_asc)
-            self.assertEqual(hygiene.main(["--root", str(root)]), 1)
-
-    def test_rejects_empty_solidity_stub_contract(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            init_git_repo(root)
-            stub_sol = (
-                "// SPDX-License-Identifier: MIT\n"
-                "pragma solidity ^0.8.20;\n"
-                "contract ArkheRoyaltyGateway {\n"
-                "    constructor() {}\n"
-                "}\n"
-            )
-            track_file(root, "contracts/ArkheRoyaltyGateway.sol", stub_sol)
-            self.assertEqual(hygiene.main(["--root", str(root)]), 1)
 
     def test_accepts_non_empty_solidity_contract(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            init_git_repo(root)
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            _init_git_repo(root)
             real_sol = (
                 "// SPDX-License-Identifier: MIT\n"
                 "pragma solidity ^0.8.20;\n"
@@ -96,29 +101,28 @@ class RepoHygieneTests(unittest.TestCase):
                 "    }\n"
                 "}\n"
             )
-            track_file(root, "contracts/Settlement.sol", real_sol)
+            _track(root, "contracts/Settlement.sol", real_sol)
             self.assertEqual(hygiene.main(["--root", str(root)]), 0)
 
-    def test_rejects_excluded_workspace_crate(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            init_git_repo(root)
-            track_file(
+    def test_rejects_orphaned_cargo_manifest(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            _init_git_repo(root)
+            _track(
                 root,
                 "Cargo.toml",
-                '[workspace]\nresolver = "2"\nmembers = ["crates/included"]\n',
+                '[workspace]\nresolver = "2"\nmembers = ["crates/good"]\n',
             )
-            track_file(
-                root,
-                "crates/included/Cargo.toml",
-                '[package]\nname = "included"\nversion = "0.1.0"\n',
-            )
-            track_file(
-                root,
-                "bridge/orphan/Cargo.toml",
-                '[package]\nname = "orphan"\nversion = "0.1.0"\n',
-            )
+            _track(root, "crates/good/Cargo.toml", '[package]\nname = "good"\nversion = "0.1.0"\n')
+            _track(root, "bridge/orphan/Cargo.toml", '[package]\nname = "orphan"\nversion = "0.1.0"\n')
+
+            res = hygiene.check_repo(root)
+            self.assertEqual(res["orphaned_manifests"], ["bridge/orphan/Cargo.toml"])
             self.assertEqual(hygiene.main(["--root", str(root)]), 1)
+
+    def test_real_repository_passes(self) -> None:
+        rc = hygiene.main(["--root", str(hygiene.ROOT)])
+        self.assertEqual(rc, 0)
 
 
 if __name__ == "__main__":

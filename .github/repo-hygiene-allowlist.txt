@@ -2,6 +2,7 @@
 # Format:
 #   zero-byte:<relative-path>
 #   forbidden-dir:<relative-path>
+#   orphan-crate:<relative-path>
 #   unlisted-crate:<relative-path>
 
 # Vendored @arkhe/i18n-pt-br tarball consumed by frontend and i18n-check.yml

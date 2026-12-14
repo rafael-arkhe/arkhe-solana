@@ -352,6 +352,8 @@ dependencies = [
  "async-trait",
  "axum",
  "chrono",
+ "circle-gateway",
+ "hex",
  "mockall",
  "postgresql_embedded",
  "reqwest 0.12.28",
@@ -368,6 +370,7 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "uuid 1.28.0",
+ "wormhole-ntt",
 ]
 
 [[package]]
@@ -821,6 +824,22 @@ dependencies = [
  "serde",
  "wasm-bindgen",
  "windows-link",
+]
+
+[[package]]
+name = "circle-gateway"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "chrono",
+ "hex",
+ "reqwest 0.12.28",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "thiserror 2.0.21",
+ "tokio",
+ "tracing",
 ]
 
 [[package]]
@@ -5956,6 +5975,22 @@ name = "wit-bindgen"
 version = "0.57.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1ebf944e87a7c253233ad6766e082e3cd714b5d03812acc24c318f549614536e"
+
+[[package]]
+name = "wormhole-ntt"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "chrono",
+ "hex",
+ "reqwest 0.12.28",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "thiserror 2.0.21",
+ "tokio",
+ "tracing",
+]
 
 [[package]]
 name = "writeable"
