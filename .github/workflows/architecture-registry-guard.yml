@@ -19,7 +19,7 @@ jobs:
     timeout-minutes: 10
     steps:
       - name: Checkout do repositório
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
@@ -27,7 +27,7 @@ jobs:
         run: |
           set -euo pipefail
           sha256sum -c - <<'EOF'
-          c4219bf9b6c6ad030e0e6d05b4b9b96c212b77dc7ecf3ef8b61d906af7afc04f  architecture-registry.toml
+          414eedd13bca3e26b1b0695680c2a92b8d045c3aa2425b3d363ed5bef97b4faf  architecture-registry.toml
           e871718ed6c7916993e9012bcd9e3e1566b8d4fb84724cac7161d54b6fd7db56  scripts/check_architecture_registry.py
           EOF
 

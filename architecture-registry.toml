@@ -192,11 +192,7 @@ exceptions = []
 [workspaces."rafael-arkhe/arkhe-solana"]
 root = "."
 ci_workflows = [".github/workflows/ci.yml"]
-
-[[workspaces."rafael-arkhe/arkhe-solana".exceptions]]
-path = "programs/arkhe-verify"
-reason = "Programa Solana Anchor 0.30.1 incompatível com a árvore de dependências do workspace raiz"
-ci_workflow = ".github/workflows/ci.yml"
+exceptions = []
 
 [workspaces."rafael-arkhe/quadratic-agi"]
 root = "."

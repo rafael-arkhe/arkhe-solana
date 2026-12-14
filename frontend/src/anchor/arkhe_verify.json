@@ -6,6 +6,79 @@
   },
   "instructions": [
     {
+      "name": "initializeCheckpoint",
+      "accounts": [
+        {
+          "name": "checkpoint",
+          "isMut": true,
+          "isSigner": false
+        },
+        {
+          "name": "upgradeAuthority",
+          "isMut": true,
+          "isSigner": true
+        },
+        {
+          "name": "program",
+          "isMut": false,
+          "isSigner": false
+        },
+        {
+          "name": "programData",
+          "isMut": false,
+          "isSigner": false
+        },
+        {
+          "name": "systemProgram",
+          "isMut": false,
+          "isSigner": false
+        }
+      ],
+      "args": [
+        {
+          "name": "authority",
+          "type": "publicKey"
+        }
+      ]
+    },
+    {
+      "name": "proposeAuthority",
+      "accounts": [
+        {
+          "name": "checkpoint",
+          "isMut": true,
+          "isSigner": false
+        },
+        {
+          "name": "authority",
+          "isMut": false,
+          "isSigner": true
+        }
+      ],
+      "args": [
+        {
+          "name": "newAuthority",
+          "type": "publicKey"
+        }
+      ]
+    },
+    {
+      "name": "acceptAuthority",
+      "accounts": [
+        {
+          "name": "checkpoint",
+          "isMut": true,
+          "isSigner": false
+        },
+        {
+          "name": "newAuthority",
+          "isMut": false,
+          "isSigner": true
+        }
+      ],
+      "args": []
+    },
+    {
       "name": "postMmrRoot",
       "accounts": [
         {
@@ -15,13 +88,8 @@
         },
         {
           "name": "authority",
-          "isMut": true,
-          "isSigner": true
-        },
-        {
-          "name": "systemProgram",
           "isMut": false,
-          "isSigner": false
+          "isSigner": true
         }
       ],
       "args": [
@@ -41,8 +109,58 @@
       ]
     },
     {
+      "name": "anchorRecord",
+      "accounts": [
+        {
+          "name": "work",
+          "isMut": true,
+          "isSigner": false
+        },
+        {
+          "name": "authority",
+          "isMut": true,
+          "isSigner": true
+        },
+        {
+          "name": "systemProgram",
+          "isMut": false,
+          "isSigner": false
+        }
+      ],
+      "args": [
+        {
+          "name": "recordHash",
+          "type": {
+            "array": [
+              "u8",
+              32
+            ]
+          }
+        },
+        {
+          "name": "metadataUri",
+          "type": "string"
+        }
+      ]
+    },
+    {
       "name": "settleRoyalty",
       "accounts": [
+        {
+          "name": "checkpoint",
+          "isMut": false,
+          "isSigner": false
+        },
+        {
+          "name": "work",
+          "isMut": false,
+          "isSigner": false
+        },
+        {
+          "name": "receipt",
+          "isMut": true,
+          "isSigner": false
+        },
         {
           "name": "payer",
           "isMut": true,
@@ -51,6 +169,11 @@
         {
           "name": "recipient",
           "isMut": true,
+          "isSigner": false
+        },
+        {
+          "name": "instructionsSysvar",
+          "isMut": false,
           "isSigner": false
         },
         {
@@ -71,6 +194,19 @@
         },
         {
           "name": "amount",
+          "type": "u64"
+        },
+        {
+          "name": "settlementId",
+          "type": {
+            "array": [
+              "u8",
+              32
+            ]
+          }
+        },
+        {
+          "name": "expirySlot",
           "type": "u64"
         }
       ]
@@ -106,12 +242,155 @@
           {
             "name": "bump",
             "type": "u8"
+          },
+          {
+            "name": "pendingAuthority",
+            "type": "publicKey"
+          }
+        ]
+      }
+    },
+    {
+      "name": "Work",
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "authority",
+            "type": "publicKey"
+          },
+          {
+            "name": "recordHash",
+            "type": {
+              "array": [
+                "u8",
+                32
+              ]
+            }
+          },
+          {
+            "name": "metadataUri",
+            "type": "string"
+          },
+          {
+            "name": "anchoredAtSlot",
+            "type": "u64"
+          },
+          {
+            "name": "bump",
+            "type": "u8"
+          }
+        ]
+      }
+    },
+    {
+      "name": "RoyaltyReceipt",
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "settlementId",
+            "type": {
+              "array": [
+                "u8",
+                32
+              ]
+            }
+          },
+          {
+            "name": "recordHash",
+            "type": {
+              "array": [
+                "u8",
+                32
+              ]
+            }
+          },
+          {
+            "name": "payer",
+            "type": "publicKey"
+          },
+          {
+            "name": "recipient",
+            "type": "publicKey"
+          },
+          {
+            "name": "amount",
+            "type": "u64"
+          },
+          {
+            "name": "settledAtSlot",
+            "type": "u64"
+          },
+          {
+            "name": "bump",
+            "type": "u8"
           }
         ]
       }
     }
   ],
   "events": [
+    {
+      "name": "CheckpointInitializedEvent",
+      "fields": [
+        {
+          "name": "upgradeAuthority",
+          "type": "publicKey",
+          "index": false
+        },
+        {
+          "name": "authority",
+          "type": "publicKey",
+          "index": false
+        },
+        {
+          "name": "slot",
+          "type": "u64",
+          "index": false
+        }
+      ]
+    },
+    {
+      "name": "AuthorityProposedEvent",
+      "fields": [
+        {
+          "name": "currentAuthority",
+          "type": "publicKey",
+          "index": false
+        },
+        {
+          "name": "pendingAuthority",
+          "type": "publicKey",
+          "index": false
+        },
+        {
+          "name": "slot",
+          "type": "u64",
+          "index": false
+        }
+      ]
+    },
+    {
+      "name": "AuthorityAcceptedEvent",
+      "fields": [
+        {
+          "name": "previousAuthority",
+          "type": "publicKey",
+          "index": false
+        },
+        {
+          "name": "newAuthority",
+          "type": "publicKey",
+          "index": false
+        },
+        {
+          "name": "slot",
+          "type": "u64",
+          "index": false
+        }
+      ]
+    },
     {
       "name": "MmrRootPostedEvent",
       "fields": [
@@ -143,8 +422,48 @@
       ]
     },
     {
+      "name": "WorkAnchoredEvent",
+      "fields": [
+        {
+          "name": "authority",
+          "type": "publicKey",
+          "index": false
+        },
+        {
+          "name": "recordHash",
+          "type": {
+            "array": [
+              "u8",
+              32
+            ]
+          },
+          "index": false
+        },
+        {
+          "name": "metadataUri",
+          "type": "string",
+          "index": false
+        },
+        {
+          "name": "slot",
+          "type": "u64",
+          "index": false
+        }
+      ]
+    },
+    {
       "name": "RoyaltySettledEvent",
       "fields": [
+        {
+          "name": "settlementId",
+          "type": {
+            "array": [
+              "u8",
+              32
+            ]
+          },
+          "index": false
+        },
         {
           "name": "recordHash",
           "type": {
@@ -213,6 +532,76 @@
       "code": 6006,
       "name": "InvalidRecipient",
       "msg": "Destinatário de royalty inválido."
+    },
+    {
+      "code": 6007,
+      "name": "UnauthorizedUpgradeAuthority",
+      "msg": "Apenas a autoridade de atualização BPF do programa pode inicializar o checkpoint MMR."
+    },
+    {
+      "code": 6008,
+      "name": "InvalidProgramData",
+      "msg": "Conta ProgramData inválida para o programa arkhe_verify."
+    },
+    {
+      "code": 6009,
+      "name": "InvalidAuthority",
+      "msg": "Chave pública de autoridade inválida."
+    },
+    {
+      "code": 6010,
+      "name": "NoPendingAuthority",
+      "msg": "Nenhuma rotação de autoridade pendente foi proposta."
+    },
+    {
+      "code": 6011,
+      "name": "UnauthorizedPendingAuthority",
+      "msg": "Apenas a autoridade pendente proposta pode aceitar a titularidade."
+    },
+    {
+      "code": 6012,
+      "name": "InvalidSettlementId",
+      "msg": "Identificador de liquidação inválido: não pode ser nulo."
+    },
+    {
+      "code": 6013,
+      "name": "VoucherExpired",
+      "msg": "Voucher de liquidação expirado para o slot atual."
+    },
+    {
+      "code": 6014,
+      "name": "InvalidInstructionsSysvar",
+      "msg": "Conta sysvar de instruções Solana inválida."
+    },
+    {
+      "code": 6015,
+      "name": "MissingVoucherSignature",
+      "msg": "Instrução Ed25519 de verificação de assinatura do voucher ausente."
+    },
+    {
+      "code": 6016,
+      "name": "InvalidVoucherSignature",
+      "msg": "Assinatura Ed25519 do voucher de liquidação inválida ou não autorizada."
+    },
+    {
+      "code": 6017,
+      "name": "EmptyMetadataUri",
+      "msg": "A URI de metadados C2PA não pode estar vazia."
+    },
+    {
+      "code": 6018,
+      "name": "MetadataUriTooLong",
+      "msg": "A URI de metadados C2PA excede o limite máximo de 200 bytes UTF-8."
+    },
+    {
+      "code": 6019,
+      "name": "InvalidMetadataUri",
+      "msg": "A URI de metadados C2PA contém caracteres de controle inválidos."
+    },
+    {
+      "code": 6020,
+      "name": "UnauthorizedRecipient",
+      "msg": "O destinatário do royalty deve corresponder à autoridade registrada da obra."
     }
   ]
 }
