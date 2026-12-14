@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { useWallet } from '@solana/wallet-adapter-react';
 import {
@@ -15,6 +15,7 @@ import {
 import { useSolanaWorkspace } from '../solana/SolanaWorkspaceContext';
 import { getSolanaExplorerUrl, truncateAddress } from '../solana/config';
 import { ActivityFeedPanel } from '../components/ActivityFeedPanel';
+import { IconActionButton, IconActionLink } from '../components/IconAction';
 import { ConnectWalletBanner, RpcErrorBanner } from '../components/WalletPromptBanner';
 
 function WorkRowSkeleton() {
@@ -39,14 +40,30 @@ export default function CreatorDashboard() {
   const { mode, works, isLoadingWorks, worksError, refreshWorks, network, programId } =
     useSolanaWorkspace();
   const [copiedValue, setCopiedValue] = useState<string | null>(null);
+  const [copyAnnouncement, setCopyAnnouncement] = useState('');
+  const copyTimerRef = useRef<number | null>(null);
   const isDemo = mode === 'demo';
 
-  const handleCopy = async (value: string) => {
+  useEffect(() => {
+    return () => {
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current);
+      }
+    };
+  }, []);
+
+  const handleCopy = async (value: string, announcement: string) => {
     try {
       await navigator.clipboard.writeText(value);
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current);
+      }
       setCopiedValue(value);
-      window.setTimeout(() => {
+      setCopyAnnouncement(announcement);
+      copyTimerRef.current = window.setTimeout(() => {
         setCopiedValue((prev) => (prev === value ? null : prev));
+        setCopyAnnouncement('');
+        copyTimerRef.current = null;
       }, 1800);
     } catch {
       // Ignore clipboard failures in restricted contexts
@@ -55,6 +72,9 @@ export default function CreatorDashboard() {
 
   return (
     <div className="flex flex-col lg:flex-row gap-5 items-start">
+      <div role="status" aria-live="polite" aria-atomic="true" className="sr-only">
+        {copyAnnouncement}
+      </div>
       {/* Left Column (65% width): Obras Ancoradas na Solana */}
       <section className="w-full lg:w-[65%] flex flex-col gap-4 min-w-0">
         {/* Section Header & Actions */}
@@ -85,7 +105,7 @@ export default function CreatorDashboard() {
           <div className="flex flex-wrap items-center gap-2.5 shrink-0">
             <Link
               to="/royalties"
-              className="px-3.5 py-2 rounded-lg bg-surface-container border border-outline-variant hover:border-outline text-on-surface text-xs font-medium transition-colors duration-150 inline-flex items-center gap-1.5"
+              className="px-3.5 py-2 rounded-lg bg-surface-container border border-outline-interactive hover:border-outline text-on-surface text-xs font-medium transition-colors duration-150 inline-flex items-center gap-1.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-tertiary focus-visible:ring-offset-2 focus-visible:ring-offset-surface-container-low"
             >
               <Banknote className="w-4 h-4 text-secondary-fixed" />
               <span>Liquidar Royalty</span>
@@ -142,7 +162,7 @@ export default function CreatorDashboard() {
               </Link>
               <Link
                 to="/wormgraph"
-                className="px-4 py-2 rounded-lg bg-surface-container border border-outline-variant hover:border-outline text-on-surface text-xs font-medium transition-colors inline-flex items-center gap-1.5"
+                className="px-4 py-2 rounded-lg bg-surface-container border border-outline-interactive hover:border-outline text-on-surface text-xs font-medium transition-colors inline-flex items-center gap-1.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-tertiary focus-visible:ring-offset-2 focus-visible:ring-offset-surface-container-low"
               >
                 <FileCheck2 className="w-4 h-4 text-tertiary" />
                 <span>Explorar WormGraph</span>
@@ -190,18 +210,25 @@ export default function CreatorDashboard() {
                             <code className="font-code-sm tabular-nums text-tertiary">
                               {shortHash}
                             </code>
-                            <button
-                              type="button"
-                              onClick={() => void handleCopy(work.recordHashHex)}
-                              className="text-on-surface-variant hover:text-on-surface transition-colors"
+                            <IconActionButton
+                              onClick={() =>
+                                void handleCopy(
+                                  work.recordHashHex,
+                                  `Hash BLAKE3 de ${displayTitle} copiado para a área de transferência.`
+                                )
+                              }
+                              aria-label="Copiar hash BLAKE3"
                               title="Copiar hash BLAKE3"
                             >
                               {copiedValue === work.recordHashHex ? (
-                                <Check className="w-3.5 h-3.5 text-secondary-fixed" />
+                                <Check
+                                  className="w-3.5 h-3.5 text-secondary-fixed"
+                                  aria-hidden="true"
+                                />
                               ) : (
-                                <Copy className="w-3.5 h-3.5" />
+                                <Copy className="w-3.5 h-3.5" aria-hidden="true" />
                               )}
-                            </button>
+                            </IconActionButton>
                           </div>
                           {work.isDemo && work.royaltyPercent !== undefined ? (
                             <div className="font-code-sm text-xs text-on-surface-variant">
@@ -213,27 +240,34 @@ export default function CreatorDashboard() {
                               <code className="font-code-sm tabular-nums text-on-surface">
                                 {truncateAddress(work.signature, 10, 8)}
                               </code>
-                              <button
-                                type="button"
-                                onClick={() => void handleCopy(work.signature)}
-                                className="text-on-surface-variant hover:text-on-surface transition-colors"
+                              <IconActionButton
+                                onClick={() =>
+                                  void handleCopy(
+                                    work.signature,
+                                    `Assinatura da transação de ${displayTitle} copiada para a área de transferência.`
+                                  )
+                                }
+                                aria-label="Copiar assinatura da transação"
                                 title="Copiar assinatura da transação"
                               >
                                 {copiedValue === work.signature ? (
-                                  <Check className="w-3.5 h-3.5 text-secondary-fixed" />
+                                  <Check
+                                    className="w-3.5 h-3.5 text-secondary-fixed"
+                                    aria-hidden="true"
+                                  />
                                 ) : (
-                                  <Copy className="w-3.5 h-3.5" />
+                                  <Copy className="w-3.5 h-3.5" aria-hidden="true" />
                                 )}
-                              </button>
-                              <a
+                              </IconActionButton>
+                              <IconActionLink
                                 href={getSolanaExplorerUrl('tx', work.signature, network)}
-                                target="_blank"
-                                rel="noopener noreferrer"
-                                className="text-on-surface-variant hover:text-tertiary transition-colors"
+                                external
+                                className="hover:text-tertiary"
+                                aria-label="Abrir transação no Solana Explorer"
                                 title="Abrir transação no Solana Explorer"
                               >
-                                <ExternalLink className="w-3.5 h-3.5" />
-                              </a>
+                                <ExternalLink className="w-3.5 h-3.5" aria-hidden="true" />
+                              </IconActionLink>
                             </div>
                           )}
                         </div>
@@ -242,7 +276,7 @@ export default function CreatorDashboard() {
 
                     <Link
                       to={`/wormgraph?sig=${encodeURIComponent(work.signature)}`}
-                      className="shrink-0 px-3 py-1.5 rounded-lg bg-surface-container border border-outline-variant hover:border-tertiary text-on-surface hover:text-tertiary text-xs font-medium transition-colors duration-150 inline-flex items-center gap-1.5 self-start whitespace-nowrap"
+                      className="shrink-0 px-3 py-1.5 rounded-lg bg-surface-container border border-outline-interactive hover:border-tertiary text-on-surface hover:text-tertiary text-xs font-medium transition-colors duration-150 inline-flex items-center gap-1.5 self-start whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-tertiary focus-visible:ring-offset-2 focus-visible:ring-offset-surface-container-low"
                     >
                       <FileCheck2 className="w-4 h-4" />
                       <span>Verificar Inclusão</span>

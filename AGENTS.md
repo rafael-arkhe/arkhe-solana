@@ -86,17 +86,24 @@ cargo clippy --workspace -- -D warnings
 cargo fmt --all --check
 ```
 
-### Python e TypeScript/Node (`ptbr-guard`, `pt-br-localization` e `python-ruff`)
+### Python (Ruff em toda a árvore e workflow reutilizável)
 
-Workflows de CI: job `ptbr-guard` em `.github/workflows/ptbr-governance.yml` (fixado em `ptbr-guard-v1.3.0`), job `pt-br-localization` em `.github/workflows/ci.yml` e job `python-ruff` em `.github/workflows/python-ruff.yml` (fixado por SHA em `rafael-arkhe/arkhe/.github/workflows/reusable-python-ruff.yml`, com configuração canônica em `ruff.toml`). Os hooks `ruff-check` e `ruff-format` em `.pre-commit-config.yaml` validam todos os arquivos `.py` em stage.
+Workflows de CI: job `python-ruff` em `.github/workflows/python-lint.yml` (toda a árvore) e job `python-ruff` em `.github/workflows/python-ruff.yml` (fixado por SHA em `rafael-arkhe/arkhe/.github/workflows/reusable-python-ruff.yml`, com configuração canônica na raiz em `ruff.toml`, mirando Python 3.10). Os hooks `ruff-check` e `ruff-format` em `.pre-commit-config.yaml` validam todos os arquivos `.py` em stage.
 
 ```bash
 pip install ruff==0.17.6
-ruff check <caminho.py>
-ruff format --check <caminho.py>
+ruff check .
+ruff format --check .
 python3 ../arkhe/tools/scripts/ruff_diff_check.py --base origin/main --head HEAD
 pre-commit validate-config
 pre-commit run ruff-check --files <caminho.py>
+```
+
+### Python e TypeScript/Node (`ptbr-guard` e `pt-br-localization`)
+
+Workflows de CI: job `ptbr-guard` em `.github/workflows/ptbr-governance.yml` (fixado em `ptbr-guard-v1.3.0`) e job `pt-br-localization` em `.github/workflows/ci.yml`.
+
+```bash
 python3 scripts/check_pt_br_locale.py
 node scripts/check-pt-br-localization.mjs
 ```
