@@ -1,7 +1,7 @@
 import type { AnchorHTMLAttributes, ButtonHTMLAttributes, ReactNode } from 'react';
 
 const ICON_ACTION_BASE_CLASS =
-  'inline-flex items-center justify-center min-w-6 min-h-6 w-6 h-6 rounded-md text-on-surface-variant hover:text-on-surface hover:bg-surface-container-high/60 transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-tertiary focus-visible:ring-offset-1 focus-visible:ring-offset-surface-container-low shrink-0';
+  'inline-flex items-center justify-center min-w-6 min-h-6 p-1.5 rounded-md text-on-surface-variant hover:text-on-surface hover:bg-surface-container-high/60 transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-tertiary focus-visible:ring-offset-1 focus-visible:ring-offset-surface-container-low shrink-0';
 
 export interface IconActionButtonProps
   extends Omit<ButtonHTMLAttributes<HTMLButtonElement>, 'aria-label'> {
@@ -17,7 +17,7 @@ export function IconActionButton({
   'aria-label': ariaLabel,
   title,
   type = 'button',
-  className,
+  className = '',
   children,
   ...rest
 }: IconActionButtonProps) {
@@ -26,7 +26,7 @@ export function IconActionButton({
       type={type}
       aria-label={ariaLabel}
       title={title ?? ariaLabel}
-      className={[ICON_ACTION_BASE_CLASS, className ?? ''].join(' ').trim()}
+      className={`${ICON_ACTION_BASE_CLASS} ${className}`.trim()}
       {...rest}
     >
       {children}
@@ -36,6 +36,7 @@ export function IconActionButton({
 
 export interface IconActionLinkProps
   extends Omit<AnchorHTMLAttributes<HTMLAnchorElement>, 'aria-label'> {
+  href: string;
   'aria-label': string;
   external?: boolean;
   children: ReactNode;
@@ -46,12 +47,13 @@ export interface IconActionLinkProps
  * (WCAG 2.2 SC 2.5.8 / Technique C42) and explicit accessible name (ARIA14).
  */
 export function IconActionLink({
+  href,
   'aria-label': ariaLabel,
   title,
   external = false,
   target,
   rel,
-  className,
+  className = '',
   children,
   ...rest
 }: IconActionLinkProps) {
@@ -61,11 +63,12 @@ export function IconActionLink({
 
   return (
     <a
+      href={href}
       aria-label={ariaLabel}
       title={title ?? ariaLabel}
       target={resolvedTarget}
       rel={resolvedRel}
-      className={[ICON_ACTION_BASE_CLASS, className ?? ''].join(' ').trim()}
+      className={`${ICON_ACTION_BASE_CLASS} ${className}`.trim()}
       {...rest}
     >
       {children}

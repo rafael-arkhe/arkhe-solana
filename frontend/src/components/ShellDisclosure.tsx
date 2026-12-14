@@ -1,9 +1,12 @@
 import {
   createContext,
+  forwardRef,
   useContext,
   useEffect,
   useId,
   useRef,
+  type ButtonHTMLAttributes,
+  type HTMLAttributes,
   type ReactNode,
 } from 'react';
 import {
@@ -16,6 +19,7 @@ interface ShellDisclosureContextValue {
   open: boolean;
   close: () => void;
   buttonId: string;
+  panelId?: string;
 }
 
 const ShellDisclosureContext = createContext<ShellDisclosureContextValue | null>(null);
@@ -25,12 +29,14 @@ function ShellDisclosureController({
   close,
   resetKey,
   buttonId,
+  panelId,
   children,
 }: {
   open: boolean;
   close: () => void;
   resetKey?: string;
   buttonId: string;
+  panelId?: string;
   children: ReactNode;
 }) {
   const prevResetKeyRef = useRef(resetKey);
@@ -62,13 +68,15 @@ function ShellDisclosureController({
   }, [open, close, buttonId]);
 
   return (
-    <ShellDisclosureContext.Provider value={{ open, close, buttonId }}>
+    <ShellDisclosureContext.Provider value={{ open, close, buttonId, panelId }}>
       {children}
     </ShellDisclosureContext.Provider>
   );
 }
 
 export interface ShellDisclosureProps {
+  defaultOpen?: boolean;
+  panelId?: string;
   resetKey?: string;
   children: ReactNode;
 }
@@ -79,17 +87,23 @@ export interface ShellDisclosureProps {
  * button and the disclosure panel, closes cleanly on route change (resetKey),
  * and restores focus to the toggle button when dismissed with Escape.
  */
-export function ShellDisclosure({ resetKey, children }: ShellDisclosureProps) {
+export function ShellDisclosure({
+  defaultOpen = false,
+  panelId,
+  resetKey,
+  children,
+}: ShellDisclosureProps) {
   const buttonId = useId();
 
   return (
-    <Disclosure>
+    <Disclosure defaultOpen={defaultOpen}>
       {({ open, close }) => (
         <ShellDisclosureController
           open={open}
           close={close}
           resetKey={resetKey}
           buttonId={buttonId}
+          panelId={panelId}
         >
           {children}
         </ShellDisclosureController>
@@ -97,6 +111,14 @@ export function ShellDisclosure({ resetKey, children }: ShellDisclosureProps) {
     </Disclosure>
   );
 }
+
+const DisclosureTriggerButton = forwardRef<
+  HTMLButtonElement,
+  ButtonHTMLAttributes<HTMLButtonElement>
+>(function DisclosureTriggerButton({ 'aria-controls': ariaControls, ...props }, ref) {
+  const ctx = useContext(ShellDisclosureContext);
+  return <button ref={ref} {...props} aria-controls={ariaControls ?? ctx?.panelId} />;
+});
 
 export interface ShellDisclosureButtonProps {
   openLabel: string;
@@ -118,6 +140,7 @@ export function ShellDisclosureButton({
 
   return (
     <DisclosureButton
+      as={DisclosureTriggerButton}
       id={ctx.buttonId}
       type="button"
       aria-label={ctx.open ? closeLabel : openLabel}
@@ -132,6 +155,12 @@ export function ShellDisclosureButton({
     </DisclosureButton>
   );
 }
+
+const DisclosureNavPanel = forwardRef<HTMLElement, HTMLAttributes<HTMLElement>>(
+  function DisclosureNavPanel({ id, 'aria-label': ariaLabel, ...props }, ref) {
+    return <nav ref={ref} id={id} aria-label={ariaLabel} {...props} />;
+  }
+);
 
 export interface ShellDisclosurePanelProps {
   ariaLabel: string;
@@ -150,7 +179,12 @@ export function ShellDisclosurePanel({
   }
 
   return (
-    <DisclosurePanel as="nav" aria-label={ariaLabel} className={className}>
+    <DisclosurePanel
+      as={DisclosureNavPanel}
+      id={ctx.panelId}
+      aria-label={ariaLabel}
+      className={className}
+    >
       {children(ctx.close)}
     </DisclosurePanel>
   );

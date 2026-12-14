@@ -60,13 +60,13 @@ describe('CreatorDashboard IconAction accessibility', () => {
     );
 
     const copyHashBtn = screen.getByRole('button', {
-      name: 'Copiar hash BLAKE3 de Sinfonia C2PA #1',
+      name: 'Copiar hash BLAKE3',
     });
     const copyTxBtn = screen.getByRole('button', {
-      name: 'Copiar assinatura da transação de Sinfonia C2PA #1',
+      name: 'Copiar assinatura da transação',
     });
     const explorerLink = screen.getByRole('link', {
-      name: 'Abrir transação de Sinfonia C2PA #1 no Solana Explorer',
+      name: 'Abrir transação no Solana Explorer',
     });
 
     for (const control of [copyHashBtn, copyTxBtn, explorerLink]) {
@@ -93,7 +93,7 @@ describe('CreatorDashboard IconAction accessibility', () => {
     expect(liveRegion.textContent).toBe('');
 
     await user.click(
-      screen.getByRole('button', { name: 'Copiar hash BLAKE3 de Sinfonia C2PA #1' })
+      screen.getByRole('button', { name: 'Copiar hash BLAKE3' })
     );
     expect(writeTextSpy).toHaveBeenCalledWith(SAMPLE_HASH);
     await waitFor(() => {
@@ -101,7 +101,7 @@ describe('CreatorDashboard IconAction accessibility', () => {
     });
 
     await user.click(
-      screen.getByRole('button', { name: 'Copiar assinatura da transação de Sinfonia C2PA #1' })
+      screen.getByRole('button', { name: 'Copiar assinatura da transação' })
     );
     expect(writeTextSpy).toHaveBeenCalledWith(SAMPLE_SIG);
     await waitFor(() => {

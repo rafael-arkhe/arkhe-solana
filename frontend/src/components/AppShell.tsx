@@ -27,7 +27,11 @@ const NAV_ROUTES: NavRoute[] = [
   { to: '/benchmark', label: 'Benchmark' },
 ];
 
-export function AppShell() {
+export interface AppShellProps {
+  defaultMobileNavOpen?: boolean;
+}
+
+export function AppShell({ defaultMobileNavOpen = false }: AppShellProps = {}) {
   const { network, networkOption, setNetwork, telemetry, balanceSol } = useSolanaWorkspace();
   const { connected } = useWallet();
   const location = useLocation();
@@ -64,12 +68,16 @@ export function AppShell() {
         onClick={() => {
           mainRef.current?.focus();
         }}
-        className="sr-only focus:not-sr-only focus:fixed focus:top-3 focus:left-3 focus:z-[60] focus:px-4 focus:py-2 focus:rounded-lg focus:bg-primary-container focus:text-on-primary-container focus:text-sm focus:font-medium focus:shadow-lg focus:outline-none focus:ring-2 focus:ring-tertiary"
+        className="sr-only focus:not-sr-only focus:fixed focus:top-3 focus:left-4 focus:z-[60] focus:px-4 focus:py-2 focus:rounded-lg focus:bg-primary-container focus:text-on-primary-container focus:text-sm focus:font-medium focus:shadow-lg focus:outline-none focus:ring-2 focus:ring-tertiary focus:ring-offset-2 focus:ring-offset-surface"
       >
         Pular para o conteúdo principal
       </a>
 
-      <ShellDisclosure resetKey={location.pathname}>
+      <ShellDisclosure
+        defaultOpen={defaultMobileNavOpen}
+        panelId="mobile-nav-drawer"
+        resetKey={location.pathname}
+      >
         {/* Shared Top Navigation Bar */}
         <header className="fixed top-0 left-0 right-0 z-50 h-16 bg-surface-container/95 backdrop-blur-md border-b border-outline-variant/40 px-4 sm:px-6 flex items-center justify-between gap-3">
           {/* Left: Brand & Horizontal Route Links */}

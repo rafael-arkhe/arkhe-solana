@@ -55,11 +55,11 @@ export default function CreatorDashboard() {
   const handleCopy = async (value: string, announcement: string) => {
     try {
       await navigator.clipboard.writeText(value);
-      setCopiedValue(value);
-      setCopyAnnouncement(announcement);
       if (copyTimerRef.current !== null) {
         window.clearTimeout(copyTimerRef.current);
       }
+      setCopiedValue(value);
+      setCopyAnnouncement(announcement);
       copyTimerRef.current = window.setTimeout(() => {
         setCopiedValue((prev) => (prev === value ? null : prev));
         setCopyAnnouncement('');
@@ -105,7 +105,7 @@ export default function CreatorDashboard() {
           <div className="flex flex-wrap items-center gap-2.5 shrink-0">
             <Link
               to="/royalties"
-              className="px-3.5 py-2 rounded-lg bg-surface-container border border-outline-variant hover:border-outline text-on-surface text-xs font-medium transition-colors duration-150 inline-flex items-center gap-1.5"
+              className="px-3.5 py-2 rounded-lg bg-surface-container border border-outline-interactive hover:border-outline text-on-surface text-xs font-medium transition-colors duration-150 inline-flex items-center gap-1.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-tertiary focus-visible:ring-offset-2 focus-visible:ring-offset-surface-container-low"
             >
               <Banknote className="w-4 h-4 text-secondary-fixed" />
               <span>Liquidar Royalty</span>
@@ -162,7 +162,7 @@ export default function CreatorDashboard() {
               </Link>
               <Link
                 to="/wormgraph"
-                className="px-4 py-2 rounded-lg bg-surface-container border border-outline-variant hover:border-outline text-on-surface text-xs font-medium transition-colors inline-flex items-center gap-1.5"
+                className="px-4 py-2 rounded-lg bg-surface-container border border-outline-interactive hover:border-outline text-on-surface text-xs font-medium transition-colors inline-flex items-center gap-1.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-tertiary focus-visible:ring-offset-2 focus-visible:ring-offset-surface-container-low"
               >
                 <FileCheck2 className="w-4 h-4 text-tertiary" />
                 <span>Explorar WormGraph</span>
@@ -217,7 +217,7 @@ export default function CreatorDashboard() {
                                   `Hash BLAKE3 de ${displayTitle} copiado para a área de transferência.`
                                 )
                               }
-                              aria-label={`Copiar hash BLAKE3 de ${displayTitle}`}
+                              aria-label="Copiar hash BLAKE3"
                               title="Copiar hash BLAKE3"
                             >
                               {copiedValue === work.recordHashHex ? (
@@ -247,7 +247,7 @@ export default function CreatorDashboard() {
                                     `Assinatura da transação de ${displayTitle} copiada para a área de transferência.`
                                   )
                                 }
-                                aria-label={`Copiar assinatura da transação de ${displayTitle}`}
+                                aria-label="Copiar assinatura da transação"
                                 title="Copiar assinatura da transação"
                               >
                                 {copiedValue === work.signature ? (
@@ -263,7 +263,7 @@ export default function CreatorDashboard() {
                                 href={getSolanaExplorerUrl('tx', work.signature, network)}
                                 external
                                 className="hover:text-tertiary"
-                                aria-label={`Abrir transação de ${displayTitle} no Solana Explorer`}
+                                aria-label="Abrir transação no Solana Explorer"
                                 title="Abrir transação no Solana Explorer"
                               >
                                 <ExternalLink className="w-3.5 h-3.5" aria-hidden="true" />
@@ -276,7 +276,7 @@ export default function CreatorDashboard() {
 
                     <Link
                       to={`/wormgraph?sig=${encodeURIComponent(work.signature)}`}
-                      className="shrink-0 px-3 py-1.5 rounded-lg bg-surface-container border border-outline-variant hover:border-tertiary text-on-surface hover:text-tertiary text-xs font-medium transition-colors duration-150 inline-flex items-center gap-1.5 self-start whitespace-nowrap"
+                      className="shrink-0 px-3 py-1.5 rounded-lg bg-surface-container border border-outline-interactive hover:border-tertiary text-on-surface hover:text-tertiary text-xs font-medium transition-colors duration-150 inline-flex items-center gap-1.5 self-start whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-tertiary focus-visible:ring-offset-2 focus-visible:ring-offset-surface-container-low"
                     >
                       <FileCheck2 className="w-4 h-4" />
                       <span>Verificar Inclusão</span>
