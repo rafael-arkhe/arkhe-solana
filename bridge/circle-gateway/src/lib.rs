@@ -2,12 +2,20 @@
 
 pub mod client;
 pub mod error;
+pub mod postgres_store;
 pub mod relayer;
+pub mod solana_rpc;
 pub mod types;
 
 pub use client::{AttestationProvider, CircleIrisClient};
 pub use error::CctpError;
+pub use postgres_store::PostgresNonceStore;
 pub use relayer::{CctpRelayer, InMemoryNonceStore, SettlementNonceStore, SolanaSettlementPort};
+pub use solana_rpc::{
+    build_signed_legacy_transaction, decode_pubkey_32, encode_receive_message_instruction,
+    receive_message_discriminator, SolanaAccountMeta, SolanaRpcSettlementConfig,
+    SolanaRpcSettlementPort, DEFAULT_SOLANA_CCTP_MESSAGE_TRANSMITTER_PROGRAM,
+};
 pub use types::{
     deterministic_settlement_nonce, validate_splits, CctpBurnEvent, CctpBurnRequest, CctpDomain,
     CctpGatewayConfig, CctpSettlementReceipt, CircleAttestation, RoyaltySplit,

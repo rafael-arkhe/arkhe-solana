@@ -1,5 +1,6 @@
 const { expect } = require("chai");
 const { ethers } = require("hardhat");
+const { deployWormholeNttPaused } = require("../scripts/deploy-wormhole-ntt");
 
 describe("Wormhole NTT ArkheRoyaltyGateway", function () {
   const SOLANA_CHAIN_ID = 1;
@@ -126,5 +127,57 @@ describe("Wormhole NTT ArkheRoyaltyGateway", function () {
         .connect(relayer)
         .verifyAndCompleteSettlement(invalidQuorumVm, WORK_ID, PROVENANCE_HASH)
     ).to.be.revertedWithCustomError(gateway, "InvalidVaa");
+  });
+
+  it("deploys paused via deployWormholeNttPaused and reverts settlement until Phase 2", async function () {
+    const { admin, sender, relayer, creator, token, nttManager, wormhole } = await deployFixture();
+
+    const pausedGateway = await deployWormholeNttPaused({
+      ethers,
+      adminSigner: admin,
+      tokenAddress: await token.getAddress(),
+      nttManagerAddress: await nttManager.getAddress(),
+      wormholeCoreAddress: await wormhole.getAddress(),
+      initialMode: 0,
+    });
+
+    expect(await pausedGateway.paused()).to.equal(true);
+
+    const RELAYER_ROLE = await pausedGateway.RELAYER_ROLE();
+    await pausedGateway.connect(admin).grantRole(RELAYER_ROLE, relayer.address);
+    await pausedGateway.connect(admin).setTrustedEmitter(SOLANA_CHAIN_ID, TRUSTED_EMITTER);
+
+    const payload = ethers.AbiCoder.defaultAbiCoder().encode(
+      ["bytes32", "bytes32", "uint256", "address"],
+      [WORK_ID, PROVENANCE_HASH, 1_000_000_000n, creator.address]
+    );
+    const encodedVm = await wormhole.encodeMockVm(
+      SOLANA_CHAIN_ID,
+      TRUSTED_EMITTER,
+      10n,
+      payload,
+      true
+    );
+
+    await expect(
+      pausedGateway
+        .connect(relayer)
+        .verifyAndCompleteSettlement(encodedVm, WORK_ID, PROVENANCE_HASH)
+    ).to.be.revertedWithCustomError(pausedGateway, "EnforcedPause");
+
+    await token.connect(sender).approve(await pausedGateway.getAddress(), 1_000_000_000n);
+    await expect(
+      pausedGateway
+        .connect(sender)
+        .bridgeRoyaltyTokens(
+          WORK_ID,
+          PROVENANCE_HASH,
+          1_000_000_000n,
+          SOLANA_CHAIN_ID,
+          SOLANA_RECIPIENT,
+          false,
+          ethers.keccak256(ethers.toUtf8Bytes("paused-ntt-nonce"))
+        )
+    ).to.be.revertedWithCustomError(pausedGateway, "EnforcedPause");
   });
 });

@@ -6,15 +6,27 @@ description = "Circle CCTP cross-chain USDC royalty settlement client and idempo
 
 [dependencies]
 async-trait = "0.1"
+base64 = "0.22"
+bs58 = "0.5"
 chrono = { version = "0.4", features = ["serde"] }
+ed25519-dalek = { version = "2", default-features = false, features = ["fast"] }
 hex = "0.4"
 reqwest = { version = "0.12", default-features = true, features = ["json"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.10"
+sqlx = { version = "0.8", default-features = false, features = [
+    "runtime-tokio-native-tls",
+    "postgres",
+    "chrono",
+] }
 thiserror = "2"
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "sync", "time"] }
 tracing = "0.1"
+
+[dev-dependencies]
+axum = "0.8.9"
+postgresql_embedded = { version = "0.21", features = ["tokio"] }
 
 [lints.rust]
 unsafe_code = "forbid"

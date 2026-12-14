@@ -7,7 +7,7 @@ import {ReentrancyGuard} from "@openzeppelin/contracts/utils/ReentrancyGuard.sol
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {SafeERC20} from "@openzeppelin/contracts/token/ERC20/utils/SafeERC20.sol";
 
-/// @notice Minimal Circle CCTP TokenMessenger interface for USDC burn-and-mint transfers.
+/// @notice Minimal Circle CCTP TokenMessenger interface for USDC burn-and-mint transfers (V1 + V2 hooks).
 interface ITokenMessenger {
     function depositForBurn(
         uint256 amount,
@@ -22,6 +22,17 @@ interface ITokenMessenger {
         bytes32 mintRecipient,
         address burnToken,
         bytes32 destinationCaller
+    ) external returns (uint64 nonce);
+
+    function depositForBurnWithHook(
+        uint256 amount,
+        uint32 destinationDomain,
+        bytes32 mintRecipient,
+        address burnToken,
+        bytes32 destinationCaller,
+        uint256 maxFee,
+        uint32 minFinalityThreshold,
+        bytes calldata hookData
     ) external returns (uint64 nonce);
 }
 
@@ -49,6 +60,18 @@ contract ArkheRoyaltyGateway is AccessControl, Pausable, ReentrancyGuard {
 
     /// @notice Circle CCTP Solana destination domain identifier (domain 5).
     uint32 public constant SOLANA_CCTP_DOMAIN = 5;
+
+    /// @notice Circle CCTP V2 message and burn message version identifier.
+    uint32 public constant CCTP_V2_VERSION = 1;
+
+    /// @notice Domain-separation tag for Arkhe provenance hook data carried in CCTP V2 BurnMessage.
+    bytes32 public constant ARKHE_CCTP_HOOK_TAG = keccak256("ARKHE_CCTP_HOOK_V2");
+
+    uint256 private constant CCTP_V2_MESSAGE_HEADER_LEN = 148;
+    uint256 private constant CCTP_V2_BURN_BODY_HEADER_LEN = 228;
+    uint256 private constant CCTP_V2_HOOK_OFFSET =
+        CCTP_V2_MESSAGE_HEADER_LEN + CCTP_V2_BURN_BODY_HEADER_LEN;
+    uint256 private constant ARKHE_CCTP_HOOK_DATA_LEN = 128;
 
     struct RoyaltySplit {
         bytes32 recipient;
@@ -106,6 +129,11 @@ contract ArkheRoyaltyGateway is AccessControl, Pausable, ReentrancyGuard {
     error InvalidSplitRecipient(uint256 index);
     error InvalidSplitBps(uint256 totalBps);
     error CctpMessageReceiveFailed();
+    error InvalidCctpMessage();
+    error InvalidCctpHookData();
+    error SourceDomainMismatch(uint32 messageDomain, uint32 expectedDomain);
+    error SourceNonceMismatch(bytes32 messageNonce, uint64 expectedNonce);
+    error ProvenanceMetadataMismatch(bytes32 expectedWorkId, bytes32 expectedProvenanceHash);
 
     event RoyaltySettledViaCCTP(
         bytes32 indexed settlementId,
@@ -209,22 +237,17 @@ contract ArkheRoyaltyGateway is AccessControl, Pausable, ReentrancyGuard {
         usdc.safeTransferFrom(msg.sender, address(this), amount);
         usdc.forceApprove(address(tokenMessenger), amount);
 
-        if (destinationCaller == bytes32(0)) {
-            cctpNonce = tokenMessenger.depositForBurn(
-                amount,
-                destinationDomain,
-                mintRecipient,
-                address(usdc)
-            );
-        } else {
-            cctpNonce = tokenMessenger.depositForBurnWithCaller(
-                amount,
-                destinationDomain,
-                mintRecipient,
-                address(usdc),
-                destinationCaller
-            );
-        }
+        bytes memory hookData = encodeCctpHookData(workId, provenanceHash, splitsHash);
+        cctpNonce = tokenMessenger.depositForBurnWithHook(
+            amount,
+            destinationDomain,
+            mintRecipient,
+            address(usdc),
+            destinationCaller,
+            0,
+            0,
+            hookData
+        );
 
         settlements[settlementId] = SettlementRecord({
             settlementId: settlementId,
@@ -256,6 +279,8 @@ contract ArkheRoyaltyGateway is AccessControl, Pausable, ReentrancyGuard {
 
     /// @notice Completes an inbound Circle CCTP royalty settlement after Circle attestation verification.
     /// @dev Restricted to RELAYER_ROLE and idempotently protected by deterministic receiptId.
+    ///      Parses and verifies sourceDomain, sourceNonce, workId, and provenanceHash directly
+    ///      from the attested CCTP V2 message and its Arkhe hook data.
     function completeRoyaltySettlement(
         bytes calldata cctpMessage,
         bytes calldata attestation,
@@ -267,6 +292,14 @@ contract ArkheRoyaltyGateway is AccessControl, Pausable, ReentrancyGuard {
     ) external nonReentrant whenNotPaused onlyRole(RELAYER_ROLE) returns (bytes32 receiptId) {
         if (workId == bytes32(0)) revert InvalidWorkId();
         if (provenanceHash == bytes32(0)) revert InvalidProvenanceHash();
+
+        _verifyCctpV2Message(
+            cctpMessage,
+            workId,
+            provenanceHash,
+            sourceDomain,
+            sourceNonce
+        );
 
         receiptId = computeReceiptId(
             workId,
@@ -304,6 +337,15 @@ contract ArkheRoyaltyGateway is AccessControl, Pausable, ReentrancyGuard {
             sourceTxHash,
             msg.sender
         );
+    }
+
+    /// @notice Encodes Arkhe provenance and split metadata into Circle CCTP V2 hook data.
+    function encodeCctpHookData(
+        bytes32 workId,
+        bytes32 provenanceHash,
+        bytes32 splitsHash
+    ) public pure returns (bytes memory) {
+        return abi.encode(ARKHE_CCTP_HOOK_TAG, workId, provenanceHash, splitsHash);
     }
 
     function computeSettlementId(
@@ -399,5 +441,56 @@ contract ArkheRoyaltyGateway is AccessControl, Pausable, ReentrancyGuard {
         if (totalBps != TOTAL_BPS) revert InvalidSplitBps(totalBps);
 
         return keccak256(abi.encode(splits));
+    }
+
+    function _verifyCctpV2Message(
+        bytes calldata cctpMessage,
+        bytes32 expectedWorkId,
+        bytes32 expectedProvenanceHash,
+        uint32 expectedSourceDomain,
+        uint64 expectedSourceNonce
+    ) internal pure {
+        if (cctpMessage.length != CCTP_V2_HOOK_OFFSET + ARKHE_CCTP_HOOK_DATA_LEN) {
+            revert InvalidCctpMessage();
+        }
+
+        uint32 messageVersion = uint32(bytes4(cctpMessage[0:4]));
+        if (messageVersion != CCTP_V2_VERSION) {
+            revert InvalidCctpMessage();
+        }
+
+        uint32 burnMessageVersion = uint32(
+            bytes4(cctpMessage[CCTP_V2_MESSAGE_HEADER_LEN:CCTP_V2_MESSAGE_HEADER_LEN + 4])
+        );
+        if (burnMessageVersion != CCTP_V2_VERSION) {
+            revert InvalidCctpMessage();
+        }
+
+        uint32 messageSourceDomain = uint32(bytes4(cctpMessage[4:8]));
+        if (messageSourceDomain != expectedSourceDomain) {
+            revert SourceDomainMismatch(messageSourceDomain, expectedSourceDomain);
+        }
+
+        bytes32 messageNonce = bytes32(cctpMessage[12:44]);
+        if (messageNonce != bytes32(uint256(expectedSourceNonce))) {
+            revert SourceNonceMismatch(messageNonce, expectedSourceNonce);
+        }
+
+        bytes calldata hookData = cctpMessage[CCTP_V2_HOOK_OFFSET:];
+        (bytes32 hookTag, bytes32 parsedWorkId, bytes32 parsedProvenanceHash, bytes32 splitsHash) =
+            abi.decode(hookData, (bytes32, bytes32, bytes32, bytes32));
+
+        if (
+            hookTag != ARKHE_CCTP_HOOK_TAG ||
+            parsedWorkId == bytes32(0) ||
+            parsedProvenanceHash == bytes32(0) ||
+            splitsHash == bytes32(0)
+        ) {
+            revert InvalidCctpHookData();
+        }
+
+        if (parsedWorkId != expectedWorkId || parsedProvenanceHash != expectedProvenanceHash) {
+            revert ProvenanceMetadataMismatch(expectedWorkId, expectedProvenanceHash);
+        }
     }
 }

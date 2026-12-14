@@ -24,13 +24,16 @@ contract MockERC20 is ERC20 {
     }
 }
 
-/// @notice Mock Circle CCTP TokenMessenger simulating burn-and-nonce issuance.
+/// @notice Mock Circle CCTP TokenMessenger simulating burn-and-nonce issuance (V1 + V2 hooks).
 contract MockTokenMessenger {
     uint64 public nextNonce = 1;
     uint256 public totalBurned;
     bytes32 public lastMintRecipient;
     bytes32 public lastDestinationCaller;
     uint32 public lastDestinationDomain;
+    uint256 public lastMaxFee;
+    uint32 public lastMinFinalityThreshold;
+    bytes public lastHookData;
 
     event BurnDeposited(
         uint64 indexed nonce,
@@ -38,6 +41,17 @@ contract MockTokenMessenger {
         uint32 destinationDomain,
         bytes32 mintRecipient,
         bytes32 destinationCaller
+    );
+
+    event BurnDepositedWithHook(
+        uint64 indexed nonce,
+        uint256 amount,
+        uint32 destinationDomain,
+        bytes32 mintRecipient,
+        bytes32 destinationCaller,
+        uint256 maxFee,
+        uint32 minFinalityThreshold,
+        bytes hookData
     );
 
     function depositForBurn(
@@ -57,6 +71,32 @@ contract MockTokenMessenger {
         bytes32 destinationCaller
     ) external returns (uint64 nonce) {
         return _burn(amount, destinationDomain, mintRecipient, burnToken, destinationCaller);
+    }
+
+    function depositForBurnWithHook(
+        uint256 amount,
+        uint32 destinationDomain,
+        bytes32 mintRecipient,
+        address burnToken,
+        bytes32 destinationCaller,
+        uint256 maxFee,
+        uint32 minFinalityThreshold,
+        bytes calldata hookData
+    ) external returns (uint64 nonce) {
+        nonce = _burn(amount, destinationDomain, mintRecipient, burnToken, destinationCaller);
+        lastMaxFee = maxFee;
+        lastMinFinalityThreshold = minFinalityThreshold;
+        lastHookData = hookData;
+        emit BurnDepositedWithHook(
+            nonce,
+            amount,
+            destinationDomain,
+            mintRecipient,
+            destinationCaller,
+            maxFee,
+            minFinalityThreshold,
+            hookData
+        );
     }
 
     function _burn(
@@ -105,7 +145,17 @@ contract MockMessageTransmitter {
         }
         usedMessages[msgHash] = true;
 
-        (address recipient, uint256 amount) = abi.decode(message, (address, uint256));
+        address recipient;
+        uint256 amount;
+        if (message.length >= 248) {
+            // CCTP V2 Message (148-byte header) + BurnMessageV2:
+            // mintRecipient at 148 + 36 = 184..216, amount at 148 + 68 = 216..248.
+            recipient = address(uint160(uint256(bytes32(message[184:216]))));
+            amount = uint256(bytes32(message[216:248]));
+        } else {
+            (recipient, amount) = abi.decode(message, (address, uint256));
+        }
+
         usdc.mint(recipient, amount);
         emit MessageReceived(msgHash, recipient, amount);
         return true;

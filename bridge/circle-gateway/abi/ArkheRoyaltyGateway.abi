@@ -90,6 +90,16 @@
   },
   {
     "inputs": [],
+    "name": "InvalidCctpHookData",
+    "type": "error"
+  },
+  {
+    "inputs": [],
+    "name": "InvalidCctpMessage",
+    "type": "error"
+  },
+  {
+    "inputs": [],
     "name": "InvalidClientNonce",
     "type": "error"
   },
@@ -145,6 +155,22 @@
     "inputs": [
       {
         "internalType": "bytes32",
+        "name": "expectedWorkId",
+        "type": "bytes32"
+      },
+      {
+        "internalType": "bytes32",
+        "name": "expectedProvenanceHash",
+        "type": "bytes32"
+      }
+    ],
+    "name": "ProvenanceMetadataMismatch",
+    "type": "error"
+  },
+  {
+    "inputs": [
+      {
+        "internalType": "bytes32",
         "name": "receiptId",
         "type": "bytes32"
       }
@@ -177,6 +203,38 @@
       }
     ],
     "name": "SettlementAlreadyProcessed",
+    "type": "error"
+  },
+  {
+    "inputs": [
+      {
+        "internalType": "uint32",
+        "name": "messageDomain",
+        "type": "uint32"
+      },
+      {
+        "internalType": "uint32",
+        "name": "expectedDomain",
+        "type": "uint32"
+      }
+    ],
+    "name": "SourceDomainMismatch",
+    "type": "error"
+  },
+  {
+    "inputs": [
+      {
+        "internalType": "bytes32",
+        "name": "messageNonce",
+        "type": "bytes32"
+      },
+      {
+        "internalType": "uint64",
+        "name": "expectedNonce",
+        "type": "uint64"
+      }
+    ],
+    "name": "SourceNonceMismatch",
     "type": "error"
   },
   {
@@ -465,6 +523,32 @@
   },
   {
     "inputs": [],
+    "name": "ARKHE_CCTP_HOOK_TAG",
+    "outputs": [
+      {
+        "internalType": "bytes32",
+        "name": "",
+        "type": "bytes32"
+      }
+    ],
+    "stateMutability": "view",
+    "type": "function"
+  },
+  {
+    "inputs": [],
+    "name": "CCTP_V2_VERSION",
+    "outputs": [
+      {
+        "internalType": "uint32",
+        "name": "",
+        "type": "uint32"
+      }
+    ],
+    "stateMutability": "view",
+    "type": "function"
+  },
+  {
+    "inputs": [],
     "name": "DEFAULT_ADMIN_ROLE",
     "outputs": [
       {
@@ -710,6 +794,35 @@
         "internalType": "bytes32",
         "name": "",
         "type": "bytes32"
+      }
+    ],
+    "stateMutability": "pure",
+    "type": "function"
+  },
+  {
+    "inputs": [
+      {
+        "internalType": "bytes32",
+        "name": "workId",
+        "type": "bytes32"
+      },
+      {
+        "internalType": "bytes32",
+        "name": "provenanceHash",
+        "type": "bytes32"
+      },
+      {
+        "internalType": "bytes32",
+        "name": "splitsHash",
+        "type": "bytes32"
+      }
+    ],
+    "name": "encodeCctpHookData",
+    "outputs": [
+      {
+        "internalType": "bytes",
+        "name": "",
+        "type": "bytes"
       }
     ],
     "stateMutability": "pure",
