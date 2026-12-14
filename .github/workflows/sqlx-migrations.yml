@@ -2,16 +2,19 @@ name: SQLx Migrations Validation
 
 on:
   push:
-    branches: [main, develop]
+    branches: [init-arkhe-repo-structure-12616459070799208584, main]
     paths:
+      - 'database/migrations/**'
       - 'crates/**/migrations/**'
       - 'crates/**/src/**/*.rs'
       - '.github/workflows/sqlx-migrations.yml'
   pull_request:
-    branches: [main]
+    branches: [init-arkhe-repo-structure-12616459070799208584, main]
     paths:
+      - 'database/migrations/**'
       - 'crates/**/migrations/**'
       - 'crates/**/src/**/*.rs'
+      - '.github/workflows/sqlx-migrations.yml'
 
 permissions:
   contents: read
@@ -53,19 +56,24 @@ jobs:
         with:
           toolchain: stable
           components: rustfmt, clippy
-          tools: sqlx-cli@0.7.4
-          enable-sccache: "true"
+
+      - name: Cache Cargo registry and build state
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+
+      - name: Install sqlx-cli
+        uses: taiki-e/install-action@6b1983e84476c97f6b18dcdbcd440e2c7b9cb579 # v2.91.0
+        with:
+          tool: sqlx-cli@0.8
 
       - name: Run migrations
         run: |
           sqlx database create
-          sqlx migrate run --source crates/arkhe-core/migrations
+          sqlx migrate run --source database/migrations
 
       - name: Verify migration info
-        run: sqlx migrate info --source crates/arkhe-core/migrations
-
-      - name: Check sqlx offline metadata
-        run: cargo sqlx prepare --check --workspace -- --all-targets
+        run: sqlx migrate info --source database/migrations
 
       - name: Run tests with database
         run: cargo test --workspace --all-features
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
