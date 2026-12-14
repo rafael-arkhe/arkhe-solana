@@ -6,7 +6,7 @@
 /* MENU LATERAL - CSS */
 
 .body-principal{
-    font-family: 'Inter', sans-serif;
+    font-family: system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
     max-width: 100%;
     border-radius: 8px;
 }
