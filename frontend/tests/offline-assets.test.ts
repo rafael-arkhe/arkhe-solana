@@ -41,9 +41,7 @@ describe('arkhe-solana frontend offline assets, typography, and CSP guardrails',
 
     expect(indexCss).not.toMatch(/fonts\.googleapis\.com/i);
     expect(indexCss).not.toMatch(/fonts\.gstatic\.com/i);
-    expect(indexCss).toMatch(/@import\s+['"]@fontsource-variable\/inter['"];/);
-    expect(indexCss).toMatch(/@import\s+['"]@fontsource-variable\/space-grotesk['"];/);
-    expect(indexCss).toMatch(/@import\s+['"]@fontsource-variable\/jetbrains-mono['"];/);
+    expect(mainTsx).toMatch(/import\s+['"]@arkhe\/offline-web-policy\/fonts\/solana\.css['"];/);
   });
 
   it('removes @vercel/analytics from dependencies and runtime entrypoint', () => {
@@ -52,9 +50,7 @@ describe('arkhe-solana frontend offline assets, typography, and CSP guardrails',
     expect(mainTsx).not.toMatch(/@vercel\/analytics/i);
     expect(mainTsx).not.toMatch(/<Analytics\b/);
 
-    expect(packageJson.dependencies?.['@fontsource-variable/inter']).toBeDefined();
-    expect(packageJson.dependencies?.['@fontsource-variable/space-grotesk']).toBeDefined();
-    expect(packageJson.dependencies?.['@fontsource-variable/jetbrains-mono']).toBeDefined();
+    expect(packageJson.dependencies?.['@arkhe/offline-web-policy']).toBeDefined();
   });
 
   it('maps Tailwind body font tokens to bundled Inter with system fallbacks rather than Geist', () => {

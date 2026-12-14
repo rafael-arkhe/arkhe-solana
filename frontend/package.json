@@ -8,13 +8,12 @@
     "build": "tsc -b && vite build",
     "lint": "oxlint",
     "preview": "vite preview",
-    "test": "vitest"
+    "test": "vitest",
+    "check:offline-policy": "arkhe-offline-policy-check --root . --csp-source vercel.json"
   },
   "dependencies": {
     "@arkhe/i18n-pt-br": "file:../vendor/arkhe-i18n-pt-br-0.1.0.tgz",
-    "@fontsource-variable/inter": "^5.3.2",
-    "@fontsource-variable/jetbrains-mono": "^5.3.1",
-    "@fontsource-variable/space-grotesk": "^5.3.1",
+    "@arkhe/offline-web-policy": "file:../vendor/arkhe-offline-web-policy-0.1.0.tgz",
     "@solana/spl-token": "^0.4.15",
     "@solana/wallet-adapter-base": "^0.9.28",
     "@solana/wallet-adapter-react": "^0.15.40",

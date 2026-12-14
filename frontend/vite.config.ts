@@ -1,20 +1,27 @@
 import react from '@vitejs/plugin-react'
 import { defineConfig, type Plugin } from 'vite'
 
-const REMOTE_FONT_IMPORT_RE =
-  /@import\s+url\(\s*['"]?https?:\/\/fonts\.(?:googleapis|gstatic)\.com[^)]*['"]?\s*\)\s*;?/gi
-
+/**
+ * Remove diretivas `@import url(...)` de CDNs de fontes remotas embutidas por
+ * dependências de terceiros (ex.: `@solana/wallet-adapter-react-ui/styles.css`),
+ * preservando CSP estrita (`font-src 'self'`) e zero requisições externas.
+ */
 function stripRemoteFontImports(): Plugin {
+  const remoteFontImportRe =
+    /@import\s+(?:url\(\s*["']?https?:\/\/(?:fonts\.googleapis\.com|fonts\.gstatic\.com)[^)]*\)|["']https?:\/\/(?:fonts\.googleapis\.com|fonts\.gstatic\.com)[^"']*["'])\s*;\s*/gi
   return {
-    name: 'strip-remote-font-imports',
+    name: 'arkhe-strip-remote-font-imports',
     enforce: 'pre',
     transform(code, id) {
-      if (!id.endsWith('.css') || !REMOTE_FONT_IMPORT_RE.test(code)) {
+      if (!id.endsWith('.css')) {
         return null
       }
-      REMOTE_FONT_IMPORT_RE.lastIndex = 0
+      const next = code.replace(remoteFontImportRe, '')
+      if (next === code) {
+        return null
+      }
       return {
-        code: code.replace(REMOTE_FONT_IMPORT_RE, ''),
+        code: next,
         map: null,
       }
     },
@@ -25,7 +32,6 @@ function stripRemoteFontImports(): Plugin {
 export default defineConfig({
   plugins: [stripRemoteFontImports(), react()],
   build: {
-    assetsInlineLimit: (filePath) =>
-      filePath.endsWith('.woff2') || filePath.endsWith('.woff') ? false : undefined,
+    assetsInlineLimit: 0,
   },
 })
