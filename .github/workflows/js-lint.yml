@@ -49,6 +49,7 @@ jobs:
 
   frontend-biome:
     name: Biome Lint & Format (frontend)
+    needs: [root-biome]
     uses: rafael-arkhe/arkhe/.github/workflows/reusable-js-lint.yml@fff611cdf6c7f5e2965a68fd5ed4ed4322de4113 # main
     with:
       working_directory: frontend
@@ -59,10 +60,10 @@ jobs:
 
   preflight-verifier-lint:
     name: Preflight Verifier Lint (arkhe-preflight-verifier)
+    needs: [frontend-biome]
     uses: rafael-arkhe/arkhe/.github/workflows/reusable-js-lint.yml@fff611cdf6c7f5e2965a68fd5ed4ed4322de4113 # main
     with:
       working_directory: arkhe-preflight-verifier
       package_manager: npm
       node_version: "22"
-      install_command: "true"
       lint_command: npm run lint
