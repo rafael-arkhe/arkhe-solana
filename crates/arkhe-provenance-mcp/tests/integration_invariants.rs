@@ -221,7 +221,7 @@ async fn verify_provenance_records_solana_signature_and_tx_count_when_anchoring_
         anchor_receipt: Some(SolanaAnchorReceipt {
             tx_signature: "4vJ9JU1bJJE96FWSJKvHsmmFADCg4gpZQff4P3bkLKi".into(),
             slot: 298_001_555,
-            program_id: "ArkheVerify11111111111111111111111111111111".into(),
+            program_id: arkhe_provenance_mcp::settlement::DEFAULT_SOLANA_PROGRAM_ID.into(),
             commitment: "finalized".into(),
         }),
         royalty_account: None,

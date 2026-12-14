@@ -6,11 +6,15 @@ publish = false
 
 [dependencies]
 anyhow = "1"
-arkhe-runtime-client = { git = "https://github.com/rafael-arkhe/arkhe-chain", rev = "7623b034ced26f5d6f2ee1d8a5a85e565b51cbc2" }
 async-trait = "0.1"
 axum = "0.8.9"
+base64 = "0.22"
+blake3 = "1.8"
+borsh = { version = "1", features = ["derive"] }
+bs58 = "0.5"
 chrono = { version = "0.4", features = ["serde"] }
 circle-gateway = { path = "../../bridge/circle-gateway" }
+ed25519-dalek = "2"
 hex = "0.4"
 reqwest = { version = "0.12", default-features = true, features = ["json"] }
 rmcp = { version = "3.5.1", features = ["server", "transport-streamable-http-server", "transport-streamable-http-server-session", "schemars"] }
@@ -19,6 +23,10 @@ schemars = "1.2.3"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.10"
+solana-hash = "2.3"
+solana-instruction = "2.3"
+solana-message = "2.4"
+solana-pubkey = "2.4"
 sqlx = { version = "0.8", default-features = false, features = [
   "runtime-tokio-native-tls",
   "postgres",
