@@ -11,5 +11,8 @@ forbidden-dir:vendor/arkhe-i18n-pt-br-0.1.0.tgz
 forbidden-dir:vendor/arkhe-offline-web-policy-0.1.0.tgz
 forbidden-dir:vendor/README.md
 
+# Vendored @arkhe/mmr-wasm tarball consumed by frontend
+forbidden-dir:vendor/arkhe-mmr-wasm-0.3.0.tgz
+
 # Standalone WASM C2PA bridge crate isolated outside root workspace due to upstream rasn/bs58 conflicts
 unlisted-crate:crates/arkhe-c2pa-bridge/Cargo.toml
