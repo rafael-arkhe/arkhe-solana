@@ -3,7 +3,8 @@
 use crate::program::ArkheVerify;
 use anchor_lang::prelude::*;
 use anchor_lang::solana_program::{
-    ed25519_program, instruction::Instruction, sysvar::instructions as sysvar_instructions,
+    blake3 as solana_blake3, ed25519_program, instruction::Instruction,
+    sysvar::instructions as sysvar_instructions,
 };
 use anchor_lang::system_program;
 
@@ -31,6 +32,158 @@ pub const ROYALTY_VOUCHER_MESSAGE_LEN: usize = 160;
 
 /// Minimum length of an Ed25519SigVerify precompile instruction header (2-byte header + 14-byte offsets).
 const ED25519_HEADER_LEN: usize = 16;
+
+/// Domain separation tag for `AKG-MMR-v2` leaf nodes (`BLAKE3(0x00 || leaf)`).
+pub const MMR_V2_DOMAIN_LEAF: u8 = 0x00;
+
+/// Domain separation tag for `AKG-MMR-v2` internal nodes (`BLAKE3(0x01 || left || right)`).
+pub const MMR_V2_DOMAIN_NODE: u8 = 0x01;
+
+/// Domain separation tag for `AKG-MMR-v2` right-to-left peak bagging
+/// (`BLAKE3(0x02 || total_leaves_u64_le || right_acc || left_peak)`).
+pub const MMR_V2_DOMAIN_BAG: u8 = 0x02;
+
+/// Maximum number of hashes accepted in an `AKG-MMR-v2` inclusion proof (O(log N) bound for u64).
+pub const MAX_MMR_PROOF_HASHES: usize = 128;
+
+/// Computes `AKG-MMR-v2` `LeafHash = BLAKE3(0x00 || leaf)` via Solana's `blake3` syscall.
+pub fn mmr_v2_leaf_hash(leaf: &[u8]) -> [u8; 32] {
+    solana_blake3::hashv(&[&[MMR_V2_DOMAIN_LEAF], leaf]).to_bytes()
+}
+
+/// Computes `AKG-MMR-v2` `NodeHash = BLAKE3(0x01 || left || right)` via Solana's `blake3` syscall.
+pub fn mmr_v2_node_hash(left: &[u8; 32], right: &[u8; 32]) -> [u8; 32] {
+    solana_blake3::hashv(&[&[MMR_V2_DOMAIN_NODE], left, right]).to_bytes()
+}
+
+/// Computes `AKG-MMR-v2` `BagHash = BLAKE3(0x02 || total_leaves_u64_le || right_acc || left_peak)`
+/// via Solana's `blake3` syscall.
+pub fn mmr_v2_bag_hash(total_leaves: u64, right_acc: &[u8; 32], left_peak: &[u8; 32]) -> [u8; 32] {
+    let total_le = total_leaves.to_le_bytes();
+    solana_blake3::hashv(&[&[MMR_V2_DOMAIN_BAG], &total_le, right_acc, left_peak]).to_bytes()
+}
+
+/// Bags `AKG-MMR-v2` peaks right-to-left over peaks ordered left-to-right (largest to smallest).
+pub fn mmr_v2_bag_peaks(total_leaves: u64, peaks: &[[u8; 32]]) -> [u8; 32] {
+    match peaks.len() {
+        0 => solana_blake3::hashv(&[b""]).to_bytes(),
+        1 => peaks[0],
+        _ => {
+            let mut acc = *peaks.last().expect("peaks non-empty");
+            for left_peak in peaks[..peaks.len() - 1].iter().rev() {
+                acc = mmr_v2_bag_hash(total_leaves, &acc, left_peak);
+            }
+            acc
+        }
+    }
+}
+
+/// Computes the deterministic mountain layout `(start_leaf_index, leaf_count, height)` for `total_leaves`
+/// ordered left-to-right from largest mountain to smallest.
+pub fn mmr_v2_mountain_layout(total_leaves: u64) -> Vec<(u64, u64, u32)> {
+    let mut layout = Vec::new();
+    let mut offset = 0u64;
+    for bit in (0..64u32).rev() {
+        let size = 1u64 << bit;
+        if (total_leaves & size) != 0 {
+            layout.push((offset, size, bit));
+            offset += size;
+        }
+    }
+    layout
+}
+
+/// Self-contained `AKG-MMR-v2` inclusion proof verifier using Solana's native `blake3` syscall.
+///
+/// Validates `leaf` at `leaf_index` in a tree of `total_leaves` against `expected_root` without
+/// depending on the `arkhe` Cargo workspace.
+pub fn verify_mmr_inclusion_v2(
+    leaf: &[u8],
+    leaf_index: u64,
+    total_leaves: u64,
+    hashes: &[[u8; 32]],
+    directions: &[String],
+    expected_root: &[u8; 32],
+) -> Result<()> {
+    require!(*expected_root != [0u8; 32], ArkheError::InvalidMmrRoot);
+    require!(total_leaves > 0, ArkheError::InvalidLeafCount);
+    require!(leaf_index < total_leaves, ArkheError::MmrIndexOutOfBounds);
+    require!(
+        hashes.len() <= MAX_MMR_PROOF_HASHES && directions.len() <= MAX_MMR_PROOF_HASHES,
+        ArkheError::InvalidMmrProofShape
+    );
+    require!(
+        hashes.len() == directions.len(),
+        ArkheError::InvalidMmrProofShape
+    );
+
+    let layout = mmr_v2_mountain_layout(total_leaves);
+    let mut target_peak_idx = None;
+    let mut target_start = 0u64;
+    let mut target_height = 0u32;
+
+    for (i, &(start, size, height)) in layout.iter().enumerate() {
+        if leaf_index >= start && leaf_index - start < size {
+            target_peak_idx = Some(i);
+            target_start = start;
+            target_height = height;
+            break;
+        }
+    }
+
+    let target_peak_idx = target_peak_idx.ok_or_else(|| error!(ArkheError::MmrIndexOutOfBounds))?;
+    let expected_steps = (target_height as usize)
+        .checked_add(layout.len().saturating_sub(1))
+        .ok_or_else(|| error!(ArkheError::InvalidMmrProofShape))?;
+    require!(
+        hashes.len() == expected_steps,
+        ArkheError::InvalidMmrProofShape
+    );
+
+    let mut current = mmr_v2_leaf_hash(leaf);
+    let mut pos = leaf_index - target_start;
+
+    for step in 0..(target_height as usize) {
+        let sibling = &hashes[step];
+        let dir = directions[step].as_str();
+        let expect_right = (pos & 1) == 0;
+        if expect_right {
+            require!(dir == "right", ArkheError::InvalidMmrProofDirection);
+            current = mmr_v2_node_hash(&current, sibling);
+        } else {
+            require!(dir == "left", ArkheError::InvalidMmrProofDirection);
+            current = mmr_v2_node_hash(sibling, &current);
+        }
+        pos >>= 1;
+    }
+
+    let mut peaks: Vec<Option<[u8; 32]>> = vec![None; layout.len()];
+    peaks[target_peak_idx] = Some(current);
+
+    for step in (target_height as usize)..hashes.len() {
+        let dir = directions[step].as_str();
+        let idx_str = dir
+            .strip_prefix("bag_peak_")
+            .ok_or_else(|| error!(ArkheError::InvalidMmrProofDirection))?;
+        let peak_idx = idx_str
+            .parse::<usize>()
+            .map_err(|_| error!(ArkheError::InvalidMmrProofDirection))?;
+        require!(
+            peak_idx < layout.len() && peak_idx != target_peak_idx && peaks[peak_idx].is_none(),
+            ArkheError::InvalidMmrPeakIndex
+        );
+        peaks[peak_idx] = Some(hashes[step]);
+    }
+
+    let resolved_peaks: Vec<[u8; 32]> = peaks
+        .into_iter()
+        .collect::<Option<Vec<_>>>()
+        .ok_or_else(|| error!(ArkheError::InvalidMmrProofShape))?;
+
+    let computed_root = mmr_v2_bag_peaks(total_leaves, &resolved_peaks);
+    require!(computed_root == *expected_root, ArkheError::MmrRootMismatch);
+    Ok(())
+}
 
 /// Validates that a proposed or initial checkpoint authority key is usable.
 pub fn validate_authority_pubkey(authority: Pubkey) -> Result<()> {
@@ -340,6 +493,38 @@ pub mod arkhe_verify {
         Ok(())
     }
 
+    /// Verifies a self-contained `AKG-MMR-v2` inclusion proof on-chain against
+    /// `MmrRootCheckpoint.root` and `MmrRootCheckpoint.leaf_count` using Solana's
+    /// native `blake3` syscall.
+    pub fn verify_mmr_inclusion(
+        ctx: Context<VerifyMmrInclusion>,
+        leaf: [u8; 32],
+        leaf_index: u64,
+        hashes: Vec<[u8; 32]>,
+        directions: Vec<String>,
+    ) -> Result<()> {
+        let checkpoint = &ctx.accounts.checkpoint;
+        verify_mmr_inclusion_v2(
+            &leaf,
+            leaf_index,
+            checkpoint.leaf_count,
+            &hashes,
+            &directions,
+            &checkpoint.root,
+        )?;
+
+        let slot = Clock::get()?.slot;
+        emit!(MmrInclusionVerifiedEvent {
+            root: checkpoint.root,
+            leaf,
+            leaf_index,
+            leaf_count: checkpoint.leaf_count,
+            slot,
+        });
+
+        Ok(())
+    }
+
     /// Anchors a 32-byte BLAKE3 work `record_hash` and C2PA `metadata_uri` into a
     /// deterministic `Work` PDA bound to the signing creator `authority`.
     pub fn anchor_record(
@@ -510,6 +695,15 @@ pub struct PostMmrRoot<'info> {
 }
 
 #[derive(Accounts)]
+pub struct VerifyMmrInclusion<'info> {
+    #[account(
+        seeds = [MMR_ROOT_SEED],
+        bump = checkpoint.bump,
+    )]
+    pub checkpoint: Account<'info, MmrRootCheckpoint>,
+}
+
+#[derive(Accounts)]
 #[instruction(record_hash: [u8; 32])]
 pub struct AnchorRecord<'info> {
     #[account(
@@ -627,6 +821,15 @@ pub struct MmrRootPostedEvent {
 }
 
 #[event]
+pub struct MmrInclusionVerifiedEvent {
+    pub root: [u8; 32],
+    pub leaf: [u8; 32],
+    pub leaf_index: u64,
+    pub leaf_count: u64,
+    pub slot: u64,
+}
+
+#[event]
 pub struct WorkAnchoredEvent {
     pub authority: Pubkey,
     pub record_hash: [u8; 32],
@@ -688,6 +891,16 @@ pub enum ArkheError {
     InvalidMetadataUri,
     #[msg("O destinatário do royalty deve corresponder à autoridade registrada da obra.")]
     UnauthorizedRecipient,
+    #[msg("Índice de folha MMR fora dos limites do checkpoint.")]
+    MmrIndexOutOfBounds,
+    #[msg("Formato ou comprimento inválido de prova de inclusão AKG-MMR-v2.")]
+    InvalidMmrProofShape,
+    #[msg("Direção inválida na prova de inclusão AKG-MMR-v2.")]
+    InvalidMmrProofDirection,
+    #[msg("Índice de pico inválido ou duplicado na prova de inclusão AKG-MMR-v2.")]
+    InvalidMmrPeakIndex,
+    #[msg("Raiz AKG-MMR-v2 recalculada não corresponde ao checkpoint on-chain.")]
+    MmrRootMismatch,
 }
 
 #[cfg(test)]
@@ -1065,5 +1278,87 @@ mod tests {
         .data();
         // 8-byte discriminator + 32-byte record_hash + 8-byte u64 amount + 32-byte settlement_id + 8-byte u64 expiry_slot
         assert_eq!(settle_data.len(), 88);
+
+        let verify_mmr_data = crate::instruction::VerifyMmrInclusion {
+            leaf: [0x11u8; 32],
+            leaf_index: 2,
+            hashes: vec![[0x22u8; 32]],
+            directions: vec!["right".to_string()],
+        }
+        .data();
+        assert!(verify_mmr_data.len() > 8 + 32 + 8);
+    }
+
+    fn decode_hex_32(s: &str) -> [u8; 32] {
+        assert_eq!(s.len(), 64);
+        let bytes = s.as_bytes();
+        let mut out = [0u8; 32];
+        for i in 0..32 {
+            let hi = (bytes[i * 2] as char).to_digit(16).unwrap() as u8;
+            let lo = (bytes[i * 2 + 1] as char).to_digit(16).unwrap() as u8;
+            out[i] = (hi << 4) | lo;
+        }
+        out
+    }
+
+    #[test]
+    fn verify_mmr_inclusion_v2_matches_federated_conformance_vector_and_fails_closed() {
+        const FEDERATED_JSON: &str =
+            include_str!("../../../tests/vectors/akg_federated_conformance_v1.json");
+        let root_hex = "ee920177eec7fb7222df7ad4bfd2b7296ed9701d40d752a4353347ec723bee93";
+        let leaf_hex = "4e72da1ba1c323826d500e3c935fd26029f01e6e3b250f2bcd3ef56e00289b2c";
+        let h0_hex = "3759cff88a5531cd47ebd9fa8e0cdb3e662567186fa09744ac9001020e7e987d";
+        let h1_hex = "97c1d540abddca22d7f7c6296dbb92d8245c959cd4ecb0e2536791f027eb9401";
+        let h2_hex = "12536b7e56c823b404f4d73e4aa68a1bbcf785d7148166def4cd58220ad4d743";
+        assert!(FEDERATED_JSON.contains(root_hex));
+        assert!(FEDERATED_JSON.contains(leaf_hex));
+
+        let root = decode_hex_32(root_hex);
+        let leaf = decode_hex_32(leaf_hex);
+        let hashes = vec![
+            decode_hex_32(h0_hex),
+            decode_hex_32(h1_hex),
+            decode_hex_32(h2_hex),
+        ];
+        let directions = vec![
+            "right".to_string(),
+            "left".to_string(),
+            "bag_peak_1".to_string(),
+        ];
+
+        // Valid multi-peak AKG-MMR-v2 inclusion proof passes
+        assert!(verify_mmr_inclusion_v2(&leaf, 2, 5, &hashes, &directions, &root).is_ok());
+
+        // Tampered leaf fails closed
+        let mut bad_leaf = leaf;
+        bad_leaf[0] ^= 0xff;
+        assert!(verify_mmr_inclusion_v2(&bad_leaf, 2, 5, &hashes, &directions, &root).is_err());
+
+        // Tampered root fails closed
+        let mut bad_root = root;
+        bad_root[0] ^= 0xff;
+        assert!(verify_mmr_inclusion_v2(&leaf, 2, 5, &hashes, &directions, &bad_root).is_err());
+
+        // Out-of-bounds leaf index fails closed
+        assert!(verify_mmr_inclusion_v2(&leaf, 5, 5, &hashes, &directions, &root).is_err());
+
+        // Mismatched hashes/directions length fails closed
+        assert!(verify_mmr_inclusion_v2(&leaf, 2, 5, &hashes[..2], &directions, &root).is_err());
+
+        // Invalid direction fails closed
+        let bad_dirs = vec![
+            "right".to_string(),
+            "up".to_string(),
+            "bag_peak_1".to_string(),
+        ];
+        assert!(verify_mmr_inclusion_v2(&leaf, 2, 5, &hashes, &bad_dirs, &root).is_err());
+
+        // Duplicate peak index fails closed
+        let dup_peak_dirs = vec![
+            "right".to_string(),
+            "left".to_string(),
+            "bag_peak_0".to_string(),
+        ];
+        assert!(verify_mmr_inclusion_v2(&leaf, 2, 5, &hashes, &dup_peak_dirs, &root).is_err());
     }
 }
