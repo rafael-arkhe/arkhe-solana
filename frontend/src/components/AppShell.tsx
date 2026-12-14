@@ -2,8 +2,9 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { NavLink, Outlet, useLocation } from 'react-router-dom';
 import { useWallet } from '@solana/wallet-adapter-react';
 import { WalletMultiButton } from '@solana/wallet-adapter-react-ui';
+import { ThemeToggle } from '@arkhe/ui/shell';
 import { Box, Check, ChevronDown, Menu, Radio, RotateCcw, WifiOff, X } from 'lucide-react';
-import { useSolanaWorkspace } from '../solana/SolanaWorkspaceContext';
+import { useSolanaWorkspace, type WorkspaceMode } from '../solana/SolanaWorkspaceContext';
 import { getNetworkOptions, type SolanaNetworkId } from '../solana/config';
 import { ErrorBoundary } from './ErrorBoundary';
 import { ShellListbox, type ShellListboxOption } from './ShellListbox';
@@ -39,14 +40,18 @@ export function AppShell({ defaultMobileNavOpen = false }: AppShellProps = {}) {
   } = useSolanaWorkspace();
   const { connected } = useWallet();
   const location = useLocation();
-  const [envMenuOpen, setEnvMenuOpen] = useState(false);
   const [mobileNavOpen, setMobileNavOpen] = useState(defaultMobileNavOpen);
-  const dropdownRef = useRef<HTMLDivElement>(null);
-  const envTriggerRef = useRef<HTMLButtonElement>(null);
-  const mobileToggleRef = useRef<HTMLButtonElement>(null);
+  const [prevPathname, setPrevPathname] = useState(location.pathname);
   const mainRef = useRef<HTMLElement>(null);
+  const mobileToggleRef = useRef<HTMLButtonElement>(null);
 
-  const networkOptions = getNetworkOptions();
+  if (location.pathname !== prevPathname) {
+    setPrevPathname(location.pathname);
+    if (mobileNavOpen) {
+      setMobileNavOpen(false);
+    }
+  }
+
   const networkListboxOptions = useMemo<ShellListboxOption<SolanaNetworkId>[]>(() => {
     const options = getNetworkOptions();
     return (Object.keys(options) as SolanaNetworkId[]).map((id) => ({
@@ -56,30 +61,6 @@ export function AppShell({ defaultMobileNavOpen = false }: AppShellProps = {}) {
     }));
   }, []);
   const isDemo = mode === 'demo';
-
-  useEffect(() => {
-    if (!envMenuOpen) return;
-
-    const handleOutsideClick = (event: MouseEvent) => {
-      if (dropdownRef.current && !dropdownRef.current.contains(event.target as Node)) {
-        setEnvMenuOpen(false);
-      }
-    };
-    const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') {
-        event.preventDefault();
-        setEnvMenuOpen(false);
-        envTriggerRef.current?.focus();
-      }
-    };
-
-    document.addEventListener('mousedown', handleOutsideClick);
-    document.addEventListener('keydown', handleKeyDown);
-    return () => {
-      document.removeEventListener('mousedown', handleOutsideClick);
-      document.removeEventListener('keydown', handleKeyDown);
-    };
-  }, [envMenuOpen]);
 
   useEffect(() => {
     if (!mobileNavOpen) return;
@@ -98,31 +79,8 @@ export function AppShell({ defaultMobileNavOpen = false }: AppShellProps = {}) {
     };
   }, [mobileNavOpen]);
 
-  useEffect(() => {
-    setMobileNavOpen(false);
-  }, [location.pathname]);
-
-  const handleSelectMode = (next: 'live' | 'demo') => {
-    setMode(next);
-    setEnvMenuOpen(false);
-  };
-
-  const handleSelectNetwork = (next: SolanaNetworkId) => {
-    setNetwork(next);
-    if (mode !== 'live') {
-      setMode('live');
-    }
-    setEnvMenuOpen(false);
-  };
-
-  const handleSelectDemo = () => {
-    setMode('demo');
-    setEnvMenuOpen(false);
-  };
-
-  const handleResetDemo = () => {
-    resetDemoWorkspace();
-    setEnvMenuOpen(false);
+  const handleSelectMode = (nextMode: WorkspaceMode) => {
+    setMode(nextMode);
   };
 
   const statusDotClass =
@@ -155,182 +113,44 @@ export function AppShell({ defaultMobileNavOpen = false }: AppShellProps = {}) {
       </a>
 
       {/* Shared Top Navigation Bar */}
-      <header className="fixed top-0 left-0 right-0 z-50 h-16 bg-surface-container/95 backdrop-blur-md border-b border-outline-variant/40 px-4 sm:px-6 flex items-center justify-between gap-3">
-        {/* Left: Brand & Horizontal Route Links */}
-        <div className="flex items-center gap-4 lg:gap-7 min-w-0">
-          <NavLink to={routeTarget('/creator')} className="flex items-center gap-2.5 shrink-0 group">
-            <div className="w-8 h-8 rounded-lg bg-[#7c3aed] flex items-center justify-center text-white shadow-sm">
-              <Box aria-hidden="true" className="w-4 h-4" />
-            </div>
-            <span className="font-headline-sm text-lg font-bold tracking-tight text-on-surface">
-              Arkhe
-            </span>
-          </NavLink>
-
-          <nav aria-label="Navegação Principal" className="hidden xl:flex items-center gap-1">
-            {NAV_ROUTES.map((route) => (
-              <NavLink
-                key={route.to}
-                to={routeTarget(route.to)}
-                className={({ isActive }) =>
-                  [
-                    'px-3 py-2 rounded-lg text-sm font-medium transition-colors',
-                    isActive
-                      ? 'text-tertiary bg-surface-container-high'
-                      : 'text-on-surface-variant hover:text-on-surface hover:bg-surface-container-low',
-                  ].join(' ')
-                }
-              >
-                {route.label}
-              </NavLink>
-            ))}
-          </nav>
-        </div>
-
-        {/* Right: Unified Environment Switcher, Optional Balance Pill & Single WalletMultiButton */}
-        <div className="flex items-center gap-2.5 shrink-0">
-          <div className="relative" ref={dropdownRef}>
-            <button
-              ref={envTriggerRef}
-              type="button"
-              onClick={() => setEnvMenuOpen((prev) => !prev)}
-              aria-expanded={envMenuOpen}
-              aria-haspopup="menu"
-              aria-label="Selecionar ambiente"
-              className={`flex items-center gap-2 px-3 py-1.5 h-9 rounded-lg border transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-tertiary ${
-                isDemo
-                  ? 'bg-amber-500/10 border-amber-500/45 hover:border-amber-400/75 text-amber-300'
-                  : 'bg-surface-container-low border-outline-variant hover:border-outline text-on-surface-variant hover:text-on-surface'
-              }`}
-            >
-              {isDemo ? (
-                <>
-                  <WifiOff aria-hidden="true" className="w-3.5 h-3.5 text-amber-400 shrink-0" />
-                  <span className="font-code-sm text-xs font-medium text-amber-300 whitespace-nowrap">
-                    Demo Offline
-                  </span>
-                </>
-              ) : (
-                <>
-                  <span
-                    aria-hidden="true"
-                    className={`w-2 h-2 rounded-full shrink-0 ${statusDotClass}`}
-                  />
-                  <span className="font-code-sm text-xs tabular-nums text-on-surface hidden sm:inline whitespace-nowrap">
-                    {networkOption.shortLabel} · {slotLabel}
-                    {telemetry.latencyMs !== null ? ` · ${telemetry.latencyMs}ms` : ''}
-                  </span>
-                  <span className="font-code-sm text-xs text-on-surface sm:hidden whitespace-nowrap">
-                    {networkOption.shortLabel}
-                  </span>
-                </>
-              )}
-              <ChevronDown
-                aria-hidden="true"
-                className={`w-3.5 h-3.5 shrink-0 ${isDemo ? 'text-amber-300' : 'text-on-surface-variant'}`}
-              />
-            </button>
-
-            {envMenuOpen && (
-              <div
-                role="menu"
-                aria-label="Selecionar ambiente"
-                className="absolute right-0 mt-2 w-72 rounded-xl bg-surface-container-low border border-outline-variant shadow-xl p-1.5 z-50"
-              >
-                {(Object.keys(networkOptions) as SolanaNetworkId[]).map((id) => {
-                  const opt = networkOptions[id];
-                  const selected = !isDemo && id === network;
-                  return (
-                    <button
-                      key={id}
-                      type="button"
-                      role="menuitemradio"
-                      aria-checked={selected}
-                      onClick={() => handleSelectNetwork(id)}
-                      className={`w-full text-left px-3 py-2.5 rounded-lg flex items-start justify-between gap-2 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-tertiary ${
-                        selected
-                          ? 'bg-surface-container-high text-on-surface'
-                          : 'text-on-surface-variant hover:bg-surface-container hover:text-on-surface'
-                      }`}
-                    >
-                      <div className="flex items-start gap-2.5 min-w-0">
-                        <span
-                          aria-hidden="true"
-                          className={`w-2 h-2 rounded-full mt-1.5 shrink-0 ${
-                            selected ? 'bg-secondary-fixed' : 'bg-outline'
-                          }`}
-                        />
-                        <div className="min-w-0">
-                          <div className="text-sm font-medium text-on-surface">{opt.label}</div>
-                          <p className="font-code-sm text-[11px] text-on-surface-variant truncate mt-0.5">
-                            {opt.endpoint}
-                          </p>
-                        </div>
-                      </div>
-                      {selected && (
-                        <Check
-                          aria-hidden="true"
-                          className="w-4 h-4 text-secondary-fixed shrink-0 mt-0.5"
-                        />
-                      )}
-                    </button>
-                  );
-                })}
-
-                <div className="my-1.5 border-t border-outline-variant/70" />
-
-                <button
-                  type="button"
-                  role="menuitemradio"
-                  aria-checked={isDemo}
-                  onClick={handleSelectDemo}
-                  className={`w-full text-left px-3 py-2.5 rounded-lg flex items-start justify-between gap-2 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-tertiary ${
-                    isDemo
-                      ? 'bg-amber-500/10 text-amber-300'
-                      : 'text-on-surface-variant hover:bg-surface-container hover:text-on-surface'
-                  }`}
-                >
-                  <div className="flex items-start gap-2.5 min-w-0">
-                    <WifiOff aria-hidden="true" className="w-4 h-4 text-amber-400 mt-0.5 shrink-0" />
-                    <div className="min-w-0">
-                      <div className="text-sm font-medium text-amber-400">Demo Offline (Local)</div>
-                      <p className="text-xs text-on-surface-variant mt-0.5">
-                        Obras locais de exemplo sem RPC
-                      </p>
-                    </div>
-                  </div>
-                  {isDemo && (
-                    <Check
-                      aria-hidden="true"
-                      className="w-4 h-4 text-amber-400 shrink-0 mt-0.5"
-                    />
-                  )}
-                </button>
-
-                {isDemo && (
-                  <>
-                    <div className="my-1.5 border-t border-outline-variant/70" />
-                    <button
-                      type="button"
-                      role="menuitem"
-                      onClick={handleResetDemo}
-                      className="w-full text-left px-3 py-2 rounded-lg flex items-center gap-2 text-xs font-medium text-amber-300 hover:bg-amber-500/15 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-tertiary"
-                    >
-                      <RotateCcw aria-hidden="true" className="w-3.5 h-3.5 shrink-0" />
-                      <span>Restaurar Demo</span>
-                    </button>
-                  </>
-                )}
+      <header className="sticky top-0 z-50 bg-surface-container/95 backdrop-blur-md border-b border-outline-variant/40">
+        <div className="max-w-[1440px] mx-auto px-4 sm:px-5 py-2 sm:py-0 sm:h-16 flex flex-wrap sm:flex-nowrap items-center justify-between gap-2 sm:gap-2.5">
+          {/* Left: Brand & Horizontal Route Links */}
+          <div className="flex items-center gap-3 xl:gap-4 min-w-0 order-1 sm:order-none">
+            <NavLink to={routeTarget('/creator')} className="flex items-center gap-2 shrink-0 group">
+              <div className="w-8 h-8 rounded-lg bg-[#7c3aed] flex items-center justify-center text-white shadow-sm">
+                <Box aria-hidden="true" className="w-4 h-4" />
               </div>
-            )}
+              <span className="font-headline-sm text-lg font-bold tracking-tight text-on-surface">
+                Arkhe
+              </span>
+            </NavLink>
+
+            <nav aria-label="Navegação Principal" className="hidden xl:flex items-center gap-1">
+              {NAV_ROUTES.map((route) => (
+                <NavLink
+                  key={route.to}
+                  to={routeTarget(route.to)}
+                  className={({ isActive }) =>
+                    [
+                      'px-3 py-2 rounded-lg text-sm font-medium transition-colors',
+                      isActive
+                        ? 'text-tertiary bg-surface-container-high'
+                        : 'text-on-surface-variant hover:text-on-surface hover:bg-surface-container-low',
+                    ].join(' ')
+                  }
+                >
+                  {route.label}
+                </NavLink>
+              ))}
+            </nav>
           </div>
 
-          {/* Mode Toggle Switch (Full-width row on mobile, inline on sm+) */}
+          {/* Center: Mode Switcher */}
           <div
             role="group"
-            aria-label="Modo de operação do workspace"
-            data-testid="workspace-mode-switch"
-            className="order-3 w-full sm:order-none sm:w-auto sm:ml-auto grid grid-cols-2 sm:flex items-center bg-surface-container-lowest border border-outline-variant/60 rounded-full p-0.5 shrink-0"
+            aria-label="Modo de operação"
+            className="inline-flex items-center gap-1 p-1 rounded-full bg-surface-container-low border border-outline-variant order-3 sm:order-none"
           >
             <button
               type="button"
@@ -374,16 +194,23 @@ export function AppShell({ defaultMobileNavOpen = false }: AppShellProps = {}) {
               onChange={setNetwork}
               options={networkListboxOptions}
               ariaLabel="Selecionar rede Solana"
-              buttonClassName="flex items-center gap-2 px-3 py-1.5 h-9 rounded-lg bg-surface-container-low border border-outline-variant hover:border-outline text-on-surface-variant hover:text-on-surface transition-colors duration-150"
+              buttonClassName={`flex items-center gap-2 px-3 py-1.5 h-9 rounded-lg border transition-colors duration-150 ${
+                isDemo
+                  ? 'bg-surface-container border-outline-variant/60 text-outline opacity-75 pointer-events-none'
+                  : 'bg-surface-container-low border-outline-variant hover:border-outline text-on-surface-variant hover:text-on-surface'
+              }`}
               renderButton={() => (
                 <>
-                  <span
-                    className={`w-2 h-2 rounded-full shrink-0 ${statusDotClass}`}
-                    aria-hidden="true"
-                  />
+                  {!isDemo && (
+                    <span
+                      className={`w-2 h-2 rounded-full shrink-0 ${statusDotClass}`}
+                      aria-hidden="true"
+                    />
+                  )}
                   <span className="font-code-sm text-xs tabular-nums text-on-surface hidden sm:inline whitespace-nowrap">
-                    {networkOption.label} · {slotLabel}
-                    {telemetry.latencyMs !== null ? ` · ${telemetry.latencyMs}ms` : ''}
+                    {networkOption.label}
+                    {!isDemo && ` · ${slotLabel}`}
+                    {!isDemo && telemetry.latencyMs !== null ? ` · ${telemetry.latencyMs}ms` : ''}
                   </span>
                   <span className="font-code-sm text-xs text-on-surface sm:hidden">
                     {networkOption.shortLabel}
@@ -426,6 +253,9 @@ export function AppShell({ defaultMobileNavOpen = false }: AppShellProps = {}) {
                 {balanceSol.toFixed(3)} SOL
               </div>
             )}
+
+            {/* Theme Toggle */}
+            <ThemeToggle />
 
             {/* Single Global Solana Wallet Adapter Button */}
             <WalletMultiButton className="arkhe-wallet-btn" />
@@ -477,47 +307,44 @@ export function AppShell({ defaultMobileNavOpen = false }: AppShellProps = {}) {
         </nav>
       )}
 
-      {/* Offset below fixed header */}
-      <div className="pt-16">
-        {/* Slim Contextual Demo Bar */}
-        {isDemo && (
-          <div
-            role="status"
-            aria-live="polite"
-            className="bg-amber-500/10 border-b border-amber-500/30 text-amber-200"
-          >
-            <div className="max-w-[1440px] mx-auto px-4 sm:px-6 py-2 flex flex-wrap items-center justify-between gap-2 text-xs">
-              <div className="flex items-center gap-2 min-w-0">
-                <WifiOff aria-hidden="true" className="w-3.5 h-3.5 text-amber-400 shrink-0" />
-                <span>
-                  <strong className="font-semibold text-amber-300">Demo Offline (Local)</strong> —
-                  exibindo obras C2PA locais de exemplo sem chamadas RPC.
-                </span>
-              </div>
-              <button
-                type="button"
-                onClick={resetDemoWorkspace}
-                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border border-amber-500/45 bg-amber-500/10 hover:bg-amber-500/20 text-amber-300 font-medium transition-colors shrink-0 whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-tertiary"
-              >
-                <RotateCcw aria-hidden="true" className="w-3 h-3" />
-                <span>Restaurar Demo</span>
-              </button>
-            </div>
-          </div>
-        )}
-
-        {/* Main Content Workspace */}
-        <main
-          id="main-content"
-          ref={mainRef}
-          tabIndex={-1}
-          className="pt-8 pb-10 px-4 sm:px-6 max-w-[1440px] mx-auto focus:outline-none"
+      {/* Slim Contextual Demo Bar */}
+      {isDemo && (
+        <div
+          role="status"
+          aria-live="polite"
+          className="bg-amber-500/10 border-b border-amber-500/30 text-amber-200"
         >
-          <ErrorBoundary key={location.pathname}>
-            <Outlet />
-          </ErrorBoundary>
-        </main>
-      </div>
+          <div className="max-w-[1440px] mx-auto px-4 sm:px-6 py-2 flex flex-wrap items-center justify-between gap-2 text-xs">
+            <div className="flex items-center gap-2 min-w-0">
+              <WifiOff aria-hidden="true" className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+              <span>
+                <strong className="font-semibold text-amber-300">Demo Offline (Local)</strong> —
+                exibindo obras C2PA locais de exemplo sem chamadas RPC.
+              </span>
+            </div>
+            <button
+              type="button"
+              onClick={resetDemoWorkspace}
+              className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border border-amber-500/45 bg-amber-500/10 hover:bg-amber-500/20 text-amber-300 font-medium transition-colors shrink-0 whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-tertiary"
+            >
+              <RotateCcw aria-hidden="true" className="w-3 h-3" />
+              <span>Restaurar Demo</span>
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Main Content Workspace */}
+      <main
+        id="main-content"
+        ref={mainRef}
+        tabIndex={-1}
+        className="pt-8 pb-10 px-4 sm:px-6 max-w-[1440px] mx-auto focus:outline-none"
+      >
+        <ErrorBoundary key={location.pathname}>
+          <Outlet />
+        </ErrorBoundary>
+      </main>
     </div>
   );
 }

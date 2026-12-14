@@ -21,6 +21,7 @@ export type ArkheVerify = {
       | 'proposeAuthority'
       | 'acceptAuthority'
       | 'postMmrRoot'
+      | 'anchorRecord'
       | 'settleRoyalty';
     accounts: Array<{
       name: string;
@@ -33,7 +34,7 @@ export type ArkheVerify = {
     }>;
   }>;
   accounts: Array<{
-    name: 'MmrRootCheckpoint' | 'RoyaltyReceipt';
+    name: 'MmrRootCheckpoint' | 'Work' | 'RoyaltyReceipt';
     type: {
       kind: 'struct';
       fields: Array<{
@@ -48,6 +49,7 @@ export type ArkheVerify = {
       | 'AuthorityProposedEvent'
       | 'AuthorityTransferredEvent'
       | 'MmrRootPostedEvent'
+      | 'WorkAnchoredEvent'
       | 'RoyaltySettledEvent';
     fields: Array<{
       name: string;

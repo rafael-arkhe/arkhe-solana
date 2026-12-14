@@ -143,6 +143,8 @@ fn request() -> VerifyProvenanceRequest {
         online: true,
         c2pa_a: Some("a".into()),
         c2pa_b: Some("b".into()),
+        runtime_evidence_digest: None,
+        runtime_object_kind: None,
     }
 }
 
@@ -263,6 +265,11 @@ fn sample_db_royalty(state: &str, currency: &str) -> RoyaltyStatus {
         reconciliation: ReconciliationState::Unanchored,
         onchain_settlement: None,
         drift_reasons: Vec::new(),
+        reconciled_state: None,
+        reconciled_total_minor_units: 0,
+        discrepancy_detected: false,
+        solana_receipts: Vec::new(),
+        bridge_receipts: Vec::new(),
     }
 }
 

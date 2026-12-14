@@ -1,18 +1,21 @@
 #!/usr/bin/env python3
-"""Repository hygiene guard against zero-byte files, fabricated artifacts, empty Solidity stubs,
-unlisted Cargo crates, forbidden directories, and placeholder submodules.
+"""Repository hygiene guard against zero-byte files, fabricated placeholders, empty contracts/ABIs,
+orphaned Cargo manifests, forbidden directories, and placeholder submodules.
 
 Checks all git-tracked files in the repository and fails with exit code 1 if:
 1. Any git-tracked regular file has 0 bytes outside the allowlist (``__init__.py`` is allowed).
 2. Any git-tracked file lives under a forbidden top-level directory
    (``output/``, ``aegis-main/``, ``vendor/``, ``arkhe-agi-p2p/``) outside the allowlist.
 3. ``.gitmodules`` contains a submodule URL pointing to a placeholder domain or owner.
-4. Any ``.parquet`` file fails Parquet magic-byte validation (must be >= 12 bytes and start/end with ``PAR1``).
-5. Any ``.cer`` or ``.crt`` file fails X.509 PEM/DER structural header validation.
-6. Any ``.asc`` file fails OpenPGP ASCII-armor header/body/CRC24 validation.
-7. Any ``.sol`` file is an empty or constructor-only stub contract.
-8. Any tracked ``Cargo.toml`` defining ``[package]`` is omitted from root ``[workspace].members``
-   outside the ``unlisted-crate:`` allowlist.
+4. Any tracked binary/data/signature artifact (``.parquet``, ``.sig``, ``.jsonl``) has invalid
+   headers or is a synthetic placeholder.
+5. Any tracked certificate or PGP armor file (``.cer``, ``.crt``, ``.pem``, ``.asc``) is truncated
+   or malformed.
+6. Any tracked Solidity contract (``.sol``) is an empty constructor-only shell or any tracked ABI
+   (``.abi``) lacks functions and events.
+7. Any tracked ``Cargo.toml`` defining ``[package]`` is omitted from root ``[workspace].members``
+   (and not listed in ``[workspace].exclude``) outside the ``orphan-crate:`` / ``unlisted-crate:``
+   allowlist.
 
 Uses only the Python 3 standard library (offline, no external dependencies).
 
@@ -26,6 +29,7 @@ import argparse
 import base64
 import binascii
 import configparser
+import json
 import re
 import subprocess
 import sys
@@ -62,8 +66,8 @@ PARQUET_MAGIC = b"PAR1"
 MIN_PARQUET_SIZE = 12
 MIN_DER_CERT_SIZE = 64
 
-PEM_CERT_RE = re.compile(
-    r"-----BEGIN CERTIFICATE-----\s*([A-Za-z0-9+/=\s]+?)\s*-----END CERTIFICATE-----",
+_PEM_BLOCK_RE = re.compile(
+    r"-----BEGIN ([A-Z0-9 ]+)-----\s*(.*?)\s*-----END \1-----",
     re.DOTALL,
 )
 PGP_ARMOR_RE = re.compile(
@@ -100,10 +104,10 @@ def list_tracked_files(root: Path) -> list[str]:
 def load_allowlist(
     allowlist_path: Path | None,
 ) -> tuple[frozenset[str], frozenset[str], frozenset[str]]:
-    """Load (zero_byte, forbidden_dir, unlisted_crate) allowlists from an optional file."""
+    """Load (zero_byte, forbidden_dir, orphan_crate) allowlists from an optional allowlist file."""
     zero_byte: set[str] = set()
     forbidden_dir: set[str] = set()
-    unlisted_crate: set[str] = set()
+    orphan_crate: set[str] = set()
     if allowlist_path is None or not allowlist_path.is_file():
         return frozenset(), frozenset(), frozenset()
 
@@ -115,12 +119,14 @@ def load_allowlist(
             zero_byte.add(line.removeprefix("zero-byte:").strip())
         elif line.startswith("forbidden-dir:"):
             forbidden_dir.add(line.removeprefix("forbidden-dir:").strip())
+        elif line.startswith("orphan-crate:"):
+            orphan_crate.add(line.removeprefix("orphan-crate:").strip())
         elif line.startswith("unlisted-crate:"):
-            unlisted_crate.add(line.removeprefix("unlisted-crate:").strip())
+            orphan_crate.add(line.removeprefix("unlisted-crate:").strip())
         else:
             zero_byte.add(line)
 
-    return frozenset(zero_byte), frozenset(forbidden_dir), frozenset(unlisted_crate)
+    return frozenset(zero_byte), frozenset(forbidden_dir), frozenset(orphan_crate)
 
 
 def find_zero_byte_files(
@@ -243,17 +249,17 @@ def validate_parquet_file(path: Path) -> str | None:
 
 
 def validate_certificate_file(path: Path) -> str | None:
-    """Return an error string if a .cer/.crt file is neither a valid PEM nor DER certificate."""
+    """Return an error string if a .cer/.crt/.pem file is neither a valid PEM nor DER certificate."""
     raw = path.read_bytes()
-    if b"-----BEGIN CERTIFICATE-----" in raw:
+    if b"-----BEGIN " in raw:
         try:
             text = raw.decode("ascii")
         except UnicodeDecodeError:
             return "PEM certificate contains non-ASCII bytes"
-        match = PEM_CERT_RE.search(text)
+        match = _PEM_BLOCK_RE.search(text)
         if not match:
-            return "PEM certificate missing valid BEGIN/END CERTIFICATE block"
-        b64_body = "".join(match.group(1).split())
+            return "PEM certificate missing valid BEGIN/END armor block"
+        b64_body = "".join(match.group(2).split())
         try:
             der = base64.b64decode(b64_body, validate=True)
         except binascii.Error:
@@ -265,7 +271,7 @@ def validate_certificate_file(path: Path) -> str | None:
             )
         return None
 
-    if not _is_valid_der_sequence(raw):
+    if path.suffix.lower() == ".pem" or not _is_valid_der_sequence(raw):
         return (
             f"DER certificate ({len(raw)} bytes) lacks valid ASN.1 SEQUENCE header "
             f"or declared length does not match file size"
@@ -307,33 +313,100 @@ def validate_solidity_file(path: Path) -> str | None:
 
 
 def find_invalid_artifacts(root: Path, files: list[str]) -> list[tuple[str, str]]:
-    """Validate .parquet, .cer, .crt, .asc, and .sol tracked files."""
+    """Validate binary headers, synthetic placeholders, PEM/DER certificates, and PGP armor."""
     violations: list[tuple[str, str]] = []
+
     for rel in files:
         full = root / rel
         if full.is_symlink() or not full.is_file():
             continue
         suffix = full.suffix.lower()
-        err: str | None = None
+
         if suffix == ".parquet":
             err = validate_parquet_file(full)
-        elif suffix in {".cer", ".crt"}:
+            if err is not None:
+                violations.append((rel, err))
+
+        elif suffix == ".sig":
+            data = full.read_bytes()
+            if len(data) < 32:
+                violations.append(
+                    (rel, f"Synthetic or truncated signature file (len={len(data)} < 32 bytes)")
+                )
+
+        elif suffix == ".jsonl":
+            try:
+                text = full.read_text(encoding="utf-8")
+            except UnicodeDecodeError as exc:
+                violations.append((rel, f"Invalid UTF-8 in JSONL file: {exc}"))
+                continue
+            lines = [ln for ln in text.splitlines() if ln.strip()]
+            if not lines:
+                violations.append((rel, "Empty JSONL file"))
+                continue
+            for idx, ln in enumerate(lines, 1):
+                try:
+                    json.loads(ln)
+                except json.JSONDecodeError as exc:
+                    violations.append((rel, f"Invalid JSON on line {idx}: {exc}"))
+                    break
+            else:
+                if "/" not in rel and len(text.encode("utf-8")) <= 32:
+                    violations.append((rel, "Synthetic root-level placeholder JSONL file"))
+
+        elif suffix in {".cer", ".crt", ".pem"}:
             err = validate_certificate_file(full)
+            if err is not None:
+                violations.append((rel, err))
+
         elif suffix == ".asc":
             err = validate_pgp_asc_file(full)
-        elif suffix == ".sol":
-            err = validate_solidity_file(full)
-        if err is not None:
-            violations.append((rel, err))
+            if err is not None:
+                violations.append((rel, err))
+
     return violations
 
 
-def find_unlisted_workspace_crates(
+def find_empty_contracts_and_abis(root: Path, files: list[str]) -> list[tuple[str, str]]:
+    """Reject empty Solidity stub contracts and constructor-only/malformed ABI files."""
+    violations: list[tuple[str, str]] = []
+
+    for rel in files:
+        full = root / rel
+        if full.is_symlink() or not full.is_file():
+            continue
+        suffix = full.suffix.lower()
+
+        if suffix == ".sol":
+            err = validate_solidity_file(full)
+            if err is not None:
+                violations.append((rel, err))
+
+        elif suffix == ".abi":
+            try:
+                abi = json.loads(full.read_text(encoding="utf-8"))
+            except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+                violations.append((rel, f"Malformed JSON ABI file: {exc}"))
+                continue
+            if not isinstance(abi, list) or not abi:
+                violations.append((rel, "ABI must be a non-empty JSON array"))
+                continue
+            has_func = any(isinstance(e, dict) and e.get("type") == "function" for e in abi)
+            has_event = any(isinstance(e, dict) and e.get("type") == "event" for e in abi)
+            if not has_func or not has_event:
+                violations.append(
+                    (rel, "Incomplete ABI: must contain at least one function and one event")
+                )
+
+    return violations
+
+
+def find_orphaned_cargo_manifests(
     root: Path,
     files: list[str],
-    allowlist: frozenset[str] = frozenset(),
+    orphan_allowlist: frozenset[str] = frozenset(),
 ) -> list[str]:
-    """Return tracked package Cargo.toml files missing from root [workspace].members."""
+    """Return tracked package Cargo.toml files omitted from root [workspace].members/exclude."""
     root_manifest = root / "Cargo.toml"
     if not root_manifest.is_file():
         return []
@@ -348,13 +421,15 @@ def find_unlisted_workspace_crates(
         return []
 
     raw_members = workspace.get("members", [])
+    raw_excludes = workspace.get("exclude", [])
     members = {str(m).rstrip("/") for m in raw_members if isinstance(m, str)}
+    excludes = {str(e).rstrip("/") for e in raw_excludes if isinstance(e, str)}
 
-    offending: list[str] = []
+    orphans: list[str] = []
     for rel in files:
         if rel == "Cargo.toml" or not rel.endswith("/Cargo.toml"):
             continue
-        if rel in allowlist:
+        if rel in orphan_allowlist:
             continue
         full = root / rel
         if full.is_symlink() or not full.is_file():
@@ -362,52 +437,48 @@ def find_unlisted_workspace_crates(
         try:
             manifest = tomllib.loads(full.read_text(encoding="utf-8"))
         except Exception:
-            offending.append(rel)
+            orphans.append(rel)
             continue
         if not isinstance(manifest.get("package"), dict):
             continue
         crate_dir = str(Path(rel).parent.as_posix())
-        if crate_dir not in members:
-            offending.append(rel)
-    return offending
+        if crate_dir not in members and crate_dir not in excludes:
+            orphans.append(rel)
+
+    return orphans
 
 
 def check_repo(
     root: Path,
     allowlist_file: Path | None = None,
-) -> tuple[
-    list[str],
-    list[str],
-    list[tuple[str, str]],
-    list[tuple[str, str]],
-    list[str],
-    int,
-    int,
-]:
-    """Run all hygiene checks and return violations plus scan counts."""
+) -> dict[str, object]:
+    """Run all hygiene checks and return structured violations plus scan counts."""
     files = list_tracked_files(root)
-    zero_allow, dir_allow, crate_allow = load_allowlist(allowlist_file)
+    zero_allow, dir_allow, orphan_allow = load_allowlist(allowlist_file)
     zero_offending, zero_allowlisted = find_zero_byte_files(root, files, zero_allow)
     dir_offending = find_forbidden_dir_files(files, FORBIDDEN_TOP_LEVEL_DIRS, dir_allow)
     invalid_submodules = find_invalid_gitmodules(root)
     invalid_artifacts = find_invalid_artifacts(root, files)
-    unlisted_crates = find_unlisted_workspace_crates(root, files, crate_allow)
-    return (
-        zero_offending,
-        dir_offending,
-        invalid_submodules,
-        invalid_artifacts,
-        unlisted_crates,
-        len(files),
-        len(zero_allowlisted),
-    )
+    empty_contracts_abis = find_empty_contracts_and_abis(root, files)
+    orphaned_manifests = find_orphaned_cargo_manifests(root, files, orphan_allow)
+
+    return {
+        "zero_offending": zero_offending,
+        "dir_offending": dir_offending,
+        "invalid_submodules": invalid_submodules,
+        "invalid_artifacts": invalid_artifacts,
+        "empty_contracts_abis": empty_contracts_abis,
+        "orphaned_manifests": orphaned_manifests,
+        "total_files": len(files),
+        "total_allowlisted": len(zero_allowlisted),
+    }
 
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         description=(
-            "Validate repository hygiene (zero-byte files, forbidden dirs, .gitmodules, "
-            "binary/certificate/Solidity artifacts, and Cargo workspace membership)."
+            "Validate repository hygiene (zero-byte files, placeholders, certs, "
+            "contracts/ABIs, Cargo workspace membership, forbidden dirs, .gitmodules)."
         )
     )
     parser.add_argument(
@@ -426,26 +497,29 @@ def main(argv: list[str] | None = None) -> int:
     root = args.root.resolve()
     allowlist_path = args.allowlist.resolve() if args.allowlist else root / DEFAULT_ALLOWLIST_FILE
 
-    (
-        zero_offending,
-        dir_offending,
-        invalid_submodules,
-        invalid_artifacts,
-        unlisted_crates,
-        total_files,
-        total_allowlisted,
-    ) = check_repo(root, allowlist_path)
+    result = check_repo(root, allowlist_path)
+    zero_offending = result["zero_offending"]
+    dir_offending = result["dir_offending"]
+    invalid_submodules = result["invalid_submodules"]
+    invalid_artifacts = result["invalid_artifacts"]
+    empty_contracts_abis = result["empty_contracts_abis"]
+    orphaned_manifests = result["orphaned_manifests"]
 
-    if (
-        not zero_offending
-        and not dir_offending
-        and not invalid_submodules
-        and not invalid_artifacts
-        and not unlisted_crates
-    ):
+    has_failures = any(
+        [
+            zero_offending,
+            dir_offending,
+            invalid_submodules,
+            invalid_artifacts,
+            empty_contracts_abis,
+            orphaned_manifests,
+        ]
+    )
+
+    if not has_failures:
         print(
-            f"ok: repo hygiene guard passed ({total_files} tracked file(s) scanned; "
-            f"{total_allowlisted} allowlisted zero-byte file(s))."
+            f"ok: repo hygiene guard passed ({result['total_files']} tracked file(s) scanned; "
+            f"{result['total_allowlisted']} allowlisted zero-byte file(s))."
         )
         return 0
 
@@ -476,17 +550,27 @@ def main(argv: list[str] | None = None) -> int:
             print(f"  - [{section}] url = {url!r}")
 
     if invalid_artifacts:
-        print(f"repo hygiene FAILED: found {len(invalid_artifacts)} invalid/stub artifact(s):")
+        print(
+            f"repo hygiene FAILED: found {len(invalid_artifacts)} invalid/placeholder artifact(s):"
+        )
         for rel, reason in invalid_artifacts:
             print(f"::error file={rel}::{reason}")
             print(f"  - {rel}: {reason}")
 
-    if unlisted_crates:
+    if empty_contracts_abis:
         print(
-            f"repo hygiene FAILED: found {len(unlisted_crates)} Cargo manifest(s) excluded from "
+            f"repo hygiene FAILED: found {len(empty_contracts_abis)} empty/incomplete contract or ABI file(s):"
+        )
+        for rel, reason in empty_contracts_abis:
+            print(f"::error file={rel}::{reason}")
+            print(f"  - {rel}: {reason}")
+
+    if orphaned_manifests:
+        print(
+            f"repo hygiene FAILED: found {len(orphaned_manifests)} Cargo manifest(s) excluded from "
             f"root [workspace].members:"
         )
-        for rel in unlisted_crates:
+        for rel in orphaned_manifests:
             print(
                 f"::error file={rel}::Package manifest omitted from root Cargo.toml workspace: {rel}"
             )

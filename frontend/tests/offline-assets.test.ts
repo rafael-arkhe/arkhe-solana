@@ -8,7 +8,11 @@ const indexHtml = readFileSync(resolve(frontendRoot, 'index.html'), 'utf-8');
 const prototypeHtml = readFileSync(resolve(frontendRoot, 'prototipo', 'registrar.html'), 'utf-8');
 const indexCss = readFileSync(resolve(frontendRoot, 'src', 'index.css'), 'utf-8');
 const mainTsx = readFileSync(resolve(frontendRoot, 'src', 'main.tsx'), 'utf-8');
-const tailwindConfig = readFileSync(resolve(frontendRoot, 'tailwind.config.js'), 'utf-8');
+const bridgeCss = readFileSync(resolve(frontendRoot, 'src', 'tokens', 'arkhe-bridge.css'), 'utf-8');
+const designTokensCss = readFileSync(
+  resolve(frontendRoot, 'node_modules', '@arkhe', 'design-system', 'styles', 'tokens.css'),
+  'utf-8'
+);
 const packageJson = JSON.parse(readFileSync(resolve(frontendRoot, 'package.json'), 'utf-8')) as {
   dependencies?: Record<string, string>;
   devDependencies?: Record<string, string>;
@@ -54,12 +58,20 @@ describe('arkhe-solana frontend offline assets, typography, and CSP guardrails',
   });
 
   it('maps Tailwind body font tokens to bundled Inter with system fallbacks rather than Geist', () => {
-    expect(tailwindConfig).not.toMatch(/\bGeist\b/);
+    expect(bridgeCss).not.toMatch(/\bGeist\b/);
+    expect(designTokensCss).not.toMatch(/\bGeist\b/);
+
+    const fontSansMatch = designTokensCss.match(/--arkhe-font-sans\s*:\s*([^;]+);/);
+    expect(fontSansMatch?.[1]).toBeTruthy();
+    const fontSansStack = fontSansMatch![1];
+    expect(fontSansStack).toMatch(/\bInter\b/);
+    expect(fontSansStack).toMatch(/\bsystem-ui\b/);
+    expect(fontSansStack).toMatch(/-apple-system/);
+    expect(fontSansStack).toMatch(/\bsans-serif\b/);
+
     for (const token of ['body-sm', 'body-md', 'body-lg']) {
-      const pattern = new RegExp(
-        `"${token}"\\s*:\\s*\\[[^\\]]*"Inter"[^\\]]*"system-ui"[^\\]]*"-apple-system"[^\\]]*"sans-serif"[^\\]]*\\]`
-      );
-      expect(tailwindConfig).toMatch(pattern);
+      const pattern = new RegExp(`--font-${token}\\s*:\\s*var\\(--arkhe-font-sans\\);`);
+      expect(bridgeCss).toMatch(pattern);
     }
   });
 
