@@ -30,3 +30,19 @@ Se você estiver desenvolvendo uma aplicação de produção, recomendamos habil
 ```
 
 Consulte a [documentação de regras do Oxlint](https://oxc.rs/docs/guide/usage/linter/rules) para a lista completa de regras e categorias.
+
+## Artefatos WASM pré-compilados de `arkhe-mmr` (`src/mmr/pkg/`)
+
+Os artefatos WebAssembly em `src/mmr/pkg/` são versionados no repositório para manter o build Node/Vite rápido sem exigir `wasm-pack` em tempo de execução. A fonte canônica de `arkhe-mmr` reside em `rafael-arkhe/arkhe` (`safe-core-monorepo/crates/arkhe-mmr`).
+
+Para recompilar `src/mmr/pkg/` a partir do commit fixado (`b15c6cd1ab427234b3c9e12ae2cc2945a56f61c5`):
+
+```bash
+git clone https://github.com/rafael-arkhe/arkhe.git /tmp/arkhe-canonical
+git -C /tmp/arkhe-canonical checkout b15c6cd1ab427234b3c9e12ae2cc2945a56f61c5
+wasm-pack build \
+  /tmp/arkhe-canonical/safe-core-monorepo/crates/arkhe-mmr \
+  --target web \
+  --out-dir "$PWD/src/mmr/pkg" \
+  -- --features wasm
+```
