@@ -13,7 +13,9 @@
   },
   "dependencies": {
     "@arkhe/i18n-pt-br": "file:../vendor/arkhe-i18n-pt-br-0.1.0.tgz",
+    "@arkhe/mmr-wasm": "file:../vendor/arkhe-mmr-wasm-0.3.0.tgz",
     "@arkhe/offline-web-policy": "file:../vendor/arkhe-offline-web-policy-0.1.0.tgz",
+    "@headlessui/react": "^2.2.10",
     "@solana/spl-token": "^0.4.15",
     "@solana/wallet-adapter-base": "^0.9.28",
     "@solana/wallet-adapter-react": "^0.15.40",

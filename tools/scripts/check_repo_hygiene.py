@@ -33,9 +33,10 @@ import json
 import re
 import subprocess
 import sys
-import tomllib
 from pathlib import Path
 from urllib.parse import urlparse
+
+import tomllib
 
 ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_ALLOWLIST_FILE = ".github/repo-hygiene-allowlist.txt"
@@ -558,15 +559,9 @@ def main(argv: list[str] | None = None) -> int:
         print(
             f"repo hygiene FAILED: found {len(empty_contracts_abis)} empty/incomplete contract or ABI file(s):"
         )
-        for rel, reason in empty_contracts_abis:
-            print(f"::error file={rel}::{reason}")
-            print(f"  - {rel}: {reason}")
-
-    if orphaned_manifests:
-        print(f"repo hygiene FAILED: found {len(orphaned_manifests)} orphaned Cargo manifest(s):")
-        for rel in orphaned_manifests:
+        for rel in unlisted_crates:
             print(
-                f"::error file={rel}::Orphaned Cargo.toml not registered in root [workspace].members: {rel}"
+                f"::error file={rel}::Package manifest omitted from root Cargo.toml workspace: {rel}"
             )
             print(f"  - {rel}")
 

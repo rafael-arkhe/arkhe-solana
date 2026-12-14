@@ -90,6 +90,15 @@ describe('arkhe_verify checkpoint authority and signed settlement vouchers', () 
         pendingAuthority: PublicKey;
       }>;
     };
+    work: {
+      fetch(address: PublicKey): Promise<{
+        authority: PublicKey;
+        recordHash: number[];
+        metadataUri: string;
+        anchoredAtSlot: BN;
+        bump: number;
+      }>;
+    };
     royaltyReceipt: {
       fetch(address: PublicKey): Promise<{
         settlementId: number[];
@@ -289,18 +298,194 @@ describe('arkhe_verify checkpoint authority and signed settlement vouchers', () 
     expect(state.leafCount.toNumber()).to.equal(2);
   });
 
-  it('settles SOL royalty only with a valid, unexpired Ed25519 voucher and blocks replay', async () => {
-    const recipient = Keypair.generate().publicKey;
+  it('anchors deterministic Work PDAs and rejects invalid inputs or duplicates', async () => {
+    const creator = Keypair.generate();
+    await airdrop(provider, creator.publicKey);
+
+    const recordHash = Buffer.alloc(32, 0xaa);
+    const [workPda] = PublicKey.findProgramAddressSync(
+      [Buffer.from('work'), recordHash],
+      program.programId
+    );
+    const metadataUri = 'ipfs://bafybeigdyrzt5sfp7udm7hu76uh7y26nf3efuylqabf3oclgtqy55fbzdi';
+
+    // Rejects all-zero record_hash
+    const zeroHash = Buffer.alloc(32, 0);
+    const [zeroWorkPda] = PublicKey.findProgramAddressSync(
+      [Buffer.from('work'), zeroHash],
+      program.programId
+    );
+    await expectRejection(
+      () =>
+        program.methods
+          .anchorRecord(Array.from(zeroHash), metadataUri)
+          .accounts({
+            work: zeroWorkPda,
+            authority: creator.publicKey,
+            systemProgram: SystemProgram.programId,
+          })
+          .signers([creator])
+          .rpc(),
+      'anchorRecord with all-zero record_hash'
+    );
+
+    // Rejects empty metadata_uri
+    await expectRejection(
+      () =>
+        program.methods
+          .anchorRecord(Array.from(recordHash), '   ')
+          .accounts({
+            work: workPda,
+            authority: creator.publicKey,
+            systemProgram: SystemProgram.programId,
+          })
+          .signers([creator])
+          .rpc(),
+      'anchorRecord with empty metadata_uri'
+    );
+
+    // Succeeds for valid record_hash and metadata_uri
+    await program.methods
+      .anchorRecord(Array.from(recordHash), `  ${metadataUri}  `)
+      .accounts({
+        work: workPda,
+        authority: creator.publicKey,
+        systemProgram: SystemProgram.programId,
+      })
+      .signers([creator])
+      .rpc();
+
+    const work = await accounts.work.fetch(workPda);
+    expect(work.authority.toBase58()).to.equal(creator.publicKey.toBase58());
+    expect(Array.from(work.recordHash)).to.deep.equal(Array.from(recordHash));
+    expect(work.metadataUri).to.equal(metadataUri);
+
+    // Rejects duplicate anchoring of the same record_hash
+    await expectRejection(
+      () =>
+        program.methods
+          .anchorRecord(Array.from(recordHash), metadataUri)
+          .accounts({
+            work: workPda,
+            authority: attacker.publicKey,
+            systemProgram: SystemProgram.programId,
+          })
+          .signers([attacker])
+          .rpc(),
+      'duplicate anchorRecord for same record_hash'
+    );
+  });
+
+  it('settles SOL royalty only for anchored Work PDAs with valid Ed25519 voucher, matching authority, and blocks replay', async () => {
+    const creator = Keypair.generate();
+    await airdrop(provider, creator.publicKey);
+    const recipient = creator.publicKey;
     const recordHash = Buffer.alloc(32, 0xab);
     const amountLamports = 100_000_000n; // 0.1 SOL
     const currentSlot = BigInt(await provider.connection.getSlot('confirmed'));
     const validExpirySlot = currentSlot + 500n;
+
+    const deriveWorkPda = (hash: Buffer): PublicKey =>
+      PublicKey.findProgramAddressSync(
+        [Buffer.from('work'), hash],
+        program.programId
+      )[0];
 
     const deriveReceiptPda = (settlementId: Buffer): PublicKey =>
       PublicKey.findProgramAddressSync(
         [Buffer.from('receipt'), settlementId],
         program.programId
       )[0];
+
+    const workPda = deriveWorkPda(recordHash);
+
+    // 0. Unanchored work is rejected even with a valid Ed25519 voucher
+    const unanchoredSettlementId = Buffer.alloc(32, 0x05);
+    const unanchoredMsg = buildSettlementVoucherMessage({
+      programId: program.programId,
+      recordHash,
+      recipient,
+      amount: amountLamports,
+      settlementId: unanchoredSettlementId,
+      expirySlot: validExpirySlot,
+    });
+    const unanchoredIx = Ed25519Program.createInstructionWithPublicKey({
+      publicKey: rotatedAuthority.publicKey.toBytes(),
+      message: unanchoredMsg,
+      signature: signEd25519(rotatedAuthority, unanchoredMsg),
+    });
+    await expectRejection(
+      () =>
+        program.methods
+          .settleRoyalty(
+            Array.from(recordHash),
+            new BN(amountLamports.toString()),
+            Array.from(unanchoredSettlementId),
+            new BN(validExpirySlot.toString())
+          )
+          .accounts({
+            checkpoint: checkpointPda,
+            work: workPda,
+            receipt: deriveReceiptPda(unanchoredSettlementId),
+            payer: provider.wallet.publicKey,
+            recipient,
+            instructionsSysvar: SYSVAR_INSTRUCTIONS_PUBKEY,
+            systemProgram: SystemProgram.programId,
+          })
+          .preInstructions([unanchoredIx])
+          .rpc(),
+      'settleRoyalty for unanchored Work PDA'
+    );
+
+    // Anchor the Work PDA to creator
+    await program.methods
+      .anchorRecord(Array.from(recordHash), 'ipfs://bafybeigarkheworksettlement')
+      .accounts({
+        work: workPda,
+        authority: creator.publicKey,
+        systemProgram: SystemProgram.programId,
+      })
+      .signers([creator])
+      .rpc();
+
+    // 0b. Recipient mismatch against work.authority is rejected even with a valid voucher
+    const wrongRecipient = Keypair.generate().publicKey;
+    const mismatchSettlementId = Buffer.alloc(32, 0x06);
+    const mismatchMsg = buildSettlementVoucherMessage({
+      programId: program.programId,
+      recordHash,
+      recipient: wrongRecipient,
+      amount: amountLamports,
+      settlementId: mismatchSettlementId,
+      expirySlot: validExpirySlot,
+    });
+    const mismatchIx = Ed25519Program.createInstructionWithPublicKey({
+      publicKey: rotatedAuthority.publicKey.toBytes(),
+      message: mismatchMsg,
+      signature: signEd25519(rotatedAuthority, mismatchMsg),
+    });
+    await expectRejection(
+      () =>
+        program.methods
+          .settleRoyalty(
+            Array.from(recordHash),
+            new BN(amountLamports.toString()),
+            Array.from(mismatchSettlementId),
+            new BN(validExpirySlot.toString())
+          )
+          .accounts({
+            checkpoint: checkpointPda,
+            work: workPda,
+            receipt: deriveReceiptPda(mismatchSettlementId),
+            payer: provider.wallet.publicKey,
+            recipient: wrongRecipient,
+            instructionsSysvar: SYSVAR_INSTRUCTIONS_PUBKEY,
+            systemProgram: SystemProgram.programId,
+          })
+          .preInstructions([mismatchIx])
+          .rpc(),
+      'settleRoyalty with recipient != work.authority'
+    );
 
     // 1. Missing Ed25519 instruction is rejected
     const missingIxSettlementId = Buffer.alloc(32, 0x10);
@@ -315,6 +500,7 @@ describe('arkhe_verify checkpoint authority and signed settlement vouchers', () 
           )
           .accounts({
             checkpoint: checkpointPda,
+            work: workPda,
             receipt: deriveReceiptPda(missingIxSettlementId),
             payer: provider.wallet.publicKey,
             recipient,
@@ -351,6 +537,7 @@ describe('arkhe_verify checkpoint authority and signed settlement vouchers', () 
           )
           .accounts({
             checkpoint: checkpointPda,
+            work: workPda,
             receipt: deriveReceiptPda(wrongSignerSettlementId),
             payer: provider.wallet.publicKey,
             recipient,
@@ -388,6 +575,7 @@ describe('arkhe_verify checkpoint authority and signed settlement vouchers', () 
           )
           .accounts({
             checkpoint: checkpointPda,
+            work: workPda,
             receipt: deriveReceiptPda(tamperedSettlementId),
             payer: provider.wallet.publicKey,
             recipient,
@@ -426,6 +614,7 @@ describe('arkhe_verify checkpoint authority and signed settlement vouchers', () 
           )
           .accounts({
             checkpoint: checkpointPda,
+            work: workPda,
             receipt: deriveReceiptPda(expiredSettlementId),
             payer: provider.wallet.publicKey,
             recipient,
@@ -465,6 +654,7 @@ describe('arkhe_verify checkpoint authority and signed settlement vouchers', () 
       )
       .accounts({
         checkpoint: checkpointPda,
+        work: workPda,
         receipt: receiptPda,
         payer: provider.wallet.publicKey,
         recipient,
@@ -498,6 +688,7 @@ describe('arkhe_verify checkpoint authority and signed settlement vouchers', () 
           )
           .accounts({
             checkpoint: checkpointPda,
+            work: workPda,
             receipt: receiptPda,
             payer: provider.wallet.publicKey,
             recipient,

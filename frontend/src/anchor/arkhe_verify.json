@@ -109,10 +109,50 @@
       ]
     },
     {
+      "name": "anchorRecord",
+      "accounts": [
+        {
+          "name": "work",
+          "isMut": true,
+          "isSigner": false
+        },
+        {
+          "name": "authority",
+          "isMut": true,
+          "isSigner": true
+        },
+        {
+          "name": "systemProgram",
+          "isMut": false,
+          "isSigner": false
+        }
+      ],
+      "args": [
+        {
+          "name": "recordHash",
+          "type": {
+            "array": [
+              "u8",
+              32
+            ]
+          }
+        },
+        {
+          "name": "metadataUri",
+          "type": "string"
+        }
+      ]
+    },
+    {
       "name": "settleRoyalty",
       "accounts": [
         {
           "name": "checkpoint",
+          "isMut": false,
+          "isSigner": false
+        },
+        {
+          "name": "work",
           "isMut": false,
           "isSigner": false
         },
@@ -206,6 +246,39 @@
           {
             "name": "pendingAuthority",
             "type": "publicKey"
+          }
+        ]
+      }
+    },
+    {
+      "name": "Work",
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "authority",
+            "type": "publicKey"
+          },
+          {
+            "name": "recordHash",
+            "type": {
+              "array": [
+                "u8",
+                32
+              ]
+            }
+          },
+          {
+            "name": "metadataUri",
+            "type": "string"
+          },
+          {
+            "name": "anchoredAtSlot",
+            "type": "u64"
+          },
+          {
+            "name": "bump",
+            "type": "u8"
           }
         ]
       }
@@ -349,6 +422,36 @@
       ]
     },
     {
+      "name": "WorkAnchoredEvent",
+      "fields": [
+        {
+          "name": "authority",
+          "type": "publicKey",
+          "index": false
+        },
+        {
+          "name": "recordHash",
+          "type": {
+            "array": [
+              "u8",
+              32
+            ]
+          },
+          "index": false
+        },
+        {
+          "name": "metadataUri",
+          "type": "string",
+          "index": false
+        },
+        {
+          "name": "slot",
+          "type": "u64",
+          "index": false
+        }
+      ]
+    },
+    {
       "name": "RoyaltySettledEvent",
       "fields": [
         {
@@ -479,6 +582,26 @@
       "code": 6016,
       "name": "InvalidVoucherSignature",
       "msg": "Assinatura Ed25519 do voucher de liquidação inválida ou não autorizada."
+    },
+    {
+      "code": 6017,
+      "name": "EmptyMetadataUri",
+      "msg": "A URI de metadados C2PA não pode estar vazia."
+    },
+    {
+      "code": 6018,
+      "name": "MetadataUriTooLong",
+      "msg": "A URI de metadados C2PA excede o limite máximo de 200 bytes UTF-8."
+    },
+    {
+      "code": 6019,
+      "name": "InvalidMetadataUri",
+      "msg": "A URI de metadados C2PA contém caracteres de controle inválidos."
+    },
+    {
+      "code": 6020,
+      "name": "UnauthorizedRecipient",
+      "msg": "O destinatário do royalty deve corresponder à autoridade registrada da obra."
     }
   ]
 }

@@ -12,8 +12,14 @@ declare_id!("85bCURXZaXqGuFG6iwAUVnjexm5FwNZwUj9odzUAJwaY");
 /// PDA seed for the singleton `MmrRootCheckpoint` account.
 pub const MMR_ROOT_SEED: &[u8] = b"mmr_root";
 
+/// PDA seed prefix for deterministic `Work` provenance accounts (`[b"work", record_hash]`).
+pub const WORK_SEED: &[u8] = b"work";
+
 /// PDA seed prefix for single-use `RoyaltyReceipt` replay-protection accounts.
 pub const RECEIPT_SEED: &[u8] = b"receipt";
+
+/// Maximum UTF-8 byte length for a `Work.metadata_uri` string.
+pub const MAX_METADATA_URI_LEN: usize = 200;
 
 /// Domain separator for canonical Ed25519 royalty settlement vouchers.
 pub const ROYALTY_VOUCHER_DOMAIN: &[u8; 16] = b"ARKHE-ROYALTY-V1";
@@ -73,11 +79,28 @@ pub fn validate_mmr_root_update(
     Ok(())
 }
 
+/// Validates inputs for anchoring a deterministic `Work` provenance PDA.
+pub fn validate_anchor_record(record_hash: [u8; 32], metadata_uri: &str) -> Result<String> {
+    require!(record_hash != [0u8; 32], ArkheError::InvalidRecordHash);
+    require!(
+        metadata_uri.len() <= MAX_METADATA_URI_LEN,
+        ArkheError::MetadataUriTooLong
+    );
+    let trimmed = metadata_uri.trim();
+    require!(!trimmed.is_empty(), ArkheError::EmptyMetadataUri);
+    require!(
+        !trimmed.chars().any(|c| c.is_control()),
+        ArkheError::InvalidMetadataUri
+    );
+    Ok(trimmed.to_string())
+}
+
 /// Validates inputs and recipient constraints for a SOL royalty settlement.
 pub fn validate_royalty_settlement(
     record_hash: [u8; 32],
     amount: u64,
     recipient: Pubkey,
+    work_authority: Pubkey,
     settlement_id: [u8; 32],
     current_slot: u64,
     expiry_slot: u64,
@@ -88,6 +111,7 @@ pub fn validate_royalty_settlement(
     require_keys_neq!(recipient, Pubkey::default(), ArkheError::InvalidRecipient);
     require_keys_neq!(recipient, system_program::ID, ArkheError::InvalidRecipient);
     require_keys_neq!(recipient, crate::ID, ArkheError::InvalidRecipient);
+    require_keys_eq!(recipient, work_authority, ArkheError::UnauthorizedRecipient);
     require!(current_slot <= expiry_slot, ArkheError::VoucherExpired);
     Ok(())
 }
@@ -316,9 +340,37 @@ pub mod arkhe_verify {
         Ok(())
     }
 
-    /// Settles a SOL royalty payment from `payer` to `recipient` via System Program CPI
-    /// after verifying a preceding Ed25519 voucher signed by `checkpoint.authority` and
-    /// initializing a single-use `RoyaltyReceipt` PDA for replay protection.
+    /// Anchors a 32-byte BLAKE3 work `record_hash` and C2PA `metadata_uri` into a
+    /// deterministic `Work` PDA bound to the signing creator `authority`.
+    pub fn anchor_record(
+        ctx: Context<AnchorRecord>,
+        record_hash: [u8; 32],
+        metadata_uri: String,
+    ) -> Result<()> {
+        let normalized_uri = validate_anchor_record(record_hash, &metadata_uri)?;
+        let authority_key = ctx.accounts.authority.key();
+        let slot = Clock::get()?.slot;
+
+        let work = &mut ctx.accounts.work;
+        work.authority = authority_key;
+        work.record_hash = record_hash;
+        work.metadata_uri = normalized_uri.clone();
+        work.anchored_at_slot = slot;
+        work.bump = ctx.bumps.work;
+
+        emit!(WorkAnchoredEvent {
+            authority: authority_key,
+            record_hash,
+            metadata_uri: normalized_uri,
+            slot,
+        });
+
+        Ok(())
+    }
+
+    /// Settles a SOL royalty payment from `payer` to `work.authority` via System Program CPI
+    /// after verifying an anchored `Work` PDA, a preceding Ed25519 voucher signed by
+    /// `checkpoint.authority`, and initializing a single-use `RoyaltyReceipt` PDA for replay protection.
     pub fn settle_royalty(
         ctx: Context<SettleRoyalty>,
         record_hash: [u8; 32],
@@ -330,11 +382,13 @@ pub mod arkhe_verify {
         validate_authority_pubkey(checkpoint_authority)?;
 
         let recipient_key = ctx.accounts.recipient.key();
+        let work_authority = ctx.accounts.work.authority;
         let slot = Clock::get()?.slot;
         validate_royalty_settlement(
             record_hash,
             amount,
             recipient_key,
+            work_authority,
             settlement_id,
             slot,
             expiry_slot,
@@ -456,6 +510,22 @@ pub struct PostMmrRoot<'info> {
 }
 
 #[derive(Accounts)]
+#[instruction(record_hash: [u8; 32])]
+pub struct AnchorRecord<'info> {
+    #[account(
+        init,
+        payer = authority,
+        space = 8 + Work::INIT_SPACE,
+        seeds = [WORK_SEED, record_hash.as_ref()],
+        bump
+    )]
+    pub work: Account<'info, Work>,
+    #[account(mut)]
+    pub authority: Signer<'info>,
+    pub system_program: Program<'info, System>,
+}
+
+#[derive(Accounts)]
 #[instruction(record_hash: [u8; 32], amount: u64, settlement_id: [u8; 32], expiry_slot: u64)]
 pub struct SettleRoyalty<'info> {
     #[account(
@@ -463,6 +533,12 @@ pub struct SettleRoyalty<'info> {
         bump = checkpoint.bump,
     )]
     pub checkpoint: Account<'info, MmrRootCheckpoint>,
+    #[account(
+        seeds = [WORK_SEED, record_hash.as_ref()],
+        bump = work.bump,
+        constraint = work.record_hash == record_hash @ ArkheError::InvalidRecordHash,
+    )]
+    pub work: Account<'info, Work>,
     #[account(
         init,
         payer = payer,
@@ -473,7 +549,10 @@ pub struct SettleRoyalty<'info> {
     pub receipt: Account<'info, RoyaltyReceipt>,
     #[account(mut)]
     pub payer: Signer<'info>,
-    #[account(mut)]
+    #[account(
+        mut,
+        constraint = recipient.key() == work.authority @ ArkheError::UnauthorizedRecipient,
+    )]
     pub recipient: SystemAccount<'info>,
     /// CHECK: Verified by address constraint to be the Solana Instructions sysvar.
     #[account(address = sysvar_instructions::ID @ ArkheError::InvalidInstructionsSysvar)]
@@ -491,6 +570,18 @@ pub struct MmrRootCheckpoint {
     pub updated_at_slot: u64,
     pub bump: u8,
     pub pending_authority: Pubkey,
+}
+
+/// Deterministic on-chain provenance record binding a BLAKE3 work hash to its creator wallet.
+#[account]
+#[derive(InitSpace)]
+pub struct Work {
+    pub authority: Pubkey,
+    pub record_hash: [u8; 32],
+    #[max_len(MAX_METADATA_URI_LEN)]
+    pub metadata_uri: String,
+    pub anchored_at_slot: u64,
+    pub bump: u8,
 }
 
 /// Single-use on-chain receipt PDA preventing replay of a signed royalty settlement voucher.
@@ -532,6 +623,14 @@ pub struct MmrRootPostedEvent {
     pub authority: Pubkey,
     pub root: [u8; 32],
     pub leaf_count: u64,
+    pub slot: u64,
+}
+
+#[event]
+pub struct WorkAnchoredEvent {
+    pub authority: Pubkey,
+    pub record_hash: [u8; 32],
+    pub metadata_uri: String,
     pub slot: u64,
 }
 
@@ -581,6 +680,14 @@ pub enum ArkheError {
     MissingVoucherSignature,
     #[msg("Assinatura Ed25519 do voucher de liquidação inválida ou não autorizada.")]
     InvalidVoucherSignature,
+    #[msg("A URI de metadados C2PA não pode estar vazia.")]
+    EmptyMetadataUri,
+    #[msg("A URI de metadados C2PA excede o limite máximo de 200 bytes UTF-8.")]
+    MetadataUriTooLong,
+    #[msg("A URI de metadados C2PA contém caracteres de controle inválidos.")]
+    InvalidMetadataUri,
+    #[msg("O destinatário do royalty deve corresponder à autoridade registrada da obra.")]
+    UnauthorizedRecipient,
 }
 
 #[cfg(test)]
@@ -631,6 +738,8 @@ mod tests {
         );
         // 32 (authority) + 32 (root) + 8 (leaf_count) + 8 (updated_at_slot) + 1 (bump) + 32 (pending_authority)
         assert_eq!(MmrRootCheckpoint::INIT_SPACE, 113);
+        // 32 (authority) + 32 (record_hash) + (4 + 200) (metadata_uri) + 8 (anchored_at_slot) + 1 (bump)
+        assert_eq!(Work::INIT_SPACE, 277);
         // 32 (settlement_id) + 32 (record_hash) + 32 (payer) + 32 (recipient) + 8 (amount) + 8 (settled_at_slot) + 1 (bump)
         assert_eq!(RoyaltyReceipt::INIT_SPACE, 145);
 
@@ -724,8 +833,32 @@ mod tests {
     }
 
     #[test]
+    fn anchor_record_enforces_hash_and_metadata_uri_rules() {
+        let record_hash = [0x12u8; 32];
+
+        // Valid URI is trimmed and accepted
+        let uri = validate_anchor_record(record_hash, "  ipfs://bafybeigarkhework  ").unwrap();
+        assert_eq!(uri, "ipfs://bafybeigarkhework");
+
+        // Zero record hash rejected
+        assert!(validate_anchor_record([0u8; 32], "ipfs://ok").is_err());
+
+        // Empty or whitespace-only URI rejected
+        assert!(validate_anchor_record(record_hash, "").is_err());
+        assert!(validate_anchor_record(record_hash, "   \t  ").is_err());
+
+        // URI exceeding 200 UTF-8 bytes rejected
+        let long_uri = format!("ipfs://{}", "a".repeat(MAX_METADATA_URI_LEN));
+        assert!(validate_anchor_record(record_hash, &long_uri).is_err());
+
+        // Control characters rejected
+        assert!(validate_anchor_record(record_hash, "ipfs://bad\nuri").is_err());
+    }
+
+    #[test]
     fn settle_royalty_enforces_amount_hash_recipient_settlement_id_and_expiry() {
-        let recipient = Pubkey::new_unique();
+        let work_authority = Pubkey::new_unique();
+        let wrong_recipient = Pubkey::new_unique();
         let record_hash = [0xabu8; 32];
         let settlement_id = [0xcdu8; 32];
 
@@ -733,18 +866,32 @@ mod tests {
         assert!(validate_royalty_settlement(
             record_hash,
             100_000_000,
-            recipient,
+            work_authority,
+            work_authority,
             settlement_id,
             100,
             100,
         )
         .is_ok());
 
+        // Recipient mismatch with work.authority rejected
+        assert!(validate_royalty_settlement(
+            record_hash,
+            100_000_000,
+            wrong_recipient,
+            work_authority,
+            settlement_id,
+            100,
+            100,
+        )
+        .is_err());
+
         // Expired voucher rejected when current_slot > expiry_slot
         assert!(validate_royalty_settlement(
             record_hash,
             100_000_000,
-            recipient,
+            work_authority,
+            work_authority,
             settlement_id,
             101,
             100,
@@ -752,26 +899,46 @@ mod tests {
         .is_err());
 
         // Zero-amount rejected
-        assert!(
-            validate_royalty_settlement(record_hash, 0, recipient, settlement_id, 50, 100).is_err()
-        );
+        assert!(validate_royalty_settlement(
+            record_hash,
+            0,
+            work_authority,
+            work_authority,
+            settlement_id,
+            50,
+            100
+        )
+        .is_err());
 
         // All-zero record hash rejected
-        assert!(
-            validate_royalty_settlement([0u8; 32], 100_000, recipient, settlement_id, 50, 100)
-                .is_err()
-        );
+        assert!(validate_royalty_settlement(
+            [0u8; 32],
+            100_000,
+            work_authority,
+            work_authority,
+            settlement_id,
+            50,
+            100
+        )
+        .is_err());
 
         // All-zero settlement_id rejected
-        assert!(
-            validate_royalty_settlement(record_hash, 100_000, recipient, [0u8; 32], 50, 100)
-                .is_err()
-        );
+        assert!(validate_royalty_settlement(
+            record_hash,
+            100_000,
+            work_authority,
+            work_authority,
+            [0u8; 32],
+            50,
+            100
+        )
+        .is_err());
 
         // Invalid recipients rejected
         assert!(validate_royalty_settlement(
             record_hash,
             100_000,
+            Pubkey::default(),
             Pubkey::default(),
             settlement_id,
             50,
@@ -782,6 +949,7 @@ mod tests {
             record_hash,
             100_000,
             system_program::ID,
+            system_program::ID,
             settlement_id,
             50,
             100
@@ -790,6 +958,7 @@ mod tests {
         assert!(validate_royalty_settlement(
             record_hash,
             100_000,
+            crate::ID,
             crate::ID,
             settlement_id,
             50,

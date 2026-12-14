@@ -163,7 +163,7 @@ export function ActivityFeedPanel() {
                       <div className="flex items-center gap-3">
                         {item.slot !== undefined && (
                           <span className="font-code-sm text-xs tabular-nums text-on-surface-variant">
-                            Slot {item.slot.toLocaleString('en-US')}
+                            Slot {item.slot.toLocaleString('pt-BR')}
                           </span>
                         )}
                         <a

@@ -211,6 +211,7 @@ export function toDemoMmrCheckpoint(
   return {
     pda: 'DemoMmrRootCheckpointPDA11111111111111111111',
     authority: DEMO_AUTHORITY_ADDRESS,
+    pendingAuthority: PublicKey.default.toBase58(),
     root: hexToBytes(state.mmrRootHex),
     rootHex: state.mmrRootHex,
     leafCount: BigInt(state.leafCount),
