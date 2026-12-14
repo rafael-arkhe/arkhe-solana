@@ -31,6 +31,6 @@ jobs:
         working-directory: arkhe-preflight-verifier
         run: npm install --ignore-scripts && npm run build && npm test
 
-      - name: Verify offline policy & build arkhe-solana frontend
+      - name: Verify offline policy, build, and test arkhe-solana frontend
         working-directory: frontend
-        run: npm install && npm run check:offline-policy && npm run build
+        run: npm install && npm run check:offline-policy && npm run build && npx vitest run

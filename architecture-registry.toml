@@ -44,8 +44,8 @@ p2p_zkvm_guest_path = "p2p/crates/common/arkhe-zkvm-guest"
 [repositories.arkhe]
 repo = "rafael-arkhe/arkhe"
 license = "MIT OR Apache-2.0"
-role = "Fonte canônica para verificação formal em Lean, primitivas OVB/PQC e kernel bare-metal no_std"
-min_rev = "9b435f0b2b806c0ef62edf173e1c62d6429dbdd8"
+role = "Fonte canônica para verificação formal em Lean, primitivas OVB/PQC, arkhe-mmr e kernel bare-metal no_std"
+min_rev = "3090d53c4f9c933157dfc74c30857766bb8e7a90"
 formal_verification_paths = [
     "lean-llm-agi/AGIKernel.lean",
     "lean-llm-agi/Boundary.lean",
@@ -55,7 +55,7 @@ ovb_pqc_workspace = "crates"
 [repositories.quadratic-agi]
 repo = "rafael-arkhe/quadratic-agi"
 license = "MIT"
-role = "Fonte canônica para pesquisa, especificações de protocolo e arkhe-mmr"
+role = "Fonte canônica para pesquisa e especificações de protocolo"
 min_rev = "31f63c3adaa5aa71e81d94302334d547c481840f"
 
 [repositories.arkhe-os]

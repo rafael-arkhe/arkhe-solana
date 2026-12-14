@@ -25,8 +25,10 @@ import {
 import {
   appendDemoRoyaltyActivity,
   appendDemoWork,
+  buildUrlWithWorkspaceMode,
   clearDemoWorkspaceState,
   loadDemoWorkspaceState,
+  parseWorkspaceModeFromSearch,
   saveDemoWorkspaceState,
   toDemoMmrCheckpoint,
   toWorkspaceWorkRecords,
@@ -122,8 +124,10 @@ export function SolanaWorkspaceProvider({
   const { connection } = useConnection();
   const { publicKey, sendTransaction } = useWallet();
 
-  // Always default to live Solana mode on initial load so wallet users never see simulated data by accident.
-  const [mode, setModeState] = useState<WorkspaceMode>('live');
+  // Default to live Solana mode unless ?mode=demo is explicitly present in the URL.
+  const [mode, setModeState] = useState<WorkspaceMode>(() =>
+    typeof window !== 'undefined' ? parseWorkspaceModeFromSearch(window.location.search) : 'live'
+  );
 
   const networkOption = useMemo(() => getNetworkOptions()[network], [network]);
   const programIdObj = useMemo(() => getArkheProgramId(), []);
@@ -152,6 +156,13 @@ export function SolanaWorkspaceProvider({
 
   const setMode = useCallback((nextMode: WorkspaceMode) => {
     setModeState(nextMode);
+    if (typeof window !== 'undefined') {
+      const nextUrl = buildUrlWithWorkspaceMode(window.location.href, nextMode);
+      const currentUrl = `${window.location.pathname}${window.location.search}${window.location.hash}`;
+      if (nextUrl !== currentUrl) {
+        window.history.replaceState(window.history.state, '', nextUrl);
+      }
+    }
     if (nextMode === 'live') {
       setLiveTelemetry((prev) => ({
         ...prev,
@@ -159,6 +170,26 @@ export function SolanaWorkspaceProvider({
         error: null,
       }));
     }
+  }, []);
+
+  // Keep workspace mode synchronized with browser history navigation (back/forward).
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const handlePopState = () => {
+      const nextMode = parseWorkspaceModeFromSearch(window.location.search);
+      setModeState(nextMode);
+      if (nextMode === 'live') {
+        setLiveTelemetry((prev) => ({
+          ...prev,
+          status: prev.slot !== null ? 'online' : 'connecting',
+          error: null,
+        }));
+      }
+    };
+    window.addEventListener('popstate', handlePopState);
+    return () => {
+      window.removeEventListener('popstate', handlePopState);
+    };
   }, []);
 
   const refreshTelemetry = useCallback(async () => {

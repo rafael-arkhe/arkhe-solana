@@ -13,6 +13,3 @@ forbidden-dir:vendor/README.md
 
 # Standalone WASM C2PA bridge crate isolated outside root workspace due to upstream rasn/bs58 conflicts
 unlisted-crate:crates/arkhe-c2pa-bridge/Cargo.toml
-
-# Standalone Anchor 0.30.1 Solana program excluded from root Rust workspace
-unlisted-crate:programs/arkhe-verify/Cargo.toml
