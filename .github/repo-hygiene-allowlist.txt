@@ -7,6 +7,9 @@
 # Vendored @arkhe/i18n-pt-br tarball consumed by frontend and i18n-check.yml
 forbidden-dir:vendor/arkhe-i18n-pt-br-0.1.0.tgz
 
+# Vendored @arkhe/design-system tarball consumed by frontend and i18n-check.yml
+forbidden-dir:vendor/arkhe-design-system-0.1.0.tgz
+
 # Vendored @arkhe/offline-web-policy tarball and sync documentation consumed by frontend and i18n-check.yml
 forbidden-dir:vendor/arkhe-offline-web-policy-0.1.0.tgz
 forbidden-dir:vendor/README.md

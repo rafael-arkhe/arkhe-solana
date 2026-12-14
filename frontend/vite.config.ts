@@ -1,3 +1,4 @@
+import tailwindcss from '@tailwindcss/vite'
 import react from '@vitejs/plugin-react'
 import { defineConfig, type Plugin } from 'vite'
 
@@ -30,7 +31,7 @@ function stripRemoteFontImports(): Plugin {
 
 // https://vite.dev/config/
 export default defineConfig({
-  plugins: [stripRemoteFontImports(), react()],
+  plugins: [stripRemoteFontImports(), react(), tailwindcss()],
   build: {
     assetsInlineLimit: 0,
   },
