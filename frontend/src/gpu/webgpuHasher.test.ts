@@ -554,4 +554,17 @@ describe('WebGPUHasher', () => {
     expect(hasher.shaderVersion).toBe('v1.0-mock-poc');
     expect(hasher.isExperimentalMock).toBe(true);
   });
+
+  it('throws a pt-BR error message when WebGPU is unavailable', async () => {
+    Object.defineProperty(globalThis, 'navigator', {
+      value: {},
+      writable: true,
+      configurable: true,
+    });
+
+    const hasher = new WebGPUHasher();
+    await expect(hasher.hash(new Uint8Array(64))).rejects.toThrow(
+      'WebGPU indisponível neste navegador.',
+    );
+  });
 });
