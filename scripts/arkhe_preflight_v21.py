@@ -33,16 +33,10 @@ DEPENDÊNCIAS:
   pip install rfc8785 requests base58 cryptography pydantic scipy encypher-c2pa
 """
 
-import argparse
 import hashlib
 import json
-import math
 import re
-import sys
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
-from pathlib import Path
-from typing import Any, Literal, Optional
 
 try:
     import rfc8785
@@ -66,6 +60,7 @@ except ImportError:
 
 try:
     from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
+
     PYDANTIC_AVAILABLE = True
 except ImportError:
     BaseModel = object
@@ -77,6 +72,7 @@ except ImportError:
 
 try:
     from scipy.stats import beta as scipy_beta
+
     SCIPY_AVAILABLE = True
 except ImportError:
     scipy_beta = None
@@ -112,12 +108,22 @@ DEFAULT_MAX_FPR = 0.05
 
 CONTENT_FIELDS = {
     "1.0": [
-        "schema_version", "generated_at", "target_a", "target_b",
-        "similarity", "manifest", "script_sha256",
+        "schema_version",
+        "generated_at",
+        "target_a",
+        "target_b",
+        "similarity",
+        "manifest",
+        "script_sha256",
     ],
     "1.1": [
-        "schema_version", "generated_at", "target_a", "target_b",
-        "similarity", "manifest", "script_sha256",
+        "schema_version",
+        "generated_at",
+        "target_a",
+        "target_b",
+        "similarity",
+        "manifest",
+        "script_sha256",
     ],
 }
 
@@ -135,7 +141,9 @@ def _h_ascii(s: str) -> str:
 def canonical_bytes(obj) -> bytes:
     if rfc8785 is None:
         # Fallback implementation if rfc8785 is not present
-        return json.dumps(obj, sort_keys=True, separators=(',', ':'), ensure_ascii=False).encode('utf-8')
+        return json.dumps(obj, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode(
+            "utf-8"
+        )
     return rfc8785.dumps(obj)
 
 
@@ -153,6 +161,7 @@ def pair_id_canonical(sha_a: str, sha_b: str) -> str:
 # ────────────────────────────────────────────────────────────
 # MMR primitivas (produção)
 # ────────────────────────────────────────────────────────────
+
 
 def _fold_path(leaf_hex: str, path: list) -> str:
     current = leaf_hex
@@ -193,6 +202,7 @@ def expected_directions(local_index: int, height: int) -> list:
 # Resultado
 # ────────────────────────────────────────────────────────────
 
+
 @dataclass
 class Check:
     id: str
@@ -205,9 +215,9 @@ class Check:
 @dataclass
 class PreflightResult:
     checks: list = field(default_factory=list)
-    content_hash: Optional[str] = None
-    tx_signature: Optional[str] = None
-    block_time: Optional[int] = None
+    content_hash: str | None = None
+    tx_signature: str | None = None
+    block_time: int | None = None
 
     def add(self, check):
         self.checks.append(check)
@@ -224,7 +234,7 @@ class PreflightResult:
             icon = {"PASS": "✓", "FAIL": "✗", "WARN": "⚠", "NOT_CHECKED": "○"}.get(c.result, "?")
             lines.append(f"  {icon} [{c.severity:9s}] {c.id}: {c.name} — {c.result}")
             if c.detail:
-                lines.append(f"      {detail}")
+                lines.append(f"      {c.detail}")
         return "\n".join(lines)
 
 
@@ -232,8 +242,10 @@ class PreflightResult:
 # Golden vectors
 # ────────────────────────────────────────────────────────────
 
+
 class _StubStep:
     __slots__ = ("direction", "sibling_hash")
+
     def __init__(self, direction, sibling_hash):
         self.direction = direction
         self.sibling_hash = sibling_hash
@@ -241,6 +253,7 @@ class _StubStep:
 
 class _StubPeak:
     __slots__ = ("height", "hash")
+
     def __init__(self, height, hash_):
         self.height = height
         self.hash = hash_
@@ -327,6 +340,7 @@ def run_selftest():
         except Exception as e:
             results.append((name, FAIL, f"{type(e).__name__}: {e}"))
     return results
+
 
 if __name__ == "__main__":
     print("Arkhe Preflight v21 reference script loaded successfully.")
