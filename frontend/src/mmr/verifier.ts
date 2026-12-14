@@ -67,7 +67,7 @@ function normalizeHashHex(value: string, label: string): string {
   const cleaned = value.trim().replace(/^0x/i, '').toLowerCase();
   if (!/^[0-9a-f]{64}$/.test(cleaned)) {
     throw new Error(
-      `${label} inválido: informe exatamente 64 caracteres hexadecimais (resumo BLAKE3 de 32 bytes).`
+      `${label} inválido: informe exatamente 64 caracteres hexadecimais (resumo BLAKE3 de 32 bytes).`,
     );
   }
   return cleaned;
@@ -154,9 +154,7 @@ export async function verifyAkgMmrV2InclusionProof(params: {
  * Computes the `AKG-MMR-v2` root hash from an ordered list of 64-char hex leaf hashes.
  */
 export async function computeAkgMmrV2Root(leavesHex: string[]): Promise<string> {
-  const normalized = leavesHex.map((leaf, idx) =>
-    normalizeHashHex(leaf, `Folha MMR #${idx}`)
-  );
+  const normalized = leavesHex.map((leaf, idx) => normalizeHashHex(leaf, `Folha MMR #${idx}`));
   await ensureArkheMmrWasm();
   return compute_mmr_root_json(JSON.stringify(normalized));
 }
@@ -166,11 +164,9 @@ export async function computeAkgMmrV2Root(leavesHex: string[]): Promise<string> 
  */
 export async function generateAkgMmrV2RootAndProof(
   leavesHex: string[],
-  targetIndex: number
+  targetIndex: number,
 ): Promise<GeneratedMmrProof> {
-  const normalized = leavesHex.map((leaf, idx) =>
-    normalizeHashHex(leaf, `Folha MMR #${idx}`)
-  );
+  const normalized = leavesHex.map((leaf, idx) => normalizeHashHex(leaf, `Folha MMR #${idx}`));
   await ensureArkheMmrWasm();
   const raw = mmr_root_and_proof_json(JSON.stringify(normalized), targetIndex);
   const parsed = JSON.parse(raw) as {

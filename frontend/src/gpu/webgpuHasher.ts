@@ -266,10 +266,7 @@ export class WebGPUHasher {
     const remainingBytes = chunkLength - alignedBytes;
     if (remainingBytes > 0) {
       this.tailBuffer.fill(0);
-      this.tailBuffer.set(
-        data.subarray(byteOffset + alignedBytes, byteOffset + chunkLength),
-        0,
-      );
+      this.tailBuffer.set(data.subarray(byteOffset + alignedBytes, byteOffset + chunkLength), 0);
       device.queue.writeBuffer(inputBuffer, alignedBytes, this.tailBuffer);
     }
   }

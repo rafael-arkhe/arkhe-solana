@@ -99,11 +99,20 @@ pre-commit validate-config
 pre-commit run ruff-check --files <caminho.py>
 ```
 
-### Python e TypeScript/Node (`ptbr-guard` e `pt-br-localization`)
+### Python e TypeScript/Node (`ptbr-guard`, `pt-br-localization` e `js-lint`)
 
-Workflows de CI: job `ptbr-guard` em `.github/workflows/ptbr-governance.yml` (fixado em `ptbr-guard-v1.3.0`) e job `pt-br-localization` em `.github/workflows/ci.yml`.
+Workflows de CI: job `ptbr-guard` em `.github/workflows/ptbr-governance.yml` (fixado em `ptbr-guard-v1.3.0`), job `pt-br-localization` em `.github/workflows/ci.yml` e jobs `root-biome`, `frontend-biome` e `preflight-verifier-lint` em `.github/workflows/js-lint.yml` (fixado por SHA em `rafael-arkhe/arkhe/.github/workflows/reusable-js-lint.yml`).
+
+Os pacotes JS/TS não-Angular (raiz e `frontend/`) são padronizados em **Biome** (`@biomejs/biome` 2.6.10) em modo estrito (`biome check --error-on-warnings .` e `biome format .`):
 
 ```bash
 python3 scripts/check_pt_br_locale.py
 node scripts/check-pt-br-localization.mjs
+
+# Biome (raiz e frontend) + verificador preflight
+npm run lint
+npm run format:check
+npm --prefix frontend run lint
+npm --prefix frontend run format:check
+npm --prefix arkhe-preflight-verifier run lint
 ```

@@ -1,13 +1,13 @@
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { hash as blake3WasmHash } from 'blake3-wasm-rs';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { resetBackendCache } from './backend';
 import {
   Blake3UnavailableError,
-  WasmBlake3Hasher,
   computeHash,
   disposeWebGPUHasher,
+  WasmBlake3Hasher,
   wasmBlake3Hasher,
 } from './hash';
 

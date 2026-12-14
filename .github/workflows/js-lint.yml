@@ -1,0 +1,68 @@
+name: JS/TS Lint (Biome)
+
+on:
+  pull_request:
+    paths:
+      - 'package.json'
+      - 'biome.json'
+      - 'scripts/**/*.mjs'
+      - 'scripts/**/*.js'
+      - 'tests/**/*.ts'
+      - 'sdk/typescript/**'
+      - 'frontend/**'
+      - 'arkhe-preflight-verifier/**'
+      - '.github/workflows/js-lint.yml'
+  push:
+    branches:
+      - main
+      - init-arkhe-repo-structure-12616459070799208584
+    paths:
+      - 'package.json'
+      - 'biome.json'
+      - 'scripts/**/*.mjs'
+      - 'scripts/**/*.js'
+      - 'tests/**/*.ts'
+      - 'sdk/typescript/**'
+      - 'frontend/**'
+      - 'arkhe-preflight-verifier/**'
+      - '.github/workflows/js-lint.yml'
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+jobs:
+  root-biome:
+    name: Biome Lint & Format (root)
+    uses: rafael-arkhe/arkhe/.github/workflows/reusable-js-lint.yml@fff611cdf6c7f5e2965a68fd5ed4ed4322de4113 # main
+    with:
+      working_directory: "."
+      package_manager: npm
+      node_version: "22"
+      install_command: npm install --no-save --no-audit --no-fund @biomejs/biome@2.6.10
+      lint_command: npm run lint
+      format_check_command: npm run format:check
+
+  frontend-biome:
+    name: Biome Lint & Format (frontend)
+    uses: rafael-arkhe/arkhe/.github/workflows/reusable-js-lint.yml@fff611cdf6c7f5e2965a68fd5ed4ed4322de4113 # main
+    with:
+      working_directory: frontend
+      package_manager: npm
+      node_version: "22"
+      lint_command: npm run lint
+      format_check_command: npm run format:check
+
+  preflight-verifier-lint:
+    name: Preflight Verifier Lint (arkhe-preflight-verifier)
+    uses: rafael-arkhe/arkhe/.github/workflows/reusable-js-lint.yml@fff611cdf6c7f5e2965a68fd5ed4ed4322de4113 # main
+    with:
+      working_directory: arkhe-preflight-verifier
+      package_manager: npm
+      node_version: "22"
+      install_command: "true"
+      lint_command: npm run lint

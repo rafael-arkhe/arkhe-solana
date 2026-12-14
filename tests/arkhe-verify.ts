@@ -1,5 +1,5 @@
+import crypto from 'node:crypto';
 import * as anchor from '@coral-xyz/anchor';
-import BN from 'bn.js';
 import {
   Ed25519Program,
   Keypair,
@@ -8,12 +8,10 @@ import {
   SYSVAR_INSTRUCTIONS_PUBKEY,
   SystemProgram,
 } from '@solana/web3.js';
+import BN from 'bn.js';
 import { expect } from 'chai';
-import crypto from 'node:crypto';
 
-const BPF_LOADER_UPGRADEABLE_ID = new PublicKey(
-  'BPFLoaderUpgradeab1e11111111111111111111111'
-);
+const BPF_LOADER_UPGRADEABLE_ID = new PublicKey('BPFLoaderUpgradeab1e11111111111111111111111');
 const ROYALTY_VOUCHER_DOMAIN = Buffer.from('ARKHE-ROYALTY-V1', 'utf8');
 const ED25519_PKCS8_PREFIX = Buffer.from('302e020100300506032b657004220420', 'hex');
 
@@ -55,11 +53,7 @@ function signEd25519(keypair: Keypair, message: Buffer): Buffer {
   return crypto.sign(null, message, privateKey);
 }
 
-async function airdrop(
-  provider: anchor.AnchorProvider,
-  pubkey: PublicKey,
-  sol = 2
-): Promise<void> {
+async function airdrop(provider: anchor.AnchorProvider, pubkey: PublicKey, sol = 2): Promise<void> {
   const sig = await provider.connection.requestAirdrop(pubkey, sol * LAMPORTS_PER_SOL);
   await provider.connection.confirmTransaction(sig, 'confirmed');
 }
@@ -113,11 +107,11 @@ describe('arkhe_verify checkpoint authority and signed settlement vouchers', () 
   };
   const [checkpointPda] = PublicKey.findProgramAddressSync(
     [Buffer.from('mmr_root')],
-    program.programId
+    program.programId,
   );
   const [programDataPda] = PublicKey.findProgramAddressSync(
     [program.programId.toBuffer()],
-    BPF_LOADER_UPGRADEABLE_ID
+    BPF_LOADER_UPGRADEABLE_ID,
   );
 
   const initialAuthority = Keypair.generate();
@@ -146,7 +140,7 @@ describe('arkhe_verify checkpoint authority and signed settlement vouchers', () 
           })
           .signers([initialAuthority])
           .rpc(),
-      'postMmrRoot before initializeCheckpoint'
+      'postMmrRoot before initializeCheckpoint',
     );
 
     // Non-upgrade-authority wallet cannot initialize checkpoint
@@ -163,7 +157,7 @@ describe('arkhe_verify checkpoint authority and signed settlement vouchers', () 
           })
           .signers([attacker])
           .rpc(),
-      'initializeCheckpoint by non-upgrade-authority'
+      'initializeCheckpoint by non-upgrade-authority',
     );
 
     // BPF upgrade authority (deployer wallet) initializes checkpoint
@@ -208,7 +202,7 @@ describe('arkhe_verify checkpoint authority and signed settlement vouchers', () 
           })
           .signers([attacker])
           .rpc(),
-      'postMmrRoot by unauthorized signer'
+      'postMmrRoot by unauthorized signer',
     );
   });
 
@@ -224,7 +218,7 @@ describe('arkhe_verify checkpoint authority and signed settlement vouchers', () 
           })
           .signers([attacker])
           .rpc(),
-      'proposeAuthority by non-authority'
+      'proposeAuthority by non-authority',
     );
 
     // Current authority proposes rotatedAuthority
@@ -251,7 +245,7 @@ describe('arkhe_verify checkpoint authority and signed settlement vouchers', () 
           })
           .signers([attacker])
           .rpc(),
-      'acceptAuthority by wrong signer'
+      'acceptAuthority by wrong signer',
     );
 
     // Proposed authority accepts ownership
@@ -279,7 +273,7 @@ describe('arkhe_verify checkpoint authority and signed settlement vouchers', () 
           })
           .signers([initialAuthority])
           .rpc(),
-      'postMmrRoot by revoked previous authority'
+      'postMmrRoot by revoked previous authority',
     );
 
     // New authority can update MMR root
@@ -305,7 +299,7 @@ describe('arkhe_verify checkpoint authority and signed settlement vouchers', () 
     const recordHash = Buffer.alloc(32, 0xaa);
     const [workPda] = PublicKey.findProgramAddressSync(
       [Buffer.from('work'), recordHash],
-      program.programId
+      program.programId,
     );
     const metadataUri = 'ipfs://bafybeigdyrzt5sfp7udm7hu76uh7y26nf3efuylqabf3oclgtqy55fbzdi';
 
@@ -313,7 +307,7 @@ describe('arkhe_verify checkpoint authority and signed settlement vouchers', () 
     const zeroHash = Buffer.alloc(32, 0);
     const [zeroWorkPda] = PublicKey.findProgramAddressSync(
       [Buffer.from('work'), zeroHash],
-      program.programId
+      program.programId,
     );
     await expectRejection(
       () =>
@@ -326,7 +320,7 @@ describe('arkhe_verify checkpoint authority and signed settlement vouchers', () 
           })
           .signers([creator])
           .rpc(),
-      'anchorRecord with all-zero record_hash'
+      'anchorRecord with all-zero record_hash',
     );
 
     // Rejects empty metadata_uri
@@ -341,7 +335,7 @@ describe('arkhe_verify checkpoint authority and signed settlement vouchers', () 
           })
           .signers([creator])
           .rpc(),
-      'anchorRecord with empty metadata_uri'
+      'anchorRecord with empty metadata_uri',
     );
 
     // Succeeds for valid record_hash and metadata_uri
@@ -372,7 +366,7 @@ describe('arkhe_verify checkpoint authority and signed settlement vouchers', () 
           })
           .signers([attacker])
           .rpc(),
-      'duplicate anchorRecord for same record_hash'
+      'duplicate anchorRecord for same record_hash',
     );
   });
 
@@ -386,15 +380,12 @@ describe('arkhe_verify checkpoint authority and signed settlement vouchers', () 
     const validExpirySlot = currentSlot + 500n;
 
     const deriveWorkPda = (hash: Buffer): PublicKey =>
-      PublicKey.findProgramAddressSync(
-        [Buffer.from('work'), hash],
-        program.programId
-      )[0];
+      PublicKey.findProgramAddressSync([Buffer.from('work'), hash], program.programId)[0];
 
     const deriveReceiptPda = (settlementId: Buffer): PublicKey =>
       PublicKey.findProgramAddressSync(
         [Buffer.from('receipt'), settlementId],
-        program.programId
+        program.programId,
       )[0];
 
     const workPda = deriveWorkPda(recordHash);
@@ -421,7 +412,7 @@ describe('arkhe_verify checkpoint authority and signed settlement vouchers', () 
             Array.from(recordHash),
             new BN(amountLamports.toString()),
             Array.from(unanchoredSettlementId),
-            new BN(validExpirySlot.toString())
+            new BN(validExpirySlot.toString()),
           )
           .accounts({
             checkpoint: checkpointPda,
@@ -434,7 +425,7 @@ describe('arkhe_verify checkpoint authority and signed settlement vouchers', () 
           })
           .preInstructions([unanchoredIx])
           .rpc(),
-      'settleRoyalty for unanchored Work PDA'
+      'settleRoyalty for unanchored Work PDA',
     );
 
     // Anchor the Work PDA to creator
@@ -471,7 +462,7 @@ describe('arkhe_verify checkpoint authority and signed settlement vouchers', () 
             Array.from(recordHash),
             new BN(amountLamports.toString()),
             Array.from(mismatchSettlementId),
-            new BN(validExpirySlot.toString())
+            new BN(validExpirySlot.toString()),
           )
           .accounts({
             checkpoint: checkpointPda,
@@ -484,7 +475,7 @@ describe('arkhe_verify checkpoint authority and signed settlement vouchers', () 
           })
           .preInstructions([mismatchIx])
           .rpc(),
-      'settleRoyalty with recipient != work.authority'
+      'settleRoyalty with recipient != work.authority',
     );
 
     // 1. Missing Ed25519 instruction is rejected
@@ -496,7 +487,7 @@ describe('arkhe_verify checkpoint authority and signed settlement vouchers', () 
             Array.from(recordHash),
             new BN(amountLamports.toString()),
             Array.from(missingIxSettlementId),
-            new BN(validExpirySlot.toString())
+            new BN(validExpirySlot.toString()),
           )
           .accounts({
             checkpoint: checkpointPda,
@@ -508,7 +499,7 @@ describe('arkhe_verify checkpoint authority and signed settlement vouchers', () 
             systemProgram: SystemProgram.programId,
           })
           .rpc(),
-      'settleRoyalty without preceding Ed25519 instruction'
+      'settleRoyalty without preceding Ed25519 instruction',
     );
 
     // 2. Voucher signed by wrong authority (attacker / revoked authority) is rejected
@@ -533,7 +524,7 @@ describe('arkhe_verify checkpoint authority and signed settlement vouchers', () 
             Array.from(recordHash),
             new BN(amountLamports.toString()),
             Array.from(wrongSignerSettlementId),
-            new BN(validExpirySlot.toString())
+            new BN(validExpirySlot.toString()),
           )
           .accounts({
             checkpoint: checkpointPda,
@@ -546,7 +537,7 @@ describe('arkhe_verify checkpoint authority and signed settlement vouchers', () 
           })
           .preInstructions([wrongSignerIx])
           .rpc(),
-      'settleRoyalty signed by unauthorized key'
+      'settleRoyalty signed by unauthorized key',
     );
 
     // 3. Tampered amount relative to signed voucher is rejected
@@ -571,7 +562,7 @@ describe('arkhe_verify checkpoint authority and signed settlement vouchers', () 
             Array.from(recordHash),
             new BN((amountLamports + 1n).toString()),
             Array.from(tamperedSettlementId),
-            new BN(validExpirySlot.toString())
+            new BN(validExpirySlot.toString()),
           )
           .accounts({
             checkpoint: checkpointPda,
@@ -584,7 +575,7 @@ describe('arkhe_verify checkpoint authority and signed settlement vouchers', () 
           })
           .preInstructions([tamperedIx])
           .rpc(),
-      'settleRoyalty with tampered amount'
+      'settleRoyalty with tampered amount',
     );
 
     // 4. Expired voucher (expiry_slot < current_slot) is rejected
@@ -610,7 +601,7 @@ describe('arkhe_verify checkpoint authority and signed settlement vouchers', () 
             Array.from(recordHash),
             new BN(amountLamports.toString()),
             Array.from(expiredSettlementId),
-            new BN(expiredSlot.toString())
+            new BN(expiredSlot.toString()),
           )
           .accounts({
             checkpoint: checkpointPda,
@@ -623,7 +614,7 @@ describe('arkhe_verify checkpoint authority and signed settlement vouchers', () 
           })
           .preInstructions([expiredIx])
           .rpc(),
-      'settleRoyalty with expired voucher'
+      'settleRoyalty with expired voucher',
     );
 
     // 5. Valid voucher signed by current rotatedAuthority succeeds and creates RoyaltyReceipt PDA
@@ -650,7 +641,7 @@ describe('arkhe_verify checkpoint authority and signed settlement vouchers', () 
         Array.from(recordHash),
         new BN(amountLamports.toString()),
         Array.from(validSettlementId),
-        new BN(validExpirySlot.toString())
+        new BN(validExpirySlot.toString()),
       )
       .accounts({
         checkpoint: checkpointPda,
@@ -684,7 +675,7 @@ describe('arkhe_verify checkpoint authority and signed settlement vouchers', () 
             Array.from(recordHash),
             new BN(amountLamports.toString()),
             Array.from(validSettlementId),
-            new BN(validExpirySlot.toString())
+            new BN(validExpirySlot.toString()),
           )
           .accounts({
             checkpoint: checkpointPda,
@@ -697,7 +688,7 @@ describe('arkhe_verify checkpoint authority and signed settlement vouchers', () 
           })
           .preInstructions([validEd25519Ix])
           .rpc(),
-      'replay of duplicate settlement_id'
+      'replay of duplicate settlement_id',
     );
   });
 });

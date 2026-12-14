@@ -1,7 +1,7 @@
-import { useMemo, useState, type ReactNode } from 'react';
+import type { Adapter } from '@solana/wallet-adapter-base';
 import { ConnectionProvider, WalletProvider } from '@solana/wallet-adapter-react';
 import { WalletModalProvider } from '@solana/wallet-adapter-react-ui';
-import type { Adapter } from '@solana/wallet-adapter-base';
+import { type ReactNode, useMemo, useState } from 'react';
 import { getNetworkOptions, type SolanaNetworkId } from './config';
 import { SolanaWorkspaceProvider } from './SolanaWorkspaceContext';
 

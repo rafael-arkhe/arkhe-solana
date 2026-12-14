@@ -1,24 +1,20 @@
-import { describe, expect, it, vi } from 'vitest';
 import {
+  type Connection,
   Ed25519Program,
   Keypair,
+  type ParsedTransactionWithMeta,
   PublicKey,
   SYSVAR_INSTRUCTIONS_PUBKEY,
   SystemProgram,
-  type Connection,
-  type ParsedTransactionWithMeta,
 } from '@solana/web3.js';
+import { describe, expect, it, vi } from 'vitest';
+import { DEFAULT_ARKHE_PROGRAM_ID, SPL_MEMO_PROGRAM_ID } from '../solana/config';
 import {
   ARKHE_MEMO_VERSION,
-  MAX_METADATA_URI_BYTES,
-  MAX_SPL_MEMO_BYTES,
-  MAX_WORK_METADATA_URI_BYTES,
-  ROYALTY_VOUCHER_DOMAIN,
-  ROYALTY_VOUCHER_MESSAGE_BYTES,
   buildAnchorRecordTx,
   buildPostMmrRootTx,
-  buildSettleRoyaltyTx,
   buildSettlementVoucherMessage,
+  buildSettleRoyaltyTx,
   computeAnchorDiscriminator,
   decodeMmrRootCheckpointData,
   deriveMmrRootPda,
@@ -30,10 +26,14 @@ import {
   fetchAnchoredMemoBySignature,
   fetchAnchoredMemoRecords,
   formatSolanaError,
+  MAX_METADATA_URI_BYTES,
+  MAX_SPL_MEMO_BYTES,
+  MAX_WORK_METADATA_URI_BYTES,
   parseArkheMemoPayload,
+  ROYALTY_VOUCHER_DOMAIN,
+  ROYALTY_VOUCHER_MESSAGE_BYTES,
   toSnakeCase,
 } from './client';
-import { DEFAULT_ARKHE_PROGRAM_ID, SPL_MEMO_PROGRAM_ID } from '../solana/config';
 
 const TEST_PROGRAM_ID = new PublicKey(DEFAULT_ARKHE_PROGRAM_ID);
 
@@ -96,7 +96,7 @@ describe('arkhe_verify SPL Memo & minimal Anchor client', () => {
         recordHash,
         metadataUri: `ipfs://${'a'.repeat(MAX_WORK_METADATA_URI_BYTES)}`,
         programId: TEST_PROGRAM_ID,
-      })
+      }),
     ).rejects.toThrow(/200 bytes/);
   });
 
@@ -106,7 +106,7 @@ describe('arkhe_verify SPL Memo & minimal Anchor client', () => {
     const oversizedUri = `https://arkhe.example/${'a'.repeat(MAX_METADATA_URI_BYTES)}`;
 
     expect(() =>
-      encodeArkheMemoPayload({ authority, recordHash, metadataUri: oversizedUri })
+      encodeArkheMemoPayload({ authority, recordHash, metadataUri: oversizedUri }),
     ).toThrow(/excede o limite/);
 
     expect(() =>
@@ -114,11 +114,11 @@ describe('arkhe_verify SPL Memo & minimal Anchor client', () => {
         authority,
         recordHash: new Uint8Array(16).fill(1),
         metadataUri: 'ipfs://ok',
-      })
+      }),
     ).toThrow(/32 bytes/);
 
     expect(() =>
-      encodeArkheMemoPayload({ authority, recordHash, metadataUri: 'ipfs://bad\u0000uri' })
+      encodeArkheMemoPayload({ authority, recordHash, metadataUri: 'ipfs://bad\u0000uri' }),
     ).toThrow(/caracteres de controle/);
   });
 
@@ -158,7 +158,9 @@ describe('arkhe_verify SPL Memo & minimal Anchor client', () => {
       }) as unknown as ParsedTransactionWithMeta;
 
     // Spoofed authority (not in signers) must be rejected
-    expect(extractAnchoredMemoFromParsedTx('sig-spoof', makeParsedTx(spoofedMemo, creator))).toBeNull();
+    expect(
+      extractAnchoredMemoFromParsedTx('sig-spoof', makeParsedTx(spoofedMemo, creator)),
+    ).toBeNull();
 
     const mockConnection = {
       getParsedTransaction: vi.fn().mockResolvedValue(makeParsedTx(validMemo, creator)),
@@ -304,7 +306,7 @@ describe('arkhe_verify SPL Memo & minimal Anchor client', () => {
         amountLamports: 0n,
         voucher: { authority, settlementId, expirySlot, signature },
         programId: TEST_PROGRAM_ID,
-      })
+      }),
     ).rejects.toThrow(/maior que zero/);
 
     // Invalid signature length rejected
@@ -316,7 +318,7 @@ describe('arkhe_verify SPL Memo & minimal Anchor client', () => {
         amountLamports,
         voucher: { authority, settlementId, expirySlot, signature: new Uint8Array(32).fill(1) },
         programId: TEST_PROGRAM_ID,
-      })
+      }),
     ).rejects.toThrow(/64 bytes/);
 
     // Zero settlementId rejected
@@ -328,12 +330,14 @@ describe('arkhe_verify SPL Memo & minimal Anchor client', () => {
         amountLamports,
         voucher: { authority, settlementId: new Uint8Array(32), expirySlot, signature },
         programId: TEST_PROGRAM_ID,
-      })
+      }),
     ).rejects.toThrow(/apenas por zeros/);
   });
 
   it('formats user rejection and RPC timeout errors clearly in pt-BR', () => {
-    expect(formatSolanaError(new Error('User rejected the request'))).toContain('Assinatura cancelada');
+    expect(formatSolanaError(new Error('User rejected the request'))).toContain(
+      'Assinatura cancelada',
+    );
     expect(formatSolanaError(new Error('Failed to fetch'))).toContain('Falha de comunicação');
   });
 });

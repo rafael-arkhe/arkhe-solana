@@ -6,7 +6,9 @@
   "scripts": {
     "dev": "vite",
     "build": "tsc -b && vite build",
-    "lint": "oxlint",
+    "lint": "biome check --error-on-warnings .",
+    "format": "biome format --write .",
+    "format:check": "biome format .",
     "preview": "vite preview",
     "test": "vitest",
     "check:offline-policy": "arkhe-offline-policy-check --root . --csp-source vercel.json"
@@ -42,8 +44,8 @@
     "@vitejs/plugin-react": "^6.1.1",
     "@vitest/ui": "^5.0.3",
     "@webgpu/types": "^0.1.74",
+    "@biomejs/biome": "2.6.10",
     "jsdom": "^31.3.0",
-    "oxlint": "^1.81.0",
     "typescript": "~6.0.2",
     "vite": "^8.3.0",
     "vitest": "^5.0.3"

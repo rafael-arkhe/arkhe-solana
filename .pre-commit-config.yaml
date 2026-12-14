@@ -26,3 +26,21 @@ repos:
         language: system
         files: '\.(rs|toml)$'
         pass_filenames: false
+      - id: biome-root
+        name: Biome check (raiz)
+        entry: npm run lint
+        language: system
+        files: '^(scripts|tests|sdk/typescript)/.*\.(js|mjs|ts)$|^(package|biome)\.json$'
+        pass_filenames: false
+      - id: biome-frontend
+        name: Biome check (frontend)
+        entry: npm --prefix frontend run lint
+        language: system
+        files: '^frontend/'
+        pass_filenames: false
+      - id: preflight-verifier-lint
+        name: Preflight verifier lint (arkhe-preflight-verifier)
+        entry: npm --prefix arkhe-preflight-verifier run lint
+        language: system
+        files: '^arkhe-preflight-verifier/'
+        pass_filenames: false

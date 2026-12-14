@@ -1,5 +1,5 @@
-import { Component, type ErrorInfo, type ReactNode } from 'react';
 import { AlertTriangle, RotateCcw } from 'lucide-react';
+import { Component, type ErrorInfo, type ReactNode } from 'react';
 
 interface ErrorBoundaryProps {
   children: ReactNode;
@@ -43,9 +43,7 @@ export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundarySt
               <h2 className="font-headline-md text-headline-md text-on-surface">
                 Falha na renderização da visualização
               </h2>
-              <p className="text-body-sm text-on-surface-variant mt-1">
-                {this.state.errorMessage}
-              </p>
+              <p className="text-body-sm text-on-surface-variant mt-1">{this.state.errorMessage}</p>
               <button
                 type="button"
                 onClick={this.handleReset}
