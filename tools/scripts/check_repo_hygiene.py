@@ -29,9 +29,10 @@ import configparser
 import re
 import subprocess
 import sys
-import tomllib
 from pathlib import Path
 from urllib.parse import urlparse
+
+import tomllib
 
 ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_ALLOWLIST_FILE = ".github/repo-hygiene-allowlist.txt"
@@ -75,7 +76,9 @@ PGP_ARMOR_RE = re.compile(
     re.DOTALL,
 )
 SOL_COMMENT_RE = re.compile(r"//[^\n]*|/\*.*?\*/", re.DOTALL)
-SOL_CONTRACT_DECL_RE = re.compile(r"\b(contract|library|interface|abstract\s+contract)\s+[A-Za-z_]\w*")
+SOL_CONTRACT_DECL_RE = re.compile(
+    r"\b(contract|library|interface|abstract\s+contract)\s+[A-Za-z_]\w*"
+)
 SOL_NON_CONSTRUCTOR_MEMBER_RE = re.compile(
     r"\b(function\s+[A-Za-z_]\w*|event\s+[A-Za-z_]\w*|error\s+[A-Za-z_]\w*|"
     r"modifier\s+[A-Za-z_]\w*|struct\s+[A-Za-z_]\w*|enum\s+[A-Za-z_]\w*|"
@@ -227,7 +230,11 @@ def _is_valid_der_sequence(data: bytes) -> bool:
 def validate_parquet_file(path: Path) -> str | None:
     """Return an error string if a .parquet file lacks valid PAR1 header and footer."""
     data = path.read_bytes()
-    if len(data) < MIN_PARQUET_SIZE or not data.startswith(PARQUET_MAGIC) or not data.endswith(PARQUET_MAGIC):
+    if (
+        len(data) < MIN_PARQUET_SIZE
+        or not data.startswith(PARQUET_MAGIC)
+        or not data.endswith(PARQUET_MAGIC)
+    ):
         return (
             f"invalid Parquet file ({len(data)} bytes): must be >= {MIN_PARQUET_SIZE} bytes "
             f"with PAR1 header and footer"
@@ -480,7 +487,9 @@ def main(argv: list[str] | None = None) -> int:
             f"root [workspace].members:"
         )
         for rel in unlisted_crates:
-            print(f"::error file={rel}::Package manifest omitted from root Cargo.toml workspace: {rel}")
+            print(
+                f"::error file={rel}::Package manifest omitted from root Cargo.toml workspace: {rel}"
+            )
             print(f"  - {rel}")
 
     return 1

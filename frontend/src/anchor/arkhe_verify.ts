@@ -9,7 +9,12 @@ export type ArkheVerify = {
     address: string;
   };
   instructions: Array<{
-    name: 'postMmrRoot' | 'settleRoyalty';
+    name:
+      | 'initializeCheckpoint'
+      | 'proposeAuthority'
+      | 'acceptAuthority'
+      | 'postMmrRoot'
+      | 'settleRoyalty';
     accounts: Array<{
       name: string;
       isMut: boolean;
@@ -21,7 +26,7 @@ export type ArkheVerify = {
     }>;
   }>;
   accounts: Array<{
-    name: 'MmrRootCheckpoint';
+    name: 'MmrRootCheckpoint' | 'RoyaltyReceipt';
     type: {
       kind: 'struct';
       fields: Array<{
@@ -31,7 +36,12 @@ export type ArkheVerify = {
     };
   }>;
   events: Array<{
-    name: 'MmrRootPostedEvent' | 'RoyaltySettledEvent';
+    name:
+      | 'CheckpointInitializedEvent'
+      | 'AuthorityProposedEvent'
+      | 'AuthorityAcceptedEvent'
+      | 'MmrRootPostedEvent'
+      | 'RoyaltySettledEvent';
     fields: Array<{
       name: string;
       type: IdlFieldType;

@@ -1,5 +1,5 @@
 import { useWalletModal } from '@solana/wallet-adapter-react-ui';
-import { Wallet, AlertCircle, RotateCcw, CloudOff } from 'lucide-react';
+import { Wallet, AlertCircle, RotateCcw } from 'lucide-react';
 import { useSolanaWorkspace } from '../solana/SolanaWorkspaceContext';
 import { StatusBanner } from './StatusBanner';
 
@@ -25,29 +25,27 @@ export function ConnectWalletBanner({ actionLabel }: ConnectWalletBannerProps) {
         </div>
       }
       action={
-        <div className="flex flex-wrap items-center gap-2">
-          <button
-            type="button"
-            data-testid="banner-demo-btn"
-            onClick={() => setMode('demo')}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-amber-500/10 hover:bg-amber-500/20 border border-amber-400/40 text-amber-300 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-tertiary focus-visible:ring-offset-2 focus-visible:ring-offset-surface-container"
-          >
-            <CloudOff className="w-3.5 h-3.5" aria-hidden="true" />
-            <span>Usar Demo Offline</span>
-          </button>
+        <div className="flex flex-wrap items-center gap-2.5">
           <button
             type="button"
             onClick={() => setVisible(true)}
-            className="px-3.5 py-2 rounded-lg bg-[#7c3aed] hover:bg-[#6d28d9] text-white text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-tertiary focus-visible:ring-offset-2 focus-visible:ring-offset-surface-container"
+            className="px-3.5 py-2 rounded-lg bg-[#7c3aed] hover:bg-[#6d28d9] text-white text-xs font-medium transition-colors whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-tertiary focus-visible:ring-offset-2 focus-visible:ring-offset-surface-container"
           >
             Conectar Carteira
+          </button>
+          <button
+            type="button"
+            onClick={() => setMode('demo')}
+            className="px-3.5 py-2 rounded-lg border border-amber-500/45 bg-amber-500/10 hover:bg-amber-500/20 hover:border-amber-400/75 text-amber-400 text-xs font-medium transition-colors whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-tertiary focus-visible:ring-offset-2 focus-visible:ring-offset-surface-container"
+          >
+            Explorar Demo Offline
           </button>
         </div>
       }
     >
       <p className="text-xs text-on-surface-variant">
-        Conecte Phantom, Solflare ou outra carteira compatível para {actionLabel}. A navegação em
-        modo somente leitura continua disponível.
+        Conecte Phantom, Solflare ou outra carteira compatível para {actionLabel}, ou explore o
+        ambiente local sem RPC.
       </p>
     </StatusBanner>
   );
