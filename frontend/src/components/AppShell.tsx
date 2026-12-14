@@ -2,10 +2,11 @@ import { useEffect, useRef, useState } from 'react';
 import { NavLink, Outlet, useLocation } from 'react-router-dom';
 import { useWallet } from '@solana/wallet-adapter-react';
 import { WalletMultiButton } from '@solana/wallet-adapter-react-ui';
-import { Box, Check, ChevronDown, Menu, Radio, X } from 'lucide-react';
+import { Box, Menu, X } from 'lucide-react';
 import { useSolanaWorkspace } from '../solana/SolanaWorkspaceContext';
-import { getNetworkOptions, type SolanaNetworkId } from '../solana/config';
+import { getNetworkOptions } from '../solana/config';
 import { ErrorBoundary } from './ErrorBoundary';
+import { NetworkListbox } from './NetworkListbox';
 
 interface NavRoute {
   to: string;
@@ -21,40 +22,35 @@ const NAV_ROUTES: NavRoute[] = [
   { to: '/benchmark', label: 'Benchmark' },
 ];
 
-export function AppShell() {
+export interface AppShellProps {
+  defaultMobileNavOpen?: boolean;
+}
+
+export function AppShell({ defaultMobileNavOpen = false }: AppShellProps = {}) {
   const { network, networkOption, setNetwork, telemetry, balanceSol } = useSolanaWorkspace();
   const { connected } = useWallet();
   const location = useLocation();
-  const [networkMenuOpen, setNetworkMenuOpen] = useState(false);
-  const [mobileNavOpen, setMobileNavOpen] = useState(false);
-  const dropdownRef = useRef<HTMLDivElement>(null);
+  const [mobileNavOpen, setMobileNavOpen] = useState(defaultMobileNavOpen);
+  const mobileToggleRef = useRef<HTMLButtonElement>(null);
 
-  const networkOptions = getNetworkOptions();
+  const networkOptions = Object.values(getNetworkOptions());
 
   useEffect(() => {
-    const handleOutsideClick = (event: MouseEvent) => {
-      if (dropdownRef.current && !dropdownRef.current.contains(event.target as Node)) {
-        setNetworkMenuOpen(false);
-      }
-    };
+    if (!mobileNavOpen) return;
+
     const handleKeyDown = (event: KeyboardEvent) => {
       if (event.key === 'Escape') {
-        setNetworkMenuOpen(false);
+        event.preventDefault();
         setMobileNavOpen(false);
+        mobileToggleRef.current?.focus();
       }
     };
-    document.addEventListener('mousedown', handleOutsideClick);
+
     document.addEventListener('keydown', handleKeyDown);
     return () => {
-      document.removeEventListener('mousedown', handleOutsideClick);
       document.removeEventListener('keydown', handleKeyDown);
     };
-  }, []);
-
-  const handleSelectNetwork = (next: SolanaNetworkId) => {
-    setNetwork(next);
-    setNetworkMenuOpen(false);
-  };
+  }, [mobileNavOpen]);
 
   const statusDotClass =
     telemetry.status === 'online'
@@ -72,13 +68,24 @@ export function AppShell() {
 
   return (
     <div className="dot-matrix text-on-surface min-h-screen antialiased selection:bg-primary-container selection:text-on-primary-container">
+      {/* Skip to Main Content Link */}
+      <a
+        href="#main-content"
+        onClick={() => {
+          document.getElementById('main-content')?.focus();
+        }}
+        className="sr-only focus:not-sr-only focus:fixed focus:top-3 focus:left-4 focus:z-[60] focus:px-4 focus:py-2 focus:rounded-lg focus:bg-primary-container focus:text-on-primary-container focus:text-sm focus:font-medium focus:shadow-lg focus:outline-none focus:ring-2 focus:ring-tertiary focus:ring-offset-2 focus:ring-offset-surface"
+      >
+        Pular para o conteúdo principal
+      </a>
+
       {/* Shared Top Navigation Bar */}
       <header className="fixed top-0 left-0 right-0 z-50 h-16 bg-surface-container/95 backdrop-blur-md border-b border-outline-variant/40 px-4 sm:px-6 flex items-center justify-between gap-3">
         {/* Left: Brand & Horizontal Route Links */}
         <div className="flex items-center gap-4 lg:gap-7 min-w-0">
           <NavLink to="/creator" className="flex items-center gap-2.5 shrink-0 group">
             <div className="w-8 h-8 rounded-lg bg-[#7c3aed] flex items-center justify-center text-white shadow-sm">
-              <Box className="w-4 h-4" />
+              <Box aria-hidden="true" className="w-4 h-4" />
             </div>
             <span className="font-headline-sm text-lg font-bold tracking-tight text-on-surface">
               Arkhe
@@ -108,66 +115,15 @@ export function AppShell() {
         {/* Right: Network Dropdown, Balance Pill & WalletMultiButton */}
         <div className="flex items-center gap-2.5 shrink-0">
           {/* Network Selector with live Slot & Latency */}
-          <div className="relative" ref={dropdownRef}>
-            <button
-              type="button"
-              onClick={() => setNetworkMenuOpen((prev) => !prev)}
-              aria-expanded={networkMenuOpen}
-              aria-haspopup="listbox"
-              className="flex items-center gap-2 px-3 py-1.5 h-9 rounded-lg bg-surface-container-low border border-outline-variant hover:border-outline text-on-surface-variant hover:text-on-surface transition-colors duration-150"
-            >
-              <span className={`w-2 h-2 rounded-full shrink-0 ${statusDotClass}`} />
-              <span className="font-code-sm text-xs tabular-nums text-on-surface hidden sm:inline whitespace-nowrap">
-                {networkOption.label} · {slotLabel}
-                {telemetry.latencyMs !== null ? ` · ${telemetry.latencyMs}ms` : ''}
-              </span>
-              <span className="font-code-sm text-xs text-on-surface sm:hidden">
-                {networkOption.shortLabel}
-              </span>
-              <ChevronDown className="w-3.5 h-3.5 text-on-surface-variant shrink-0" />
-            </button>
-
-            {networkMenuOpen && (
-              <div
-                role="listbox"
-                aria-label="Selecionar rede Solana"
-                className="absolute right-0 mt-2 w-72 rounded-xl bg-surface-container-low border border-outline-variant shadow-xl p-1.5 z-50"
-              >
-                {(Object.keys(networkOptions) as SolanaNetworkId[]).map((id) => {
-                  const opt = networkOptions[id];
-                  const selected = id === network;
-                  return (
-                    <button
-                      key={id}
-                      type="button"
-                      role="option"
-                      aria-selected={selected}
-                      onClick={() => handleSelectNetwork(id)}
-                      className={`w-full text-left px-3 py-2.5 rounded-lg flex items-start justify-between gap-2 transition-colors ${
-                        selected
-                          ? 'bg-surface-container-high text-on-surface'
-                          : 'text-on-surface-variant hover:bg-surface-container hover:text-on-surface'
-                      }`}
-                    >
-                      <div className="min-w-0">
-                        <div className="flex items-center gap-1.5 text-sm font-medium text-on-surface">
-                          <Radio className="w-3.5 h-3.5 text-tertiary shrink-0" />
-                          <span>{opt.label}</span>
-                        </div>
-                        <p className="font-code-sm text-[11px] text-on-surface-variant truncate mt-0.5">
-                          {opt.endpoint}
-                        </p>
-                      </div>
-                      {selected && <Check className="w-4 h-4 text-secondary-fixed shrink-0 mt-0.5" />}
-                    </button>
-                  );
-                })}
-              </div>
-            )}
-
-            {/* Global Solana Wallet Connect Button */}
-            <WalletMultiButton className="arkhe-wallet-btn" />
-          </div>
+          <NetworkListbox
+            network={network}
+            networkOption={networkOption}
+            options={networkOptions}
+            statusDotClass={statusDotClass}
+            slotLabel={slotLabel}
+            latencyMs={telemetry.latencyMs}
+            onSelect={setNetwork}
+          />
 
           {/* Connected SOL balance pill */}
           {connected && balanceSol !== null && (
@@ -181,12 +137,19 @@ export function AppShell() {
 
           {/* Mobile/Tablet Navigation Toggle */}
           <button
+            ref={mobileToggleRef}
             type="button"
             onClick={() => setMobileNavOpen((prev) => !prev)}
+            aria-expanded={mobileNavOpen}
+            aria-controls="mobile-nav-drawer"
             aria-label={mobileNavOpen ? 'Fechar menu de navegação' : 'Abrir menu de navegação'}
-            className="xl:hidden p-2 rounded-lg bg-surface-container-low border border-outline-variant text-on-surface-variant hover:text-on-surface"
+            className="xl:hidden p-2 rounded-lg bg-surface-container-low border border-outline-variant text-on-surface-variant hover:text-on-surface focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-tertiary"
           >
-            {mobileNavOpen ? <X className="w-4 h-4" /> : <Menu className="w-4 h-4" />}
+            {mobileNavOpen ? (
+              <X aria-hidden="true" className="w-4 h-4" />
+            ) : (
+              <Menu aria-hidden="true" className="w-4 h-4" />
+            )}
           </button>
         </div>
       </header>
@@ -194,6 +157,7 @@ export function AppShell() {
       {/* Responsive Navigation Drawer */}
       {mobileNavOpen && (
         <nav
+          id="mobile-nav-drawer"
           aria-label="Navegação Mobile"
           className="xl:hidden fixed top-16 left-0 right-0 z-40 bg-surface-container/95 backdrop-blur-md border-b border-outline-variant px-4 py-3 flex flex-wrap gap-1.5"
         >
@@ -218,7 +182,11 @@ export function AppShell() {
       )}
 
       {/* Main Content Workspace */}
-      <main className="pt-24 pb-10 px-4 sm:px-6 max-w-[1440px] mx-auto">
+      <main
+        id="main-content"
+        tabIndex={-1}
+        className="pt-24 pb-10 px-4 sm:px-6 max-w-[1440px] mx-auto focus:outline-none"
+      >
         <ErrorBoundary key={location.pathname}>
           <Outlet />
         </ErrorBoundary>

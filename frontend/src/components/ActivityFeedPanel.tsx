@@ -79,7 +79,12 @@ export function ActivityFeedPanel() {
       </div>
 
       {/* Live / Demo Transaction Feed */}
-      <div className="divide-y divide-outline-variant/60 max-h-[520px] overflow-y-auto custom-scrollbar">
+      <div
+        role="log"
+        aria-live="polite"
+        aria-label="Registro de transações Anchor e RPC"
+        className="divide-y divide-outline-variant/60 max-h-[520px] overflow-y-auto custom-scrollbar"
+      >
         {activities.length === 0 ? (
           <div className="p-6 text-center">
             <p className="text-sm text-on-surface-variant">
@@ -184,9 +189,9 @@ export function ActivityFeedPanel() {
                       <button
                         type="button"
                         onClick={() => void item.retry?.()}
-                        className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-surface-container border border-error/40 hover:border-error text-xs font-medium text-error transition-colors"
+                        className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-surface-container border border-error hover:border-on-error-container text-xs font-medium text-error transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-tertiary focus-visible:ring-offset-2 focus-visible:ring-offset-surface-container-low"
                       >
-                        <RotateCcw className="w-3.5 h-3.5" />
+                        <RotateCcw className="w-3.5 h-3.5" aria-hidden="true" />
                         <span>Tentar novamente</span>
                       </button>
                     )}
@@ -203,8 +208,8 @@ export function ActivityFeedPanel() {
         data-testid="activity-rpc-footer"
         className="px-5 py-3.5 bg-surface-container border-t border-outline-variant flex items-center justify-between gap-3 mt-auto"
       >
-        <div className="flex items-center gap-2 min-w-0">
-          <span className={`w-2 h-2 rounded-full shrink-0 ${healthDotClass}`} />
+        <div role="status" aria-live="polite" className="flex items-center gap-2 min-w-0">
+          <span className={`w-2 h-2 rounded-full shrink-0 ${healthDotClass}`} aria-hidden="true" />
           <span className="font-code-sm text-xs tabular-nums text-on-surface-variant truncate">
             {healthText}
           </span>
@@ -216,9 +221,9 @@ export function ActivityFeedPanel() {
             type="button"
             onClick={handleRefreshAll}
             disabled={isLoadingWorks}
-            className="px-3 py-1.5 rounded-lg bg-surface-container-low border border-outline-variant hover:border-outline text-on-surface text-xs font-medium transition-colors duration-150 flex items-center gap-1.5 shrink-0 disabled:opacity-60"
+            className="px-3 py-1.5 rounded-lg bg-surface-container-low border border-outline-interactive hover:border-outline text-on-surface text-xs font-medium transition-colors duration-150 flex items-center gap-1.5 shrink-0 disabled:opacity-60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-tertiary focus-visible:ring-offset-2 focus-visible:ring-offset-surface-container"
           >
-            <RefreshCw className={`w-3.5 h-3.5 ${isLoadingWorks ? 'animate-spin' : ''}`} />
+            <RefreshCw className={`w-3.5 h-3.5 ${isLoadingWorks ? 'animate-spin' : ''}`} aria-hidden="true" />
             <span>Atualizar Contas</span>
           </button>
         )}

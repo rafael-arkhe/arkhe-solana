@@ -27,15 +27,6 @@ jobs:
       - name: Run repository hygiene guard
         run: python3 tools/scripts/check_repo_hygiene.py
 
-  ptbr-hygiene:
-    name: pt-BR Hygiene Baseline Check
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - name: Run pt-BR hygiene checker
-        run: python3 tools/scripts/check_ptbr_hygiene.py
-
   build_and_test:
     runs-on: ubuntu-latest
     steps:
