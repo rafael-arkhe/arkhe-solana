@@ -6,8 +6,6 @@ import {
   GitBranch,
   FileCheck2,
   Loader2,
-  AlertCircle,
-  CheckCircle2,
   ExternalLink,
   RefreshCw,
   ShieldCheck,
@@ -25,6 +23,9 @@ import {
 import { getSolanaExplorerUrl, truncateAddress } from '../solana/config';
 import { useSolanaWorkspace } from '../solana/SolanaWorkspaceContext';
 import { ActivityFeedPanel } from '../components/ActivityFeedPanel';
+import { FormField } from '../components/FormField';
+import { getFormControlClassName } from '../components/formStyles';
+import { StatusBanner } from '../components/StatusBanner';
 
 export default function ProvenanceWormgraph() {
   const [searchParams] = useSearchParams();
@@ -227,7 +228,7 @@ export default function ProvenanceWormgraph() {
               type="button"
               onClick={() => void refreshMmrCheckpoint()}
               disabled={isLoadingCheckpoint || isDemo}
-              className="px-2.5 py-1 rounded-md bg-surface-container border border-outline-variant hover:border-tertiary text-xs text-on-surface inline-flex items-center gap-1.5 disabled:opacity-50"
+              className="px-2.5 py-1 rounded-md bg-surface-container border border-outline-interactive hover:border-tertiary text-xs text-on-surface inline-flex items-center gap-1.5 disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-tertiary focus-visible:ring-offset-2 focus-visible:ring-offset-surface-container-low"
             >
               <RefreshCw className={`w-3.5 h-3.5 ${isLoadingCheckpoint ? 'animate-spin' : ''}`} />
               <span>{isDemo ? 'Checkpoint Local' : 'Atualizar'}</span>
@@ -276,40 +277,39 @@ export default function ProvenanceWormgraph() {
             </h2>
           </div>
 
-          <form onSubmit={handleLookupSubmit} className="space-y-2">
-            <label
-              htmlFor="spl-memo-lookup"
-              className="block text-xs font-medium text-on-surface-variant"
+          <form onSubmit={handleLookupSubmit}>
+            <FormField
+              id="wormgraph-lookup"
+              label="Assinatura da transação SPL Memo ou resumo BLAKE3"
             >
-              Assinatura da transação SPL Memo ou hash BLAKE3
-            </label>
-            <div className="flex flex-col sm:flex-row gap-2">
-              <input
-                id="spl-memo-lookup"
-                type="text"
-                value={lookupInput}
-                onChange={(e) => setLookupInput(e.target.value)}
-                placeholder="Assinatura da transação SPL Memo ou hash BLAKE3 (carteira conectada)..."
-                className="flex-1 bg-surface-container border border-outline-variant rounded-lg px-3.5 py-2 text-sm font-code-sm text-on-surface placeholder:text-outline focus:outline-none focus:border-tertiary"
-              />
-              <button
-                type="submit"
-                disabled={isSearching || !lookupInput.trim()}
-                className="px-4 py-2 rounded-lg bg-surface-container-high border border-outline-variant hover:border-tertiary text-on-surface text-xs font-medium transition-colors inline-flex items-center justify-center gap-1.5 disabled:opacity-50"
-              >
-                {isSearching ? (
-                  <>
-                    <Loader2 className="w-4 h-4 animate-spin" />
-                    <span>Consultando...</span>
-                  </>
-                ) : (
-                  <>
-                    <Search className="w-4 h-4 text-tertiary" />
-                    <span>Buscar Memo</span>
-                  </>
-                )}
-              </button>
-            </div>
+              <div className="flex flex-col sm:flex-row gap-2">
+                <input
+                  id="wormgraph-lookup"
+                  type="text"
+                  value={lookupInput}
+                  onChange={(e) => setLookupInput(e.target.value)}
+                  placeholder="Assinatura da transação SPL Memo ou hash BLAKE3 (carteira conectada)..."
+                  className={getFormControlClassName('tertiary', 'flex-1 px-3.5 py-2 font-code-sm')}
+                />
+                <button
+                  type="submit"
+                  disabled={isSearching || !lookupInput.trim()}
+                  className="px-4 py-2 rounded-lg bg-surface-container-high border border-outline-interactive hover:border-tertiary text-on-surface text-xs font-medium transition-colors inline-flex items-center justify-center gap-1.5 disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-tertiary focus-visible:ring-offset-2 focus-visible:ring-offset-surface-container-low"
+                >
+                  {isSearching ? (
+                    <>
+                      <Loader2 className="w-4 h-4 animate-spin" aria-hidden="true" />
+                      <span>Consultando...</span>
+                    </>
+                  ) : (
+                    <>
+                      <Search className="w-4 h-4 text-tertiary" aria-hidden="true" />
+                      <span>Buscar Memo</span>
+                    </>
+                  )}
+                </button>
+              </div>
+            </FormField>
           </form>
 
           {works.length > 0 && (
@@ -325,7 +325,7 @@ export default function ProvenanceWormgraph() {
                     setRecordHashHex(w.recordHashHex);
                     setSearchError(null);
                   }}
-                  className="px-2.5 py-1 rounded-md bg-surface-container border border-outline-variant hover:border-tertiary text-xs font-code-sm text-on-surface transition-colors"
+                  className="px-2.5 py-1 rounded-md bg-surface-container border border-outline-interactive hover:border-tertiary text-xs font-code-sm text-on-surface transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-tertiary focus-visible:ring-offset-2 focus-visible:ring-offset-surface-container-low"
                 >
                   {truncateAddress(w.signature, 6, 4)}
                 </button>
@@ -334,13 +334,9 @@ export default function ProvenanceWormgraph() {
           )}
 
           {searchError && (
-            <div
-              role="alert"
-              className="flex items-start gap-2 p-3 rounded-lg bg-error-container/25 border border-error/40 text-xs text-error"
-            >
-              <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+            <StatusBanner variant="error">
               <span>{searchError}</span>
-            </div>
+            </StatusBanner>
           )}
 
           {selectedWork && (
@@ -404,85 +400,67 @@ export default function ProvenanceWormgraph() {
             </h2>
           </div>
 
-          <div className="space-y-1.5">
-            <label
-              htmlFor="verify-hash"
-              className="block text-xs font-medium text-on-surface-variant"
-            >
-              Resumo BLAKE3 da Obra (folha hexadecimal de 64 caracteres)
-            </label>
+          <FormField
+            id="verify-hash"
+            label="Resumo BLAKE3 da Obra (folha hexadecimal de 64 caracteres)"
+          >
             <input
               id="verify-hash"
               type="text"
               value={recordHashHex}
               onChange={(e) => setRecordHashHex(e.target.value)}
               placeholder="e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
-              className="w-full bg-surface-container border border-outline-variant rounded-lg px-3.5 py-2 text-sm font-code-sm text-on-surface placeholder:text-outline focus:outline-none focus:border-primary"
+              className={getFormControlClassName('primary', 'w-full px-3.5 py-2 font-code-sm')}
             />
-          </div>
+          </FormField>
 
-          <div className="space-y-1.5">
-            <div className="flex items-center justify-between gap-2">
-              <label
-                htmlFor="verify-root"
-                className="block text-xs font-medium text-on-surface-variant"
-              >
-                Raiz MMR Esperada (Checkpoint On-Chain ou Hex de 64 caracteres)
-              </label>
-              {mmrCheckpoint && (
+          <FormField
+            id="verify-root"
+            label="Raiz MMR Esperada (Checkpoint On-Chain ou Hex de 64 caracteres)"
+            labelAction={
+              mmrCheckpoint ? (
                 <button
                   type="button"
                   onClick={() => setExpectedRootOverride(null)}
-                  className="text-[11px] text-tertiary hover:underline"
+                  className="text-[11px] text-tertiary hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-tertiary rounded"
                 >
                   Usar raiz do checkpoint on-chain
                 </button>
-              )}
-            </div>
+              ) : undefined
+            }
+          >
             <input
               id="verify-root"
               type="text"
               value={expectedRootHex}
               onChange={(e) => setExpectedRootOverride(e.target.value)}
               placeholder="Raiz MMR BLAKE3 de 64 caracteres hexadecimais..."
-              className="w-full bg-surface-container border border-outline-variant rounded-lg px-3.5 py-2 text-sm font-code-sm text-on-surface placeholder:text-outline focus:outline-none focus:border-primary"
+              className={getFormControlClassName('primary', 'w-full px-3.5 py-2 font-code-sm')}
             />
-          </div>
+          </FormField>
 
-          <div className="space-y-1.5">
-            <label
-              htmlFor="verify-proof"
-              className="block text-xs font-medium text-on-surface-variant"
-            >
-              Prova de Inclusão {AKG_MMR_PROFILE_ID} (JSON obrigatório)
-            </label>
+          <FormField
+            id="verify-proof"
+            label={`Prova de Inclusão ${AKG_MMR_PROFILE_ID} (JSON obrigatório)`}
+          >
             <textarea
               id="verify-proof"
               rows={4}
               value={proofInput}
               onChange={(e) => setProofInput(e.target.value)}
               placeholder='{"profile":"AKG-MMR-v2","leaf_index":0,"total_leaves":1,"hashes":[],"directions":[]}'
-              className="w-full bg-surface-container border border-outline-variant rounded-lg px-3.5 py-2 text-sm font-code-sm text-on-surface placeholder:text-outline focus:outline-none focus:border-primary"
+              className={getFormControlClassName('primary', 'w-full px-3.5 py-2 font-code-sm')}
             />
-          </div>
+          </FormField>
 
           {verifyError && (
-            <div
-              role="alert"
-              className="flex items-start gap-2 p-3 rounded-lg bg-error-container/25 border border-error/40 text-xs text-error"
-            >
-              <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+            <StatusBanner variant="error">
               <span>{verifyError}</span>
-            </div>
+            </StatusBanner>
           )}
 
           {verificationResult?.valid && (
-            <div
-              role="status"
-              aria-live="polite"
-              className="flex items-start gap-2 p-3 rounded-lg bg-secondary-fixed/10 border border-secondary-fixed/30 text-xs text-secondary-fixed"
-            >
-              <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5" />
+            <StatusBanner variant="success">
               <span>
                 Prova <code className="font-code-sm">{verificationResult.profile}</code> verificada
                 localmente via WASM contra a raiz{' '}
@@ -491,7 +469,7 @@ export default function ProvenanceWormgraph() {
                 </code>
                 !
               </span>
-            </div>
+            </StatusBanner>
           )}
 
           <div className="flex justify-end">

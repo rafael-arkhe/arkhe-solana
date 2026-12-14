@@ -1,6 +1,7 @@
 import { useId, useState } from 'react';
-import { AlertCircle, Loader2, Play } from 'lucide-react';
+import { Loader2, Play } from 'lucide-react';
 import { computeHash } from '../../gpu/hash';
+import { StatusBanner } from '../../components/StatusBanner';
 
 interface BenchmarkRow {
   backend: string;
@@ -51,6 +52,11 @@ export default function HashBenchmarkUI() {
     }
   };
 
+  const latestResult = results[0] ?? null;
+  const latestThroughput = latestResult
+    ? (latestResult.sizeMb / Math.max(0.001, latestResult.timeMs / 1000)).toFixed(2)
+    : null;
+
   return (
     <div className="p-5 sm:p-6 bg-surface-container-low rounded-xl border border-outline-variant space-y-5">
       <div>
@@ -85,48 +91,57 @@ export default function HashBenchmarkUI() {
       </div>
 
       {error && (
-        <div
-          role="alert"
-          className="flex items-start gap-2 p-3 rounded-lg bg-error-container/25 border border-error/40 text-xs text-error"
-        >
-          <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+        <StatusBanner variant="error">
           <span>{error}</span>
-        </div>
+        </StatusBanner>
       )}
 
       <button
         type="button"
         onClick={() => void runBenchmark()}
         disabled={isHashing}
-        className="px-4 py-2.5 bg-[#7c3aed] hover:bg-[#6d28d9] text-white text-xs font-medium rounded-lg transition-colors disabled:opacity-50 inline-flex items-center gap-2"
+        className="px-4 py-2.5 bg-[#7c3aed] hover:bg-[#6d28d9] text-white text-xs font-medium rounded-lg transition-colors disabled:opacity-50 inline-flex items-center gap-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-tertiary focus-visible:ring-offset-2 focus-visible:ring-offset-surface-container-low"
       >
         {isHashing ? (
           <>
-            <Loader2 className="w-4 h-4 animate-spin" />
+            <Loader2 className="w-4 h-4 animate-spin" aria-hidden="true" />
             <span>Calculando hash...</span>
           </>
         ) : (
           <>
-            <Play className="w-4 h-4" />
+            <Play className="w-4 h-4" aria-hidden="true" />
             <span>Executar Benchmark</span>
           </>
         )}
       </button>
 
+      <div
+        role="status"
+        aria-live="polite"
+        aria-atomic="true"
+        data-testid="benchmark-latest-status"
+        className={
+          latestResult
+            ? 'p-3 rounded-lg bg-surface-container border border-secondary-fixed/40 text-xs text-on-surface flex flex-wrap items-center justify-between gap-2'
+            : 'sr-only'
+        }
+      >
+        {latestResult && latestThroughput && (
+          <>
+            <span className="font-medium text-secondary-fixed">
+              Último resultado ({latestResult.backend.toUpperCase()}):
+            </span>
+            <span className="font-code-sm tabular-nums text-on-surface-variant">
+              {latestResult.sizeMb} MB em {latestResult.timeMs.toFixed(2)} ms ·{' '}
+              <strong className="text-secondary-fixed">{latestThroughput} MB/s</strong>
+            </span>
+          </>
+        )}
+      </div>
+
       {results.length > 0 && (
         <div className="pt-2 overflow-x-auto">
-          <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
-            <h3 className="text-sm font-semibold text-on-surface">Resultados</h3>
-            <p
-              role="status"
-              aria-live="polite"
-              className="text-xs font-code-sm tabular-nums text-on-surface-variant"
-            >
-              Último benchmark ({results[0].backend.toUpperCase()}): {results[0].sizeMb} MB em{' '}
-              {results[0].timeMs.toFixed(2)} ms (
-              {(results[0].sizeMb / Math.max(0.001, results[0].timeMs / 1000)).toFixed(2)} MB/s)
-            </p>
-          </div>
+          <h3 className="text-sm font-semibold text-on-surface mb-3">Resultados</h3>
           <table className="min-w-full divide-y divide-outline-variant/60 text-xs">
             <thead className="bg-surface-container">
               <tr>

@@ -2,12 +2,10 @@ import { useMemo, useState, type ChangeEvent, type FormEvent } from 'react';
 import { useWallet } from '@solana/wallet-adapter-react';
 import { PublicKey } from '@solana/web3.js';
 import {
-  Upload,
   Cpu,
   ShieldCheck,
   FileCode2,
   Loader2,
-  AlertCircle,
   CheckCircle2,
   Send,
   ExternalLink,
@@ -31,6 +29,10 @@ import { useSolanaWorkspace } from '../solana/SolanaWorkspaceContext';
 import { DEMO_AUTHORITY_ADDRESS } from '../solana/demoWorkspace';
 import { ActivityFeedPanel } from '../components/ActivityFeedPanel';
 import { ConnectWalletBanner } from '../components/WalletPromptBanner';
+import { FileDropzone } from '../components/FileDropzone';
+import { FormField } from '../components/FormField';
+import { getFormControlClassName } from '../components/formStyles';
+import { StatusBanner } from '../components/StatusBanner';
 
 export default function WorkRegistrationC2Pa() {
   const { connected, publicKey } = useWallet();
@@ -216,27 +218,21 @@ export default function WorkRegistrationC2Pa() {
             </h2>
           </div>
 
-          <label className="block border border-dashed border-outline-variant hover:border-tertiary focus-within:border-tertiary focus-within:ring-2 focus-within:ring-tertiary/70 rounded-xl p-6 text-center cursor-pointer bg-surface-container/60 transition-colors">
-            <input type="file" onChange={handleFileChange} className="sr-only" />
-            <Upload className="w-6 h-6 text-tertiary mx-auto" />
-            <p className="text-sm font-medium text-on-surface mt-2">
-              {selectedFileName
+          <FileDropzone
+            id="c2pa-file-upload"
+            onChange={handleFileChange}
+            title={
+              selectedFileName
                 ? `Selecionado: ${selectedFileName}`
-                : 'Clique para selecionar um arquivo (imagem, áudio, modelo ou documento)'}
-            </p>
-            <p className="text-xs text-on-surface-variant mt-1">
-              O arquivo não sai do seu dispositivo — apenas o resumo BLAKE3 de 32 bytes é gravado no
-              SPL Memo.
-            </p>
-          </label>
+                : 'Clique para selecionar um arquivo (imagem, áudio, modelo ou documento)'
+            }
+            description="O arquivo não sai do seu dispositivo — apenas o resumo BLAKE3 de 32 bytes é gravado no SPL Memo."
+          />
 
-          <div className="space-y-2">
-            <label
-              htmlFor="payload-text"
-              className="block text-xs font-medium text-on-surface-variant"
-            >
-              Ou calcule o resumo diretamente a partir de texto / manifesto C2PA JSON:
-            </label>
+          <FormField
+            id="payload-text"
+            label="Ou calcule o resumo diretamente a partir de texto / manifesto C2PA JSON:"
+          >
             <div className="flex flex-col sm:flex-row gap-2">
               <input
                 id="payload-text"
@@ -244,68 +240,62 @@ export default function WorkRegistrationC2Pa() {
                 value={textPayload}
                 onChange={(e) => setTextPayload(e.target.value)}
                 placeholder="Ex.: urn:c2pa:claim:obra-042"
-                className="flex-1 bg-surface-container border border-outline-variant rounded-lg px-3.5 py-2 text-sm text-on-surface placeholder:text-outline focus:outline-none focus:border-tertiary"
+                className={getFormControlClassName('tertiary', 'flex-1 px-3.5 py-2')}
               />
               <button
                 type="button"
                 onClick={() => void handleHashText()}
                 disabled={isHashing}
-                className="px-4 py-2 rounded-lg bg-surface-container-high border border-outline-variant hover:border-tertiary text-on-surface text-xs font-medium transition-colors inline-flex items-center justify-center gap-1.5 disabled:opacity-60"
+                className="px-4 py-2 rounded-lg bg-surface-container-high border border-outline-interactive hover:border-tertiary text-on-surface text-xs font-medium transition-colors inline-flex items-center justify-center gap-1.5 disabled:opacity-60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-tertiary focus-visible:ring-offset-2 focus-visible:ring-offset-surface-container-low"
               >
                 {isHashing ? (
                   <>
-                    <Loader2 className="w-4 h-4 animate-spin" />
+                    <Loader2 className="w-4 h-4 animate-spin" aria-hidden="true" />
                     <span>Calculando...</span>
                   </>
                 ) : (
                   <>
-                    <FileCode2 className="w-4 h-4 text-tertiary" />
+                    <FileCode2 className="w-4 h-4 text-tertiary" aria-hidden="true" />
                     <span>Calcular BLAKE3</span>
                   </>
                 )}
               </button>
             </div>
-          </div>
+          </FormField>
 
           {hashError && (
-            <div
-              role="alert"
-              className="flex items-start gap-2 p-3 rounded-lg bg-error-container/25 border border-error/40 text-xs text-error"
-            >
-              <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+            <StatusBanner variant="error">
               <span>{hashError}</span>
-            </div>
+            </StatusBanner>
           )}
 
           {hashBytes && (
-            <div
-              role="status"
-              aria-live="polite"
-              className="p-4 rounded-xl bg-surface-container border border-secondary-fixed/30 space-y-2"
-            >
-              <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-                <span className="inline-flex items-center gap-1.5 text-secondary-fixed font-medium">
-                  <CheckCircle2 className="w-4 h-4" />
-                  <span>BLAKE3 calculado ({hashBackend?.toUpperCase()})</span>
-                </span>
-                <span className="font-code-sm text-on-surface-variant tabular-nums">
-                  {hashTimeMs !== null ? `${hashTimeMs.toFixed(2)} ms` : ''}{' '}
-                  {selectedFileSize !== null
-                    ? `· ${selectedFileSize.toLocaleString('pt-BR')} bytes`
-                    : ''}
-                </span>
+            <StatusBanner variant="status" icon={null} className="p-4 rounded-xl">
+              <div className="space-y-2">
+                <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                  <span className="inline-flex items-center gap-1.5 text-secondary-fixed font-medium">
+                    <CheckCircle2 className="w-4 h-4" aria-hidden="true" />
+                    <span>BLAKE3 calculado ({hashBackend?.toUpperCase()})</span>
+                  </span>
+                  <span className="font-code-sm text-on-surface-variant tabular-nums">
+                    {hashTimeMs !== null ? `${hashTimeMs.toFixed(2)} ms` : ''}{' '}
+                    {selectedFileSize !== null
+                      ? `· ${selectedFileSize.toLocaleString('pt-BR')} bytes`
+                      : ''}
+                  </span>
+                </div>
+                <div className="font-code-sm text-xs text-tertiary break-all bg-surface-container-lowest/80 rounded-lg p-2.5 border border-outline-variant/40">
+                  0x{hashHex}
+                </div>
+                <div className="text-xs text-on-surface-variant flex flex-wrap items-center gap-x-2 gap-y-1">
+                  <span>Programa SPL Memo:</span>
+                  <code className="font-code-sm text-on-surface break-all">
+                    {SPL_MEMO_PROGRAM_ID.toBase58()}
+                  </code>
+                  <span className="text-secondary-fixed">· 0 lamports de rent PDA</span>
+                </div>
               </div>
-              <div className="font-code-sm text-xs text-tertiary break-all bg-surface-container-lowest/80 rounded-lg p-2.5 border border-outline-variant/40">
-                0x{hashHex}
-              </div>
-              <div className="text-xs text-on-surface-variant flex flex-wrap items-center gap-x-2 gap-y-1">
-                <span>Programa SPL Memo:</span>
-                <code className="font-code-sm text-on-surface break-all">
-                  {SPL_MEMO_PROGRAM_ID.toBase58()}
-                </code>
-                <span className="text-secondary-fixed">· 0 lamports de rent PDA</span>
-              </div>
-            </div>
+            </StatusBanner>
           )}
         </div>
 
@@ -321,22 +311,19 @@ export default function WorkRegistrationC2Pa() {
             </h2>
           </div>
 
-          <div className="space-y-1.5">
-            <label
-              htmlFor="metadata-uri"
-              className="block text-xs font-medium text-on-surface-variant"
-            >
-              URI de Metadados (IPFS, Arweave ou HTTPS — máx. {MAX_METADATA_URI_BYTES} bytes UTF-8)
-            </label>
+          <FormField
+            id="metadata-uri"
+            label={`URI de Metadados (IPFS, Arweave ou HTTPS — máx. ${MAX_METADATA_URI_BYTES} bytes UTF-8)`}
+          >
             <input
               id="metadata-uri"
               type="text"
               value={metadataUri}
               onChange={(e) => setMetadataUri(e.target.value)}
               placeholder="ipfs://bafybeigdyrzt5sfp7udm7hu76uh7y26nf3efuylqabf3oclgtqy55fbzdi"
-              className="w-full bg-surface-container border border-outline-variant rounded-lg px-3.5 py-2.5 text-sm font-code-sm text-on-surface placeholder:text-outline focus:outline-none focus:border-primary"
+              className={getFormControlClassName('primary', 'w-full px-3.5 py-2.5 font-code-sm')}
             />
-          </div>
+          </FormField>
 
           {memoPreview && !memoPreview.error && (
             <div className="p-3 rounded-lg bg-surface-container border border-outline-variant/60 space-y-1.5 text-xs">
@@ -354,52 +341,41 @@ export default function WorkRegistrationC2Pa() {
           )}
 
           {memoPreview?.error && (
-            <div
-              role="alert"
-              className="flex items-start gap-2 p-3 rounded-lg bg-error-container/25 border border-error/40 text-xs text-error"
-            >
-              <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+            <StatusBanner variant="error">
               <span>{memoPreview.error}</span>
-            </div>
+            </StatusBanner>
           )}
 
           {submitError && (
-            <div
-              role="alert"
-              className="flex items-start gap-2 p-3 rounded-lg bg-error-container/25 border border-error/40 text-xs text-error"
-            >
-              <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+            <StatusBanner variant="error">
               <span>{submitError}</span>
-            </div>
+            </StatusBanner>
           )}
 
           {lastSignature && (
-            <div
-              role="status"
-              aria-live="polite"
-              className="flex items-start justify-between gap-2 p-3 rounded-lg bg-secondary-fixed/10 border border-secondary-fixed/30 text-xs text-secondary-fixed"
+            <StatusBanner
+              variant="success"
+              action={
+                !isDemo ? (
+                  <a
+                    href={getSolanaExplorerUrl('tx', lastSignature, network)}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1 text-xs font-medium text-tertiary hover:underline shrink-0"
+                  >
+                    <span>Explorer</span>
+                    <ExternalLink className="w-3.5 h-3.5" aria-hidden="true" />
+                  </a>
+                ) : undefined
+              }
             >
-              <div className="flex items-start gap-2 min-w-0">
-                <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5" />
-                <span>
-                  {isDemo
-                    ? 'Obra registrada localmente em Modo Demo! Referência: '
-                    : 'Obra ancorada via SPL Memo! Assinatura: '}
-                  <code className="font-code-sm break-all">{lastSignature}</code>
-                </span>
-              </div>
-              {!isDemo && (
-                <a
-                  href={getSolanaExplorerUrl('tx', lastSignature, network)}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="inline-flex items-center gap-1 text-xs font-medium text-tertiary hover:underline shrink-0"
-                >
-                  <span>Explorer</span>
-                  <ExternalLink className="w-3.5 h-3.5" />
-                </a>
-              )}
-            </div>
+              <span>
+                {isDemo
+                  ? 'Obra registrada localmente em Modo Demo! Referência: '
+                  : 'Obra ancorada via SPL Memo! Assinatura: '}
+                <code className="font-code-sm break-all">{lastSignature}</code>
+              </span>
+            </StatusBanner>
           )}
 
           <div className="flex items-center justify-end gap-3 pt-1">
