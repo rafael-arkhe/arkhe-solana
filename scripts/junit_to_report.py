@@ -9,6 +9,7 @@ CORREÇÕES v5 (adaptação arkhe-solana):
   - verification_source = "cargo-test" (não "pytest").
   - return 0 explícito.
 """
+
 import argparse
 import json
 import sys
@@ -59,8 +60,10 @@ def collect_source_files() -> list[Path]:
 
 def compute_source_hashes() -> dict[str, dict]:
     import hashlib
+
     try:
         import blake3
+
         has_b3 = True
     except ImportError:
         has_b3 = False
@@ -76,17 +79,16 @@ def compute_source_hashes() -> dict[str, dict]:
         if has_b3:
             b3_hash = blake3.blake3(bytes_content).hexdigest()
 
-        out[rel_str] = {
-            "sha256": sha256_hash,
-            "blake3": b3_hash
-        }
+        out[rel_str] = {"sha256": sha256_hash, "blake3": b3_hash}
     return out
 
 
 def aggregate_hash(hashes: dict[str, dict]) -> dict[str, str | None]:
     import hashlib
+
     try:
         import blake3
+
         has_b3 = True
     except ImportError:
         has_b3 = False
@@ -101,7 +103,7 @@ def aggregate_hash(hashes: dict[str, dict]) -> dict[str, str | None]:
         if b3:
             b3.update(line.encode())
 
-        if hash_obj['blake3']:
+        if hash_obj["blake3"]:
             line_b3 = f"{path}:{hash_obj['blake3']}\n"
             sha.update(line_b3.encode())
             if b3:

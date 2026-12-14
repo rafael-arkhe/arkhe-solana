@@ -22,12 +22,36 @@ def test_commit_and_topological_order():
     b2 = dag.propose_block(author=b"node2", peer=b"node3", transactions=[b"tx3"], target_round=1)
 
     # Round 2 (references blocks from Round 1)
-    b3 = dag.propose_block(author=b"node0", peer=b"node1", transactions=[b"tx4"], target_round=2, parents=[b0.block_id, b1.block_id, b2.block_id])
-    b4 = dag.propose_block(author=b"node1", peer=b"node2", transactions=[b"tx5"], target_round=2, parents=[b0.block_id, b1.block_id, b2.block_id])
-    b5 = dag.propose_block(author=b"node2", peer=b"node3", transactions=[b"tx6"], target_round=2, parents=[b0.block_id, b1.block_id, b2.block_id])
+    b3 = dag.propose_block(
+        author=b"node0",
+        peer=b"node1",
+        transactions=[b"tx4"],
+        target_round=2,
+        parents=[b0.block_id, b1.block_id, b2.block_id],
+    )
+    b4 = dag.propose_block(
+        author=b"node1",
+        peer=b"node2",
+        transactions=[b"tx5"],
+        target_round=2,
+        parents=[b0.block_id, b1.block_id, b2.block_id],
+    )
+    b5 = dag.propose_block(
+        author=b"node2",
+        peer=b"node3",
+        transactions=[b"tx6"],
+        target_round=2,
+        parents=[b0.block_id, b1.block_id, b2.block_id],
+    )
 
     # Round 3 to trigger commits for Round 1
-    b6 = dag.propose_block(author=b"node0", peer=b"node1", transactions=[b"tx7"], target_round=3, parents=[b3.block_id, b4.block_id, b5.block_id])
+    dag.propose_block(
+        author=b"node0",
+        peer=b"node1",
+        transactions=[b"tx7"],
+        target_round=3,
+        parents=[b3.block_id, b4.block_id, b5.block_id],
+    )
 
     committed = dag.commit_blocks()
 
