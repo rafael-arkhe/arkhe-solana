@@ -143,6 +143,8 @@ fn request() -> VerifyProvenanceRequest {
         online: true,
         c2pa_a: Some("a".into()),
         c2pa_b: Some("b".into()),
+        runtime_evidence_digest: None,
+        runtime_object_kind: None,
     }
 }
 
