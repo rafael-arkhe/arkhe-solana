@@ -19,6 +19,12 @@ interface INttManager {
     ) external payable returns (uint64 msgId);
 
     function getCurrentOutboundCapacity() external view returns (uint256);
+
+    function completeInboundTransfer(
+        bytes32 vaaHash,
+        address recipient,
+        uint256 amount
+    ) external;
 }
 
 /// @notice Minimal Wormhole Core Bridge interface for VAA verification.
@@ -112,6 +118,7 @@ contract ArkheRoyaltyGateway is AccessControl, Pausable, ReentrancyGuard {
     error UntrustedEmitter(uint16 emitterChainId, bytes32 emitterAddress);
     error VaaAlreadyConsumed(bytes32 vaaHash);
     error ProvenanceBindingMismatch(bytes32 expectedWorkId, bytes32 expectedProvenanceHash);
+    error InsufficientSettlementLiquidity(uint256 requested, uint256 available);
 
     event RoyaltyTokensBridged(
         bytes32 indexed transferId,
@@ -294,6 +301,16 @@ contract ArkheRoyaltyGateway is AccessControl, Pausable, ReentrancyGuard {
 
         consumedVaas[vm.hash] = true;
         vaaHash = vm.hash;
+
+        if (nttMode == NttMode.LOCKING) {
+            uint256 available = royaltyToken.balanceOf(address(this));
+            if (available < amount) {
+                revert InsufficientSettlementLiquidity(amount, available);
+            }
+            royaltyToken.safeTransfer(recipient, amount);
+        } else {
+            nttManager.completeInboundTransfer(vaaHash, recipient, amount);
+        }
 
         inboundSettlements[vaaHash] = InboundVaaSettlement({
             vaaHash: vaaHash,

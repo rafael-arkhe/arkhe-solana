@@ -13,7 +13,12 @@ pub use types::{
     deterministic_ntt_nonce, NttMode, NttRoyaltyPayload, NttSettlementReceipt, NttTransferRequest,
     VerifiedVaa, WormholeChainId, WormholeNttConfig,
 };
-pub use vaa::{encode_vaa, parse_and_verify_vaa, VaaEnvelopeParams};
+pub use vaa::{
+    compute_vaa_digest, encode_vaa, guardian_address_from_signing_key,
+    guardian_address_from_verifying_key, parse_and_verify_vaa, peek_guardian_set_index, sign_vaa,
+    GuardianAddress, GuardianSet, GuardianSetProvider, StaticGuardianSetProvider,
+    VaaEnvelopeParams,
+};
 
 /// Embedded compiled ABI for `bridge/wormhole-ntt/contracts/ArkheRoyaltyGateway.sol`.
 pub const GATEWAY_ABI_JSON: &str = include_str!("../abi/ArkheRoyaltyGateway.abi");

@@ -1,6 +1,6 @@
 use crate::error::WormholeNttError;
 use crate::types::{deterministic_ntt_nonce, NttSettlementReceipt, VerifiedVaa};
-use crate::vaa::parse_and_verify_vaa;
+use crate::vaa::{parse_and_verify_vaa, peek_guardian_set_index, GuardianSetProvider};
 use async_trait::async_trait;
 use chrono::Utc;
 use std::collections::{HashMap, HashSet};
@@ -73,6 +73,7 @@ impl VaaReplayStore for InMemoryVaaStore {
 pub struct WormholeNttRelayer {
     solana: Arc<dyn SolanaNttPort>,
     store: Arc<dyn VaaReplayStore>,
+    guardians: Arc<dyn GuardianSetProvider>,
     trusted_emitters: HashMap<u16, String>,
     min_guardian_quorum: usize,
 }
@@ -81,14 +82,57 @@ impl WormholeNttRelayer {
     pub fn new(
         solana: Arc<dyn SolanaNttPort>,
         store: Arc<dyn VaaReplayStore>,
+        guardians: Arc<dyn GuardianSetProvider>,
         trusted_emitters: HashMap<u16, String>,
         min_guardian_quorum: usize,
     ) -> Self {
         Self {
             solana,
             store,
+            guardians,
             trusted_emitters,
             min_guardian_quorum,
+        }
+    }
+
+    async fn verify_with_guardian_refresh(
+        &self,
+        raw_vaa: &[u8],
+    ) -> Result<VerifiedVaa, WormholeNttError> {
+        let guardian_set_index = peek_guardian_set_index(raw_vaa)?;
+        let initial_set = match self.guardians.get_guardian_set(guardian_set_index).await {
+            Ok(set) => set,
+            Err(WormholeNttError::UnknownGuardianSet { .. }) => {
+                self.guardians
+                    .refresh_guardian_set(guardian_set_index)
+                    .await?
+            }
+            Err(err) => return Err(err),
+        };
+
+        match parse_and_verify_vaa(
+            raw_vaa,
+            &initial_set,
+            self.min_guardian_quorum,
+            &self.trusted_emitters,
+        ) {
+            Ok(verified) => Ok(verified),
+            Err(
+                WormholeNttError::InvalidGuardianSignature { .. }
+                | WormholeNttError::UnknownGuardianSet { .. },
+            ) => {
+                let refreshed = self
+                    .guardians
+                    .refresh_guardian_set(guardian_set_index)
+                    .await?;
+                parse_and_verify_vaa(
+                    raw_vaa,
+                    &refreshed,
+                    self.min_guardian_quorum,
+                    &self.trusted_emitters,
+                )
+            }
+            Err(err) => Err(err),
         }
     }
 
@@ -100,8 +144,7 @@ impl WormholeNttRelayer {
         expected_work_id: &str,
         expected_provenance_hash: &str,
     ) -> Result<NttSettlementReceipt, WormholeNttError> {
-        let verified =
-            parse_and_verify_vaa(raw_vaa, self.min_guardian_quorum, &self.trusted_emitters)?;
+        let verified = self.verify_with_guardian_refresh(raw_vaa).await?;
 
         if verified.payload.work_id != expected_work_id
             || verified.payload.provenance_hash != expected_provenance_hash

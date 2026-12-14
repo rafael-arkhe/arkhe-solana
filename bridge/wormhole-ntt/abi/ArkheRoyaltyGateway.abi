@@ -89,6 +89,22 @@
     "type": "error"
   },
   {
+    "inputs": [
+      {
+        "internalType": "uint256",
+        "name": "requested",
+        "type": "uint256"
+      },
+      {
+        "internalType": "uint256",
+        "name": "available",
+        "type": "uint256"
+      }
+    ],
+    "name": "InsufficientSettlementLiquidity",
+    "type": "error"
+  },
+  {
     "inputs": [],
     "name": "InvalidClientNonce",
     "type": "error"
