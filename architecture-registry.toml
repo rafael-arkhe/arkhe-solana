@@ -102,10 +102,10 @@ description = "Runtime unificado de orquestração das camadas da AGI"
 [reserved_crates.arkhe-mmr]
 owner_repo = "rafael-arkhe/arkhe"
 canonical_path = "safe-core-monorepo/crates/arkhe-mmr"
-min_rev = "3090d53c4f9c933157dfc74c30857766bb8e7a90"
+min_rev = "b15c6cd1ab427234b3c9e12ae2cc2945a56f61c5"
 license = "MIT OR Apache-2.0"
-layer = "evidence"
-description = "Implementação normativa no_std AKG-MMR-v2 com provas O(log N) e verificador WASM"
+layer = "verification"
+description = "Implementação normativa no_std AKG-MMR-v2"
 
 [domain_crates.arkhe-kernel-baremetal]
 owner_repo = "rafael-arkhe/arkhe"
