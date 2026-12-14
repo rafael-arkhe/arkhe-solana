@@ -1,12 +1,49 @@
 #![allow(unexpected_cfgs, deprecated)]
 
+use crate::program::ArkheVerify;
 use anchor_lang::prelude::*;
+use anchor_lang::solana_program::{
+    ed25519_program, instruction::Instruction, sysvar::instructions as sysvar_instructions,
+};
 use anchor_lang::system_program;
 
 declare_id!("85bCURXZaXqGuFG6iwAUVnjexm5FwNZwUj9odzUAJwaY");
 
 /// PDA seed for the singleton `MmrRootCheckpoint` account.
 pub const MMR_ROOT_SEED: &[u8] = b"mmr_root";
+
+/// PDA seed prefix for single-use `RoyaltyReceipt` replay-protection accounts.
+pub const RECEIPT_SEED: &[u8] = b"receipt";
+
+/// Domain separator for canonical Ed25519 royalty settlement vouchers.
+pub const ROYALTY_VOUCHER_DOMAIN: &[u8; 16] = b"ARKHE-ROYALTY-V1";
+
+/// Exact byte length of a canonical royalty settlement voucher message:
+/// 16 (domain) + 32 (program_id) + 32 (record_hash) + 32 (recipient) + 8 (amount)
+/// + 32 (settlement_id) + 8 (expiry_slot) = 160 bytes.
+pub const ROYALTY_VOUCHER_MESSAGE_LEN: usize = 160;
+
+/// Minimum length of an Ed25519SigVerify precompile instruction header (2-byte header + 14-byte offsets).
+const ED25519_HEADER_LEN: usize = 16;
+
+/// Validates that a proposed or initial checkpoint authority key is usable.
+pub fn validate_authority_pubkey(authority: Pubkey) -> Result<()> {
+    require_keys_neq!(authority, Pubkey::default(), ArkheError::InvalidAuthority);
+    require_keys_neq!(authority, system_program::ID, ArkheError::InvalidAuthority);
+    require_keys_neq!(authority, crate::ID, ArkheError::InvalidAuthority);
+    Ok(())
+}
+
+/// Validates that the signer matches the program's configured BPF upgrade authority.
+pub fn validate_upgrade_authority(
+    upgrade_authority_address: Option<Pubkey>,
+    signer: Pubkey,
+) -> Result<()> {
+    match upgrade_authority_address {
+        Some(expected) if expected == signer => Ok(()),
+        _ => err!(ArkheError::UnauthorizedUpgradeAuthority),
+    }
+}
 
 /// Validates inputs and authority rules for an MMR root checkpoint update.
 pub fn validate_mmr_root_update(
@@ -18,18 +55,20 @@ pub fn validate_mmr_root_update(
 ) -> Result<()> {
     require!(root != [0u8; 32], ArkheError::InvalidMmrRoot);
     require!(leaf_count > 0, ArkheError::InvalidLeafCount);
-
-    if existing_authority != Pubkey::default() {
-        require_keys_eq!(
-            existing_authority,
-            signer,
-            ArkheError::UnauthorizedRootAuthority
-        );
-        require!(
-            leaf_count >= existing_leaf_count,
-            ArkheError::NonMonotonicLeafCount
-        );
-    }
+    require_keys_neq!(
+        existing_authority,
+        Pubkey::default(),
+        ArkheError::UnauthorizedRootAuthority
+    );
+    require_keys_eq!(
+        existing_authority,
+        signer,
+        ArkheError::UnauthorizedRootAuthority
+    );
+    require!(
+        leaf_count >= existing_leaf_count,
+        ArkheError::NonMonotonicLeafCount
+    );
 
     Ok(())
 }
@@ -39,12 +78,134 @@ pub fn validate_royalty_settlement(
     record_hash: [u8; 32],
     amount: u64,
     recipient: Pubkey,
+    settlement_id: [u8; 32],
+    current_slot: u64,
+    expiry_slot: u64,
 ) -> Result<()> {
     require!(amount > 0, ArkheError::ZeroRoyaltyAmount);
     require!(record_hash != [0u8; 32], ArkheError::InvalidRecordHash);
+    require!(settlement_id != [0u8; 32], ArkheError::InvalidSettlementId);
     require_keys_neq!(recipient, Pubkey::default(), ArkheError::InvalidRecipient);
     require_keys_neq!(recipient, system_program::ID, ArkheError::InvalidRecipient);
     require_keys_neq!(recipient, crate::ID, ArkheError::InvalidRecipient);
+    require!(current_slot <= expiry_slot, ArkheError::VoucherExpired);
+    Ok(())
+}
+
+/// Builds the canonical 160-byte message signed by `checkpoint.authority` for a
+/// royalty settlement voucher.
+pub fn build_settlement_voucher_message(
+    program_id: &Pubkey,
+    record_hash: &[u8; 32],
+    recipient: &Pubkey,
+    amount: u64,
+    settlement_id: &[u8; 32],
+    expiry_slot: u64,
+) -> [u8; ROYALTY_VOUCHER_MESSAGE_LEN] {
+    let mut message = [0u8; ROYALTY_VOUCHER_MESSAGE_LEN];
+    message[0..16].copy_from_slice(ROYALTY_VOUCHER_DOMAIN);
+    message[16..48].copy_from_slice(program_id.as_ref());
+    message[48..80].copy_from_slice(record_hash);
+    message[80..112].copy_from_slice(recipient.as_ref());
+    message[112..120].copy_from_slice(&amount.to_le_bytes());
+    message[120..152].copy_from_slice(settlement_id);
+    message[152..160].copy_from_slice(&expiry_slot.to_le_bytes());
+    message
+}
+
+fn read_u16_le(data: &[u8], offset: usize) -> Result<u16> {
+    let bytes: [u8; 2] = data
+        .get(offset..offset + 2)
+        .ok_or_else(|| error!(ArkheError::InvalidVoucherSignature))?
+        .try_into()
+        .map_err(|_| error!(ArkheError::InvalidVoucherSignature))?;
+    Ok(u16::from_le_bytes(bytes))
+}
+
+/// Introspects a preceding native Solana `Ed25519SigVerify` precompile instruction
+/// and verifies that:
+/// - It targets the exact native Ed25519 precompile program ID with no accounts.
+/// - It verifies exactly one signature with zero cross-instruction offset indirection.
+/// - The embedded public key matches `expected_authority` verbatim.
+/// - The embedded message matches `expected_message` verbatim.
+pub fn verify_ed25519_voucher_instruction(
+    ix: &Instruction,
+    expected_authority: &Pubkey,
+    expected_message: &[u8],
+) -> Result<()> {
+    require_keys_eq!(
+        ix.program_id,
+        ed25519_program::ID,
+        ArkheError::InvalidVoucherSignature
+    );
+    require!(ix.accounts.is_empty(), ArkheError::InvalidVoucherSignature);
+    require!(
+        ix.data.len() >= ED25519_HEADER_LEN,
+        ArkheError::InvalidVoucherSignature
+    );
+
+    let num_signatures = ix.data[0];
+    let padding = ix.data[1];
+    require!(
+        num_signatures == 1 && padding == 0,
+        ArkheError::InvalidVoucherSignature
+    );
+
+    let signature_offset = read_u16_le(&ix.data, 2)? as usize;
+    let signature_ix_index = read_u16_le(&ix.data, 4)?;
+    let public_key_offset = read_u16_le(&ix.data, 6)? as usize;
+    let public_key_ix_index = read_u16_le(&ix.data, 8)?;
+    let message_data_offset = read_u16_le(&ix.data, 10)? as usize;
+    let message_data_size = read_u16_le(&ix.data, 12)? as usize;
+    let message_ix_index = read_u16_le(&ix.data, 14)?;
+
+    // Strictly forbid cross-instruction offset indirection: all fields must live inline.
+    require!(
+        signature_ix_index == u16::MAX
+            && public_key_ix_index == u16::MAX
+            && message_ix_index == u16::MAX,
+        ArkheError::InvalidVoucherSignature
+    );
+
+    // Offsets must not overlap the 16-byte header.
+    require!(
+        signature_offset >= ED25519_HEADER_LEN
+            && public_key_offset >= ED25519_HEADER_LEN
+            && message_data_offset >= ED25519_HEADER_LEN,
+        ArkheError::InvalidVoucherSignature
+    );
+
+    let sig_end = signature_offset
+        .checked_add(64)
+        .ok_or_else(|| error!(ArkheError::InvalidVoucherSignature))?;
+    let pk_end = public_key_offset
+        .checked_add(32)
+        .ok_or_else(|| error!(ArkheError::InvalidVoucherSignature))?;
+    let msg_end = message_data_offset
+        .checked_add(message_data_size)
+        .ok_or_else(|| error!(ArkheError::InvalidVoucherSignature))?;
+
+    require!(
+        sig_end <= ix.data.len() && pk_end <= ix.data.len() && msg_end <= ix.data.len(),
+        ArkheError::InvalidVoucherSignature
+    );
+
+    let pubkey_bytes = &ix.data[public_key_offset..pk_end];
+    require!(
+        pubkey_bytes == expected_authority.as_ref(),
+        ArkheError::InvalidVoucherSignature
+    );
+
+    require!(
+        message_data_size == expected_message.len(),
+        ArkheError::InvalidVoucherSignature
+    );
+    let message_bytes = &ix.data[message_data_offset..msg_end];
+    require!(
+        message_bytes == expected_message,
+        ArkheError::InvalidVoucherSignature
+    );
+
     Ok(())
 }
 
@@ -52,11 +213,82 @@ pub fn validate_royalty_settlement(
 pub mod arkhe_verify {
     use super::*;
 
-    /// Posts or updates the latest authorized `AKG-MMR-v2` root checkpoint PDA.
+    /// Initializes the singleton `MmrRootCheckpoint` PDA.
     ///
-    /// On first invocation, the signing `authority` becomes the configured checkpoint
-    /// authority. Subsequent updates are strictly restricted to that same `authority`
-    /// and must maintain a non-decreasing `leaf_count`.
+    /// Strictly gated on the BPF Upgradeable Loader upgrade authority of this program.
+    pub fn initialize_checkpoint(
+        ctx: Context<InitializeCheckpoint>,
+        authority: Pubkey,
+    ) -> Result<()> {
+        validate_upgrade_authority(
+            ctx.accounts.program_data.upgrade_authority_address,
+            ctx.accounts.upgrade_authority.key(),
+        )?;
+        validate_authority_pubkey(authority)?;
+
+        let slot = Clock::get()?.slot;
+        let checkpoint = &mut ctx.accounts.checkpoint;
+        checkpoint.authority = authority;
+        checkpoint.root = [0u8; 32];
+        checkpoint.leaf_count = 0;
+        checkpoint.updated_at_slot = slot;
+        checkpoint.bump = ctx.bumps.checkpoint;
+        checkpoint.pending_authority = Pubkey::default();
+
+        emit!(CheckpointInitializedEvent {
+            upgrade_authority: ctx.accounts.upgrade_authority.key(),
+            authority,
+            slot,
+        });
+
+        Ok(())
+    }
+
+    /// Proposes a new checkpoint authority for two-step key rotation.
+    pub fn propose_authority(ctx: Context<ProposeAuthority>, new_authority: Pubkey) -> Result<()> {
+        validate_authority_pubkey(new_authority)?;
+        require_keys_neq!(
+            new_authority,
+            ctx.accounts.checkpoint.authority,
+            ArkheError::InvalidAuthority
+        );
+
+        let slot = Clock::get()?.slot;
+        let checkpoint = &mut ctx.accounts.checkpoint;
+        checkpoint.pending_authority = new_authority;
+
+        emit!(AuthorityProposedEvent {
+            current_authority: checkpoint.authority,
+            pending_authority: new_authority,
+            slot,
+        });
+
+        Ok(())
+    }
+
+    /// Accepts a pending checkpoint authority rotation.
+    pub fn accept_authority(ctx: Context<AcceptAuthority>) -> Result<()> {
+        let slot = Clock::get()?.slot;
+        let checkpoint = &mut ctx.accounts.checkpoint;
+        let previous_authority = checkpoint.authority;
+        let new_authority = ctx.accounts.new_authority.key();
+
+        checkpoint.authority = new_authority;
+        checkpoint.pending_authority = Pubkey::default();
+
+        emit!(AuthorityAcceptedEvent {
+            previous_authority,
+            new_authority,
+            slot,
+        });
+
+        Ok(())
+    }
+
+    /// Updates the latest authorized `AKG-MMR-v2` root checkpoint PDA.
+    ///
+    /// Requires `MmrRootCheckpoint` to have been initialized via `initialize_checkpoint`,
+    /// restricts updates to `checkpoint.authority`, and enforces monotonic `leaf_count`.
     pub fn post_mmr_root(ctx: Context<PostMmrRoot>, root: [u8; 32], leaf_count: u64) -> Result<()> {
         let checkpoint = &mut ctx.accounts.checkpoint;
         let signer_key = ctx.accounts.authority.key();
@@ -68,11 +300,6 @@ pub mod arkhe_verify {
             root,
             leaf_count,
         )?;
-
-        if checkpoint.authority == Pubkey::default() {
-            checkpoint.authority = signer_key;
-            checkpoint.bump = ctx.bumps.checkpoint;
-        }
 
         let slot = Clock::get()?.slot;
         checkpoint.root = root;
@@ -90,15 +317,48 @@ pub mod arkhe_verify {
     }
 
     /// Settles a SOL royalty payment from `payer` to `recipient` via System Program CPI
-    /// and emits a verifiable `RoyaltySettledEvent` bound to the work's 32-byte BLAKE3
-    /// `record_hash`.
+    /// after verifying a preceding Ed25519 voucher signed by `checkpoint.authority` and
+    /// initializing a single-use `RoyaltyReceipt` PDA for replay protection.
     pub fn settle_royalty(
         ctx: Context<SettleRoyalty>,
         record_hash: [u8; 32],
         amount: u64,
+        settlement_id: [u8; 32],
+        expiry_slot: u64,
     ) -> Result<()> {
+        let checkpoint_authority = ctx.accounts.checkpoint.authority;
+        validate_authority_pubkey(checkpoint_authority)?;
+
         let recipient_key = ctx.accounts.recipient.key();
-        validate_royalty_settlement(record_hash, amount, recipient_key)?;
+        let slot = Clock::get()?.slot;
+        validate_royalty_settlement(
+            record_hash,
+            amount,
+            recipient_key,
+            settlement_id,
+            slot,
+            expiry_slot,
+        )?;
+
+        let ixs_info = ctx.accounts.instructions_sysvar.to_account_info();
+        let current_ix_index = sysvar_instructions::load_current_index_checked(&ixs_info)
+            .map_err(|_| error!(ArkheError::InvalidInstructionsSysvar))?
+            as usize;
+        require!(current_ix_index > 0, ArkheError::MissingVoucherSignature);
+
+        let prev_ix =
+            sysvar_instructions::load_instruction_at_checked(current_ix_index - 1, &ixs_info)
+                .map_err(|_| error!(ArkheError::MissingVoucherSignature))?;
+
+        let expected_message = build_settlement_voucher_message(
+            &crate::ID,
+            &record_hash,
+            &recipient_key,
+            amount,
+            &settlement_id,
+            expiry_slot,
+        );
+        verify_ed25519_voucher_instruction(&prev_ix, &checkpoint_authority, &expected_message)?;
 
         let cpi_ctx = CpiContext::new(
             ctx.accounts.system_program.to_account_info(),
@@ -109,8 +369,17 @@ pub mod arkhe_verify {
         );
         system_program::transfer(cpi_ctx, amount)?;
 
-        let slot = Clock::get()?.slot;
+        let receipt = &mut ctx.accounts.receipt;
+        receipt.settlement_id = settlement_id;
+        receipt.record_hash = record_hash;
+        receipt.payer = ctx.accounts.payer.key();
+        receipt.recipient = recipient_key;
+        receipt.amount = amount;
+        receipt.settled_at_slot = slot;
+        receipt.bump = ctx.bumps.receipt;
+
         emit!(RoyaltySettledEvent {
+            settlement_id,
             record_hash,
             payer: ctx.accounts.payer.key(),
             recipient: recipient_key,
@@ -123,26 +392,92 @@ pub mod arkhe_verify {
 }
 
 #[derive(Accounts)]
-pub struct PostMmrRoot<'info> {
+pub struct InitializeCheckpoint<'info> {
     #[account(
-        init_if_needed,
-        payer = authority,
+        init,
+        payer = upgrade_authority,
         space = 8 + MmrRootCheckpoint::INIT_SPACE,
         seeds = [MMR_ROOT_SEED],
         bump
     )]
     pub checkpoint: Account<'info, MmrRootCheckpoint>,
     #[account(mut)]
-    pub authority: Signer<'info>,
+    pub upgrade_authority: Signer<'info>,
+    #[account(
+        constraint = program.programdata_address()? == Some(program_data.key())
+            @ ArkheError::InvalidProgramData
+    )]
+    pub program: Program<'info, ArkheVerify>,
+    #[account(
+        constraint = program_data.upgrade_authority_address == Some(upgrade_authority.key())
+            @ ArkheError::UnauthorizedUpgradeAuthority
+    )]
+    pub program_data: Account<'info, ProgramData>,
     pub system_program: Program<'info, System>,
 }
 
 #[derive(Accounts)]
+pub struct ProposeAuthority<'info> {
+    #[account(
+        mut,
+        seeds = [MMR_ROOT_SEED],
+        bump = checkpoint.bump,
+        has_one = authority @ ArkheError::UnauthorizedRootAuthority,
+    )]
+    pub checkpoint: Account<'info, MmrRootCheckpoint>,
+    pub authority: Signer<'info>,
+}
+
+#[derive(Accounts)]
+pub struct AcceptAuthority<'info> {
+    #[account(
+        mut,
+        seeds = [MMR_ROOT_SEED],
+        bump = checkpoint.bump,
+        constraint = checkpoint.pending_authority != Pubkey::default()
+            @ ArkheError::NoPendingAuthority,
+        constraint = checkpoint.pending_authority == new_authority.key()
+            @ ArkheError::UnauthorizedPendingAuthority,
+    )]
+    pub checkpoint: Account<'info, MmrRootCheckpoint>,
+    pub new_authority: Signer<'info>,
+}
+
+#[derive(Accounts)]
+pub struct PostMmrRoot<'info> {
+    #[account(
+        mut,
+        seeds = [MMR_ROOT_SEED],
+        bump = checkpoint.bump,
+        has_one = authority @ ArkheError::UnauthorizedRootAuthority,
+    )]
+    pub checkpoint: Account<'info, MmrRootCheckpoint>,
+    pub authority: Signer<'info>,
+}
+
+#[derive(Accounts)]
+#[instruction(record_hash: [u8; 32], amount: u64, settlement_id: [u8; 32], expiry_slot: u64)]
 pub struct SettleRoyalty<'info> {
+    #[account(
+        seeds = [MMR_ROOT_SEED],
+        bump = checkpoint.bump,
+    )]
+    pub checkpoint: Account<'info, MmrRootCheckpoint>,
+    #[account(
+        init,
+        payer = payer,
+        space = 8 + RoyaltyReceipt::INIT_SPACE,
+        seeds = [RECEIPT_SEED, settlement_id.as_ref()],
+        bump
+    )]
+    pub receipt: Account<'info, RoyaltyReceipt>,
     #[account(mut)]
     pub payer: Signer<'info>,
     #[account(mut)]
     pub recipient: SystemAccount<'info>,
+    /// CHECK: Verified by address constraint to be the Solana Instructions sysvar.
+    #[account(address = sysvar_instructions::ID @ ArkheError::InvalidInstructionsSysvar)]
+    pub instructions_sysvar: UncheckedAccount<'info>,
     pub system_program: Program<'info, System>,
 }
 
@@ -155,6 +490,41 @@ pub struct MmrRootCheckpoint {
     pub leaf_count: u64,
     pub updated_at_slot: u64,
     pub bump: u8,
+    pub pending_authority: Pubkey,
+}
+
+/// Single-use on-chain receipt PDA preventing replay of a signed royalty settlement voucher.
+#[account]
+#[derive(InitSpace)]
+pub struct RoyaltyReceipt {
+    pub settlement_id: [u8; 32],
+    pub record_hash: [u8; 32],
+    pub payer: Pubkey,
+    pub recipient: Pubkey,
+    pub amount: u64,
+    pub settled_at_slot: u64,
+    pub bump: u8,
+}
+
+#[event]
+pub struct CheckpointInitializedEvent {
+    pub upgrade_authority: Pubkey,
+    pub authority: Pubkey,
+    pub slot: u64,
+}
+
+#[event]
+pub struct AuthorityProposedEvent {
+    pub current_authority: Pubkey,
+    pub pending_authority: Pubkey,
+    pub slot: u64,
+}
+
+#[event]
+pub struct AuthorityAcceptedEvent {
+    pub previous_authority: Pubkey,
+    pub new_authority: Pubkey,
+    pub slot: u64,
 }
 
 #[event]
@@ -167,6 +537,7 @@ pub struct MmrRootPostedEvent {
 
 #[event]
 pub struct RoyaltySettledEvent {
+    pub settlement_id: [u8; 32],
     pub record_hash: [u8; 32],
     pub payer: Pubkey,
     pub recipient: Pubkey,
@@ -190,21 +561,78 @@ pub enum ArkheError {
     InvalidRecordHash,
     #[msg("Destinatário de royalty inválido.")]
     InvalidRecipient,
+    #[msg("Apenas a autoridade de atualização BPF do programa pode inicializar o checkpoint MMR.")]
+    UnauthorizedUpgradeAuthority,
+    #[msg("Conta ProgramData inválida para o programa arkhe_verify.")]
+    InvalidProgramData,
+    #[msg("Chave pública de autoridade inválida.")]
+    InvalidAuthority,
+    #[msg("Nenhuma rotação de autoridade pendente foi proposta.")]
+    NoPendingAuthority,
+    #[msg("Apenas a autoridade pendente proposta pode aceitar a titularidade.")]
+    UnauthorizedPendingAuthority,
+    #[msg("Identificador de liquidação inválido: não pode ser nulo.")]
+    InvalidSettlementId,
+    #[msg("Voucher de liquidação expirado para o slot atual.")]
+    VoucherExpired,
+    #[msg("Conta sysvar de instruções Solana inválida.")]
+    InvalidInstructionsSysvar,
+    #[msg("Instrução Ed25519 de verificação de assinatura do voucher ausente.")]
+    MissingVoucherSignature,
+    #[msg("Assinatura Ed25519 do voucher de liquidação inválida ou não autorizada.")]
+    InvalidVoucherSignature,
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use anchor_lang::solana_program::instruction::AccountMeta;
     use anchor_lang::{AccountDeserialize, AccountSerialize, InstructionData};
 
+    fn make_ed25519_ix(
+        authority: &Pubkey,
+        signature: &[u8; 64],
+        message: &[u8],
+        sig_ix_idx: u16,
+        pk_ix_idx: u16,
+        msg_ix_idx: u16,
+    ) -> Instruction {
+        let public_key_offset: u16 = 16;
+        let signature_offset: u16 = 48;
+        let message_data_offset: u16 = 112;
+        let message_data_size: u16 = message.len() as u16;
+
+        let mut data = Vec::with_capacity(112 + message.len());
+        data.push(1u8); // num_signatures
+        data.push(0u8); // padding
+        data.extend_from_slice(&signature_offset.to_le_bytes());
+        data.extend_from_slice(&sig_ix_idx.to_le_bytes());
+        data.extend_from_slice(&public_key_offset.to_le_bytes());
+        data.extend_from_slice(&pk_ix_idx.to_le_bytes());
+        data.extend_from_slice(&message_data_offset.to_le_bytes());
+        data.extend_from_slice(&message_data_size.to_le_bytes());
+        data.extend_from_slice(&msg_ix_idx.to_le_bytes());
+        data.extend_from_slice(authority.as_ref());
+        data.extend_from_slice(signature);
+        data.extend_from_slice(message);
+
+        Instruction {
+            program_id: ed25519_program::ID,
+            accounts: vec![],
+            data,
+        }
+    }
+
     #[test]
-    fn program_id_and_checkpoint_layout_match_contract() {
+    fn program_id_and_account_layouts_match_contract() {
         assert_eq!(
             crate::ID.to_string(),
             "85bCURXZaXqGuFG6iwAUVnjexm5FwNZwUj9odzUAJwaY"
         );
-        // 32 (authority) + 32 (root) + 8 (leaf_count) + 8 (updated_at_slot) + 1 (bump)
-        assert_eq!(MmrRootCheckpoint::INIT_SPACE, 81);
+        // 32 (authority) + 32 (root) + 8 (leaf_count) + 8 (updated_at_slot) + 1 (bump) + 32 (pending_authority)
+        assert_eq!(MmrRootCheckpoint::INIT_SPACE, 113);
+        // 32 (settlement_id) + 32 (record_hash) + 32 (payer) + 32 (recipient) + 8 (amount) + 8 (settled_at_slot) + 1 (bump)
+        assert_eq!(RoyaltyReceipt::INIT_SPACE, 145);
 
         let (pda, bump) = Pubkey::find_program_address(&[MMR_ROOT_SEED], &crate::ID);
         assert_ne!(pda, Pubkey::default());
@@ -215,6 +643,7 @@ mod tests {
             leaf_count: 7,
             updated_at_slot: 123_456,
             bump,
+            pending_authority: Pubkey::new_unique(),
         };
         let mut buf = Vec::new();
         checkpoint.try_serialize(&mut buf).unwrap();
@@ -227,26 +656,67 @@ mod tests {
         assert_eq!(decoded.leaf_count, 7);
         assert_eq!(decoded.updated_at_slot, 123_456);
         assert_eq!(decoded.bump, bump);
+        assert_eq!(decoded.pending_authority, checkpoint.pending_authority);
+
+        let settlement_id = [0x99u8; 32];
+        let (receipt_pda, receipt_bump) =
+            Pubkey::find_program_address(&[RECEIPT_SEED, settlement_id.as_ref()], &crate::ID);
+        assert_ne!(receipt_pda, Pubkey::default());
+
+        let receipt = RoyaltyReceipt {
+            settlement_id,
+            record_hash: [0x11u8; 32],
+            payer: Pubkey::new_unique(),
+            recipient: Pubkey::new_unique(),
+            amount: 100_000_000,
+            settled_at_slot: 456_789,
+            bump: receipt_bump,
+        };
+        let mut rbuf = Vec::new();
+        receipt.try_serialize(&mut rbuf).unwrap();
+        assert_eq!(rbuf.len(), 8 + RoyaltyReceipt::INIT_SPACE);
+
+        let mut rslice: &[u8] = &rbuf;
+        let rdecoded = RoyaltyReceipt::try_deserialize(&mut rslice).unwrap();
+        assert_eq!(rdecoded.settlement_id, settlement_id);
+        assert_eq!(rdecoded.amount, 100_000_000);
+        assert_eq!(rdecoded.bump, receipt_bump);
     }
 
     #[test]
-    fn post_mmr_root_enforces_authority_and_monotonicity() {
+    fn upgrade_authority_and_authority_validation() {
+        let upgrade_auth = Pubkey::new_unique();
+        let attacker = Pubkey::new_unique();
+
+        assert!(validate_upgrade_authority(Some(upgrade_auth), upgrade_auth).is_ok());
+        assert!(validate_upgrade_authority(Some(upgrade_auth), attacker).is_err());
+        assert!(validate_upgrade_authority(None, upgrade_auth).is_err());
+
+        assert!(validate_authority_pubkey(upgrade_auth).is_ok());
+        assert!(validate_authority_pubkey(Pubkey::default()).is_err());
+        assert!(validate_authority_pubkey(system_program::ID).is_err());
+        assert!(validate_authority_pubkey(crate::ID).is_err());
+    }
+
+    #[test]
+    fn post_mmr_root_enforces_initialized_authority_and_monotonicity() {
         let authority = Pubkey::new_unique();
         let attacker = Pubkey::new_unique();
         let root_v1 = [0x11u8; 32];
         let root_v2 = [0x22u8; 32];
 
-        // First initialization succeeds for any valid non-zero root and leaf_count > 0
-        assert!(validate_mmr_root_update(Pubkey::default(), 0, authority, root_v1, 1).is_ok());
+        // Uninitialized checkpoint (Pubkey::default()) is rejected
+        assert!(validate_mmr_root_update(Pubkey::default(), 0, authority, root_v1, 1).is_err());
 
         // Zero root or zero leaf count fails
-        assert!(validate_mmr_root_update(Pubkey::default(), 0, authority, [0u8; 32], 1).is_err());
-        assert!(validate_mmr_root_update(Pubkey::default(), 0, authority, root_v1, 0).is_err());
+        assert!(validate_mmr_root_update(authority, 0, authority, [0u8; 32], 1).is_err());
+        assert!(validate_mmr_root_update(authority, 0, authority, root_v1, 0).is_err());
 
         // Untrusted authority cannot overwrite checkpoint
         assert!(validate_mmr_root_update(authority, 1, attacker, root_v2, 2).is_err());
 
         // Authorized signer can advance monotonically
+        assert!(validate_mmr_root_update(authority, 0, authority, root_v1, 1).is_ok());
         assert!(validate_mmr_root_update(authority, 1, authority, root_v2, 5).is_ok());
 
         // Leaf count rollback is rejected
@@ -254,27 +724,161 @@ mod tests {
     }
 
     #[test]
-    fn settle_royalty_enforces_amount_hash_and_recipient() {
+    fn settle_royalty_enforces_amount_hash_recipient_settlement_id_and_expiry() {
         let recipient = Pubkey::new_unique();
         let record_hash = [0xabu8; 32];
+        let settlement_id = [0xcdu8; 32];
 
-        // Valid settlement passes
-        assert!(validate_royalty_settlement(record_hash, 100_000_000, recipient).is_ok());
+        // Valid settlement passes (including exact expiry slot)
+        assert!(validate_royalty_settlement(
+            record_hash,
+            100_000_000,
+            recipient,
+            settlement_id,
+            100,
+            100,
+        )
+        .is_ok());
+
+        // Expired voucher rejected when current_slot > expiry_slot
+        assert!(validate_royalty_settlement(
+            record_hash,
+            100_000_000,
+            recipient,
+            settlement_id,
+            101,
+            100,
+        )
+        .is_err());
 
         // Zero-amount rejected
-        assert!(validate_royalty_settlement(record_hash, 0, recipient).is_err());
+        assert!(
+            validate_royalty_settlement(record_hash, 0, recipient, settlement_id, 50, 100).is_err()
+        );
 
         // All-zero record hash rejected
-        assert!(validate_royalty_settlement([0u8; 32], 100_000, recipient).is_err());
+        assert!(
+            validate_royalty_settlement([0u8; 32], 100_000, recipient, settlement_id, 50, 100)
+                .is_err()
+        );
+
+        // All-zero settlement_id rejected
+        assert!(
+            validate_royalty_settlement(record_hash, 100_000, recipient, [0u8; 32], 50, 100)
+                .is_err()
+        );
 
         // Invalid recipients rejected
-        assert!(validate_royalty_settlement(record_hash, 100_000, Pubkey::default()).is_err());
-        assert!(validate_royalty_settlement(record_hash, 100_000, system_program::ID).is_err());
-        assert!(validate_royalty_settlement(record_hash, 100_000, crate::ID).is_err());
+        assert!(validate_royalty_settlement(
+            record_hash,
+            100_000,
+            Pubkey::default(),
+            settlement_id,
+            50,
+            100
+        )
+        .is_err());
+        assert!(validate_royalty_settlement(
+            record_hash,
+            100_000,
+            system_program::ID,
+            settlement_id,
+            50,
+            100
+        )
+        .is_err());
+        assert!(validate_royalty_settlement(
+            record_hash,
+            100_000,
+            crate::ID,
+            settlement_id,
+            50,
+            100
+        )
+        .is_err());
+    }
+
+    #[test]
+    fn ed25519_voucher_introspection_enforces_program_offsets_authority_and_message() {
+        let authority = Pubkey::new_unique();
+        let wrong_authority = Pubkey::new_unique();
+        let recipient = Pubkey::new_unique();
+        let record_hash = [0x33u8; 32];
+        let settlement_id = [0x44u8; 32];
+        let amount = 250_000_000u64;
+        let expiry_slot = 999_000u64;
+        let sig = [0x55u8; 64];
+
+        let msg = build_settlement_voucher_message(
+            &crate::ID,
+            &record_hash,
+            &recipient,
+            amount,
+            &settlement_id,
+            expiry_slot,
+        );
+        assert_eq!(msg.len(), ROYALTY_VOUCHER_MESSAGE_LEN);
+        assert_eq!(&msg[0..16], ROYALTY_VOUCHER_DOMAIN);
+        assert_eq!(&msg[16..48], crate::ID.as_ref());
+
+        // Valid inline Ed25519 instruction passes
+        let valid_ix = make_ed25519_ix(&authority, &sig, &msg, u16::MAX, u16::MAX, u16::MAX);
+        assert!(verify_ed25519_voucher_instruction(&valid_ix, &authority, &msg).is_ok());
+
+        // Wrong program ID rejected
+        let mut wrong_prog = valid_ix.clone();
+        wrong_prog.program_id = system_program::ID;
+        assert!(verify_ed25519_voucher_instruction(&wrong_prog, &authority, &msg).is_err());
+
+        // Non-empty accounts rejected
+        let mut with_accounts = valid_ix.clone();
+        with_accounts
+            .accounts
+            .push(AccountMeta::new_readonly(authority, false));
+        assert!(verify_ed25519_voucher_instruction(&with_accounts, &authority, &msg).is_err());
+
+        // Cross-instruction offset indirection rejected (any index != u16::MAX)
+        let cross_sig = make_ed25519_ix(&authority, &sig, &msg, 0, u16::MAX, u16::MAX);
+        assert!(verify_ed25519_voucher_instruction(&cross_sig, &authority, &msg).is_err());
+        let cross_pk = make_ed25519_ix(&authority, &sig, &msg, u16::MAX, 0, u16::MAX);
+        assert!(verify_ed25519_voucher_instruction(&cross_pk, &authority, &msg).is_err());
+        let cross_msg = make_ed25519_ix(&authority, &sig, &msg, u16::MAX, u16::MAX, 0);
+        assert!(verify_ed25519_voucher_instruction(&cross_msg, &authority, &msg).is_err());
+
+        // Wrong authority rejected
+        assert!(verify_ed25519_voucher_instruction(&valid_ix, &wrong_authority, &msg).is_err());
+
+        // Tampered message field (e.g. amount) rejected
+        let tampered_msg = build_settlement_voucher_message(
+            &crate::ID,
+            &record_hash,
+            &recipient,
+            amount + 1,
+            &settlement_id,
+            expiry_slot,
+        );
+        assert!(verify_ed25519_voucher_instruction(&valid_ix, &authority, &tampered_msg).is_err());
+
+        // Multiple signatures in one instruction rejected
+        let mut multi_sig = valid_ix.clone();
+        multi_sig.data[0] = 2;
+        assert!(verify_ed25519_voucher_instruction(&multi_sig, &authority, &msg).is_err());
+
+        // Truncated data rejected
+        let mut truncated = valid_ix.clone();
+        truncated.data.truncate(10);
+        assert!(verify_ed25519_voucher_instruction(&truncated, &authority, &msg).is_err());
     }
 
     #[test]
     fn instruction_data_encoding_matches_frontend_wire_format() {
+        let init_data = crate::instruction::InitializeCheckpoint {
+            authority: Pubkey::new_unique(),
+        }
+        .data();
+        // 8-byte discriminator + 32-byte authority
+        assert_eq!(init_data.len(), 40);
+
         let post_data = crate::instruction::PostMmrRoot {
             root: [0x11u8; 32],
             leaf_count: 9,
@@ -286,9 +890,11 @@ mod tests {
         let settle_data = crate::instruction::SettleRoyalty {
             record_hash: [0x22u8; 32],
             amount: 50_000_000,
+            settlement_id: [0x33u8; 32],
+            expiry_slot: 123_456,
         }
         .data();
-        // 8-byte discriminator + 32-byte record_hash + 8-byte u64 amount
-        assert_eq!(settle_data.len(), 48);
+        // 8-byte discriminator + 32-byte record_hash + 8-byte u64 amount + 32-byte settlement_id + 8-byte u64 expiry_slot
+        assert_eq!(settle_data.len(), 88);
     }
 }

@@ -1,7 +1,37 @@
 import react from '@vitejs/plugin-react'
-import { defineConfig } from 'vite'
+import { defineConfig, type Plugin } from 'vite'
+
+/**
+ * Remove diretivas `@import url(...)` de CDNs de fontes remotas embutidas por
+ * dependências de terceiros (ex.: `@solana/wallet-adapter-react-ui/styles.css`),
+ * preservando CSP estrita (`font-src 'self'`) e zero requisições externas.
+ */
+function stripRemoteFontImports(): Plugin {
+  const remoteFontImportRe =
+    /@import\s+(?:url\(\s*["']?https?:\/\/(?:fonts\.googleapis\.com|fonts\.gstatic\.com)[^)]*\)|["']https?:\/\/(?:fonts\.googleapis\.com|fonts\.gstatic\.com)[^"']*["'])\s*;\s*/gi
+  return {
+    name: 'arkhe-strip-remote-font-imports',
+    enforce: 'pre',
+    transform(code, id) {
+      if (!id.endsWith('.css')) {
+        return null
+      }
+      const next = code.replace(remoteFontImportRe, '')
+      if (next === code) {
+        return null
+      }
+      return {
+        code: next,
+        map: null,
+      }
+    },
+  }
+}
 
 // https://vite.dev/config/
 export default defineConfig({
-  plugins: [react()],
+  plugins: [stripRemoteFontImports(), react()],
+  build: {
+    assetsInlineLimit: 0,
+  },
 })
