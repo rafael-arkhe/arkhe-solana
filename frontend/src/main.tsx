@@ -1,6 +1,7 @@
 import { Buffer } from 'buffer';
 import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
+import '@arkhe/offline-web-policy/fonts/solana.css';
 import '@solana/wallet-adapter-react-ui/styles.css';
 import './index.css';
 import App from './App.tsx';

@@ -1,25 +1,29 @@
 import react from '@vitejs/plugin-react'
 import { defineConfig, type Plugin } from 'vite'
 
+/**
+ * Remove diretivas `@import url(...)` de CDNs de fontes remotas embutidas por
+ * dependências de terceiros (ex.: `@solana/wallet-adapter-react-ui/styles.css`),
+ * preservando CSP estrita (`font-src 'self'`) e zero requisições externas.
+ */
 function stripRemoteFontImports(): Plugin {
+  const remoteFontImportRe =
+    /@import\s+(?:url\(\s*["']?https?:\/\/(?:fonts\.googleapis\.com|fonts\.gstatic\.com)[^)]*\)|["']https?:\/\/(?:fonts\.googleapis\.com|fonts\.gstatic\.com)[^"']*["'])\s*;\s*/gi
   return {
-    name: 'strip-remote-font-imports',
+    name: 'arkhe-strip-remote-font-imports',
+    enforce: 'pre',
     transform(code, id) {
-      if (id.endsWith('.css') && /fonts\.googleapis\.com|fonts\.gstatic\.com/i.test(code)) {
-        return {
-          code: code
-            .replace(
-              /@import\s+(?:url\(\s*["']https?:\/\/fonts\.(?:googleapis|gstatic)\.com[^"']*["']\s*\)|["']https?:\/\/fonts\.(?:googleapis|gstatic)\.com[^"']*["'])\s*;\s*/gi,
-              ''
-            )
-            .replace(
-              /'DM Sans',\s*'Roboto',\s*'Helvetica Neue',\s*Helvetica,\s*Arial,\s*sans-serif/g,
-              "system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif"
-            ),
-          map: null,
-        }
+      if (!id.endsWith('.css')) {
+        return null
       }
-      return null
+      const next = code.replace(remoteFontImportRe, '')
+      if (next === code) {
+        return null
+      }
+      return {
+        code: next,
+        map: null,
+      }
     },
   }
 }
@@ -27,4 +31,7 @@ function stripRemoteFontImports(): Plugin {
 // https://vite.dev/config/
 export default defineConfig({
   plugins: [stripRemoteFontImports(), react()],
+  build: {
+    assetsInlineLimit: 0,
+  },
 })
