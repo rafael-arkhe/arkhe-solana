@@ -1,10 +1,14 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { NavLink, Outlet, useLocation } from 'react-router-dom';
+import { NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom';
 import { useWallet } from '@solana/wallet-adapter-react';
 import { WalletMultiButton } from '@solana/wallet-adapter-react-ui';
 import { ThemeToggle } from '@arkhe/ui/shell';
 import { Box, Check, ChevronDown, Menu, Radio, RotateCcw, WifiOff, X } from 'lucide-react';
 import { useSolanaWorkspace, type WorkspaceMode } from '../solana/SolanaWorkspaceContext';
+import {
+  buildUrlWithWorkspaceMode,
+  parseExplicitWorkspaceModeFromSearch,
+} from '../solana/demoWorkspace';
 import { getNetworkOptions, type SolanaNetworkId } from '../solana/config';
 import { ErrorBoundary } from './ErrorBoundary';
 import { ShellListbox, type ShellListboxOption } from './ShellListbox';
@@ -40,6 +44,7 @@ export function AppShell({ defaultMobileNavOpen = false }: AppShellProps = {}) {
   } = useSolanaWorkspace();
   const { connected } = useWallet();
   const location = useLocation();
+  const navigate = useNavigate();
   const [mobileNavOpen, setMobileNavOpen] = useState(defaultMobileNavOpen);
   const [prevPathname, setPrevPathname] = useState(location.pathname);
   const mainRef = useRef<HTMLElement>(null);
@@ -79,8 +84,24 @@ export function AppShell({ defaultMobileNavOpen = false }: AppShellProps = {}) {
     };
   }, [mobileNavOpen]);
 
+  useEffect(() => {
+    const currentUrl = `${location.pathname}${location.search}${location.hash}`;
+    const explicitMode = parseExplicitWorkspaceModeFromSearch(location.search);
+    if (mode === 'demo' && explicitMode === null) {
+      const nextUrl = buildUrlWithWorkspaceMode(currentUrl, 'demo');
+      if (nextUrl !== currentUrl) {
+        void navigate(nextUrl, { replace: true });
+      }
+    }
+  }, [mode, location.pathname, location.search, location.hash, navigate]);
+
   const handleSelectMode = (nextMode: WorkspaceMode) => {
     setMode(nextMode);
+    const currentUrl = `${location.pathname}${location.search}${location.hash}`;
+    const nextUrl = buildUrlWithWorkspaceMode(currentUrl, nextMode);
+    if (nextUrl !== currentUrl) {
+      void navigate(nextUrl, { replace: true });
+    }
   };
 
   const statusDotClass =

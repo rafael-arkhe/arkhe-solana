@@ -7,6 +7,7 @@ import {
   useState,
   type ReactNode,
 } from 'react';
+import { useInRouterContext, useLocation } from 'react-router-dom';
 import { useConnection, useWallet } from '@solana/wallet-adapter-react';
 import { LAMPORTS_PER_SOL, type Transaction } from '@solana/web3.js';
 import {
@@ -28,10 +29,12 @@ import {
   buildUrlWithWorkspaceMode,
   clearDemoWorkspaceState,
   loadDemoWorkspaceState,
-  parseWorkspaceModeFromSearch,
+  parseExplicitWorkspaceModeFromSearch,
+  resolveWorkspaceMode,
   saveDemoWorkspaceState,
   toDemoMmrCheckpoint,
   toWorkspaceWorkRecords,
+  writeSessionWorkspaceMode,
   type PersistedDemoWorkspaceState,
   type WorkspaceMode,
   type WorkspaceWorkRecord,
@@ -50,6 +53,7 @@ export interface ActivityItem {
   slot?: number;
   errorMessage?: string;
   timestamp: number;
+  amountLamports?: string;
   isDemo?: boolean;
   retry?: () => Promise<void>;
 }
@@ -75,6 +79,7 @@ export interface SolanaWorkspaceContextValue {
   settleDemoRoyalty: (params: {
     summary: string;
     recordHashHex?: string;
+    amountLamports?: string;
   }) => { signature: string; slot: number };
   network: SolanaNetworkId;
   networkOption: NetworkOption;
@@ -94,6 +99,7 @@ export interface SolanaWorkspaceContextValue {
   executeAnchorTransaction: (params: {
     instruction: AnchorInstructionName;
     summary: string;
+    amountLamports?: string;
     buildTransaction: () => Promise<Transaction>;
     onConfirmed?: (signature: string, slot?: number) => void;
   }) => Promise<{ signature: string; slot?: number } | null>;
@@ -116,6 +122,20 @@ const PAUSED_TELEMETRY: RpcTelemetry = {
   error: null,
 };
 
+function RouterModeSync({
+  onLocationSearchChange,
+}: {
+  onLocationSearchChange: (search: string) => void;
+}) {
+  const location = useLocation();
+
+  useEffect(() => {
+    onLocationSearchChange(location.search);
+  }, [location.search, onLocationSearchChange]);
+
+  return null;
+}
+
 export function SolanaWorkspaceProvider({
   network,
   setNetwork,
@@ -123,10 +143,11 @@ export function SolanaWorkspaceProvider({
 }: SolanaWorkspaceProviderProps) {
   const { connection } = useConnection();
   const { publicKey, sendTransaction } = useWallet();
+  const inRouter = useInRouterContext();
 
-  // Default to live Solana mode unless ?mode=demo is explicitly present in the URL.
+  // Resolve initial mode: explicit ?mode=demo|live overrides sessionStorage; bare routes inherit session mode.
   const [mode, setModeState] = useState<WorkspaceMode>(() =>
-    typeof window !== 'undefined' ? parseWorkspaceModeFromSearch(window.location.search) : 'live'
+    typeof window !== 'undefined' ? resolveWorkspaceMode(window.location.search) : 'live'
   );
 
   const networkOption = useMemo(() => getNetworkOptions()[network], [network]);
@@ -155,6 +176,7 @@ export function SolanaWorkspaceProvider({
   );
 
   const setMode = useCallback((nextMode: WorkspaceMode) => {
+    writeSessionWorkspaceMode(nextMode);
     setModeState(nextMode);
     if (typeof window !== 'undefined') {
       const nextUrl = buildUrlWithWorkspaceMode(window.location.href, nextMode);
@@ -172,25 +194,36 @@ export function SolanaWorkspaceProvider({
     }
   }, []);
 
+  const syncModeFromSearch = useCallback((search: string) => {
+    const explicitMode = parseExplicitWorkspaceModeFromSearch(search);
+    if (explicitMode === null) {
+      return;
+    }
+    writeSessionWorkspaceMode(explicitMode);
+    setModeState((prev) => {
+      if (prev === explicitMode) return prev;
+      return explicitMode;
+    });
+    if (explicitMode === 'live') {
+      setLiveTelemetry((prev) => ({
+        ...prev,
+        status: prev.slot !== null ? 'online' : 'connecting',
+        error: null,
+      }));
+    }
+  }, []);
+
   // Keep workspace mode synchronized with browser history navigation (back/forward).
   useEffect(() => {
     if (typeof window === 'undefined') return;
     const handlePopState = () => {
-      const nextMode = parseWorkspaceModeFromSearch(window.location.search);
-      setModeState(nextMode);
-      if (nextMode === 'live') {
-        setLiveTelemetry((prev) => ({
-          ...prev,
-          status: prev.slot !== null ? 'online' : 'connecting',
-          error: null,
-        }));
-      }
+      syncModeFromSearch(window.location.search);
     };
     window.addEventListener('popstate', handlePopState);
     return () => {
       window.removeEventListener('popstate', handlePopState);
     };
-  }, []);
+  }, [syncModeFromSearch]);
 
   const refreshTelemetry = useCallback(async () => {
     if (mode === 'demo') return;
@@ -313,7 +346,7 @@ export function SolanaWorkspaceProvider({
   );
 
   const settleDemoRoyalty = useCallback(
-    (params: { summary: string; recordHashHex?: string }) => {
+    (params: { summary: string; recordHashHex?: string; amountLamports?: string }) => {
       let result = { signature: '', slot: 0 };
       setDemoState((prev) => {
         const appended = appendDemoRoyaltyActivity(prev, params);
@@ -330,11 +363,15 @@ export function SolanaWorkspaceProvider({
     async (params: {
       instruction: AnchorInstructionName;
       summary: string;
+      amountLamports?: string;
       buildTransaction: () => Promise<Transaction>;
       onConfirmed?: (signature: string, slot?: number) => void;
     }): Promise<{ signature: string; slot?: number } | null> => {
       if (mode === 'demo') {
-        const demoResult = settleDemoRoyalty({ summary: params.summary });
+        const demoResult = settleDemoRoyalty({
+          summary: params.summary,
+          amountLamports: params.amountLamports,
+        });
         params.onConfirmed?.(demoResult.signature, demoResult.slot);
         return demoResult;
       }
@@ -348,6 +385,7 @@ export function SolanaWorkspaceProvider({
             instruction: params.instruction,
             status: 'pending',
             summary: params.summary,
+            amountLamports: params.amountLamports,
             timestamp: Date.now(),
           },
           ...prev.filter((item) => item.id !== id),
@@ -513,6 +551,7 @@ export function SolanaWorkspaceProvider({
 
   return (
     <SolanaWorkspaceContext.Provider value={value}>
+      {inRouter && <RouterModeSync onLocationSearchChange={syncModeFromSearch} />}
       {children}
     </SolanaWorkspaceContext.Provider>
   );

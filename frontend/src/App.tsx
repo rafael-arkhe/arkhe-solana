@@ -17,8 +17,8 @@ function CreatorRedirect() {
 function App() {
   return (
     <ThemeProvider defaultTheme="dark">
-      <SolanaProvider>
-        <BrowserRouter>
+      <BrowserRouter>
+        <SolanaProvider>
           <Routes>
             <Route element={<AppShell />}>
               <Route path="/" element={<CreatorRedirect />} />
@@ -31,8 +31,8 @@ function App() {
               <Route path="*" element={<CreatorRedirect />} />
             </Route>
           </Routes>
-        </BrowserRouter>
-      </SolanaProvider>
+        </SolanaProvider>
+      </BrowserRouter>
     </ThemeProvider>
   );
 }
