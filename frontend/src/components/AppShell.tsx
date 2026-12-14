@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useMemo, useRef } from 'react';
 import { NavLink, Outlet, useLocation } from 'react-router-dom';
 import { useWallet } from '@solana/wallet-adapter-react';
 import { WalletMultiButton } from '@solana/wallet-adapter-react-ui';
@@ -124,11 +124,11 @@ export function AppShell({ defaultMobileNavOpen = false }: AppShellProps = {}) {
 
   return (
     <div className="dot-matrix text-on-surface min-h-screen antialiased selection:bg-primary-container selection:text-on-primary-container">
-      {/* Skip to Main Content Link */}
+      {/* Skip to Main Content Link (WCAG 2.2 SC 2.4.1) */}
       <a
         href="#main-content"
         onClick={() => {
-          document.getElementById('main-content')?.focus();
+          mainRef.current?.focus();
         }}
         className="sr-only focus:not-sr-only focus:fixed focus:top-3 focus:left-4 focus:z-[60] focus:px-4 focus:py-2 focus:rounded-lg focus:bg-primary-container focus:text-on-primary-container focus:text-sm focus:font-medium focus:shadow-lg focus:outline-none focus:ring-2 focus:ring-tertiary focus:ring-offset-2 focus:ring-offset-surface"
       >
@@ -155,10 +155,10 @@ export function AppShell({ defaultMobileNavOpen = false }: AppShellProps = {}) {
                 to={routeTarget(route.to)}
                 className={({ isActive }) =>
                   [
-                    'px-3 py-2 text-sm font-medium transition-colors duration-150 whitespace-nowrap',
+                    'px-3 py-2 rounded-lg text-sm font-medium transition-colors',
                     isActive
-                      ? 'text-tertiary bg-surface-container-low/80 border-b-2 border-tertiary rounded-t-lg'
-                      : 'text-on-surface-variant hover:text-on-surface hover:bg-surface-container-high/40 rounded-lg',
+                      ? 'text-tertiary bg-surface-container-high'
+                      : 'text-on-surface-variant hover:text-on-surface hover:bg-surface-container-low',
                   ].join(' ')
                 }
               >
