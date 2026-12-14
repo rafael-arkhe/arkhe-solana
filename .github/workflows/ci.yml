@@ -168,3 +168,40 @@ jobs:
               sys.exit(1)
           print("ok: all external pre-commit hooks are pinned to 40-character commit SHAs.")
           PY
+
+  sqlx-migrations:
+    name: SQLx Migrations
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: arkhe
+          POSTGRES_PASSWORD: arkhe
+          POSTGRES_DB: arkhe_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U arkhe -d arkhe_test"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    env:
+      DATABASE_URL: postgres://arkhe:arkhe@localhost:5432/arkhe_test
+      SQLX_OFFLINE: "false"
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+      - name: Install sqlx-cli
+        uses: taiki-e/install-action@6b1983e84476c97f6b18dcdbcd440e2c7b9cb579 # v2.91.0
+        with:
+          tool: sqlx-cli@0.8.6
+      - name: Run migrations
+        run: |
+          sqlx database create
+          sqlx migrate run --source database/migrations
+      - name: Verify migration info
+        run: sqlx migrate info --source database/migrations
