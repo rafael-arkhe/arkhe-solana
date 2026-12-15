@@ -10,6 +10,7 @@ use circle_gateway::{
     AttestationProvider, CctpBurnEvent, CctpError, CctpRelayer, CircleAttestation, RoyaltySplit,
     SolanaSettlementPort as CctpSolanaPort,
 };
+use k256::ecdsa::SigningKey;
 use postgresql_embedded::{PostgreSQL, SettingsBuilder, VersionReq};
 use rust_decimal::Decimal;
 use sqlx::{PgPool, Row};
@@ -18,8 +19,9 @@ use std::sync::Arc;
 use std::time::Duration;
 use uuid::Uuid;
 use wormhole_ntt::{
-    encode_vaa, NttMode, NttRoyaltyPayload, SolanaNttPort, VaaEnvelopeParams, VerifiedVaa,
-    WormholeNttError, WormholeNttRelayer,
+    ethereum_address_from_verifying_key, sign_vaa, GuardianSet, NttMode, NttRoyaltyPayload,
+    SolanaNttPort, StaticGuardianSetProvider, VaaEnvelopeParams, VerifiedVaa, WormholeNttError,
+    WormholeNttRelayer,
 };
 
 async fn temporary_postgres() -> anyhow::Result<(PostgreSQL, PgPool)> {
@@ -48,7 +50,13 @@ async fn temporary_postgres() -> anyhow::Result<(PostgreSQL, PgPool)> {
     .await?;
 
     sqlx::raw_sql(include_str!(
-        "../../../database/migrations/004_durable_bridge_settlement.sql"
+        "../../../database/migrations/004_bridge_replay_stores.sql"
+    ))
+    .execute(&pool)
+    .await?;
+
+    sqlx::raw_sql(include_str!(
+        "../../../database/migrations/005_durable_bridge_settlement.sql"
     ))
     .execute(&pool)
     .await?;
@@ -135,9 +143,25 @@ impl SolanaNttPort for StubNttSolanaPort {
     }
 }
 
+fn deterministic_guardian_keys(count: usize) -> (Vec<SigningKey>, GuardianSet) {
+    let mut signing_keys = Vec::with_capacity(count);
+    let mut addresses = Vec::with_capacity(count);
+    for i in 0..count {
+        let mut seed = [0u8; 32];
+        seed[0] = (i as u8).wrapping_add(1);
+        seed[31] = (i as u8).wrapping_add(0xA5);
+        let sk = SigningKey::from_bytes(&seed.into()).expect("valid secp256k1 key");
+        let addr = ethereum_address_from_verifying_key(sk.verifying_key());
+        signing_keys.push(sk);
+        addresses.push(addr);
+    }
+    (signing_keys, GuardianSet::new(3, addresses))
+}
+
 fn build_durable_dispatcher(
     pool: &PgPool,
     trusted_emitters: HashMap<u16, String>,
+    guardian_set: GuardianSet,
 ) -> DurableBridgeSettlementDispatcher {
     let cctp_relayer = CctpRelayer::new(
         Arc::new(StubIrisAttestationProvider),
@@ -147,6 +171,7 @@ fn build_durable_dispatcher(
     let ntt_relayer = WormholeNttRelayer::new(
         Arc::new(StubNttSolanaPort),
         Arc::new(PgVaaReplayStore::new(pool.clone())),
+        Arc::new(StaticGuardianSetProvider::new([guardian_set])),
         trusted_emitters,
         2,
     );
@@ -237,9 +262,11 @@ async fn durable_cctp_and_wormhole_receipts_prevent_replay_and_reconcile_after_r
     let emitter_bytes = [0x44u8; 32];
     let mut trusted_emitters = HashMap::new();
     trusted_emitters.insert(2u16, hex::encode(emitter_bytes));
+    let (guardian_keys, guardian_set) = deterministic_guardian_keys(3);
 
     // Instance #1 dispatches one CCTP settlement and one Wormhole NTT settlement.
-    let instance_1 = build_durable_dispatcher(&pool, trusted_emitters.clone());
+    let instance_1 =
+        build_durable_dispatcher(&pool, trusted_emitters.clone(), guardian_set.clone());
 
     let cctp_input = AnchorSettlementInput {
         work_id: work_uuid.to_string(),
@@ -281,10 +308,10 @@ async fn durable_cctp_and_wormhole_receipts_prevent_replay_and_reconcile_after_r
         vec!["5eykt4UsFv8P8NJdTREpY1vzqKqZKvdpKuc147dw2N9d"]
     );
 
-    let vaa_bytes = encode_vaa(
+    let vaa_bytes = sign_vaa(
         &VaaEnvelopeParams {
             guardian_set_index: 3,
-            signature_count: 2,
+            signature_count: 3,
             timestamp: 1_700_000_000,
             nonce: 7,
             emitter_chain: 2,
@@ -299,6 +326,11 @@ async fn durable_cctp_and_wormhole_receipts_prevent_replay_and_reconcile_after_r
             recipient: "So11111111111111111111111111111111111111112".into(),
             mode: NttMode::Burning,
         },
+        &[
+            (0, &guardian_keys[0]),
+            (1, &guardian_keys[1]),
+            (2, &guardian_keys[2]),
+        ],
     )?;
 
     let ntt_input = AnchorSettlementInput {
@@ -338,7 +370,7 @@ async fn durable_cctp_and_wormhole_receipts_prevent_replay_and_reconcile_after_r
 
     // Simulate full process restart: drop instance #1 and create fresh instance #2 + fresh RoyaltyStore.
     drop(instance_1);
-    let instance_2 = build_durable_dispatcher(&pool, trusted_emitters);
+    let instance_2 = build_durable_dispatcher(&pool, trusted_emitters, guardian_set);
 
     // Replaying the same CCTP nonce on instance #2 must be rejected.
     let cctp_replay = instance_2.anchor_and_dispatch(cctp_input).await;

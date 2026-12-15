@@ -25,8 +25,8 @@ serde_json = "1"
 sha2 = "0.10"
 solana-hash = "2.3"
 solana-instruction = "2.3"
-solana-message = "2.4"
-solana-pubkey = "2.4"
+solana-message = { version = "2.4", features = ["bincode"] }
+solana-pubkey = { version = "2.4", features = ["curve25519", "serde"] }
 sqlx = { version = "0.8", default-features = false, features = [
   "runtime-tokio-native-tls",
   "postgres",
@@ -44,6 +44,7 @@ wormhole-ntt = { path = "../../bridge/wormhole-ntt" }
 
 [dev-dependencies]
 anyhow = "1"
+k256 = { version = "0.13", features = ["ecdsa"] }
 mockall = "0.13"
 postgresql_embedded = { version = "0.21", features = ["tokio"] }
 

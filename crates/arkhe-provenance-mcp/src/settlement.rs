@@ -24,8 +24,8 @@ use std::time::Duration;
 use thiserror::Error;
 use uuid::Uuid;
 use wormhole_ntt::{
-    NttMode, NttSettlementReceipt, SolanaNttPort, VaaReplayStore, VerifiedVaa, WormholeNttError,
-    WormholeNttRelayer,
+    GuardianSet, NttMode, NttSettlementReceipt, SolanaNttPort, StaticGuardianSetProvider,
+    VaaReplayStore, VerifiedVaa, WormholeNttError, WormholeNttRelayer,
 };
 
 /// Deployed `arkhe_verify` Anchor program ID (matches `programs/arkhe-verify/src/lib.rs` and `Anchor.toml`).
@@ -1259,10 +1259,10 @@ impl SettlementNonceStore for PgSettlementNonceStore {
             deterministic_nonce: row.get("deterministic_nonce"),
             work_id: row.try_get::<Option<String>, _>("work_id").ok()??,
             provenance_hash: row.try_get::<Option<String>, _>("provenance_hash").ok()??,
-            source_domain: u32::try_from(row.try_get::<Option<i64>, _>("source_domain").ok()??)
+            source_domain: u32::try_from(row.try_get::<Option<i32>, _>("source_domain").ok()??)
                 .ok()?,
             destination_domain: u32::try_from(
-                row.try_get::<Option<i64>, _>("destination_domain").ok()??,
+                row.try_get::<Option<i32>, _>("destination_domain").ok()??,
             )
             .ok()?,
             cctp_nonce: u64::try_from(row.try_get::<Option<i64>, _>("cctp_nonce").ok()??).ok()?,
@@ -1291,9 +1291,13 @@ impl SettlementNonceStore for PgSettlementNonceStore {
 
         let reserved = sqlx::query(
             r#"
-            INSERT INTO cctp_settlement_nonces (deterministic_nonce, status)
-            VALUES ($1, 'reserved')
-            ON CONFLICT (deterministic_nonce) DO NOTHING
+            INSERT INTO cctp_settlement_nonces (deterministic_nonce, status, lease_expires_at)
+            VALUES ($1, 'in_flight', NOW() + INTERVAL '5 minutes')
+            ON CONFLICT (deterministic_nonce) DO UPDATE
+                SET status = 'in_flight',
+                    lease_expires_at = NOW() + INTERVAL '5 minutes'
+                WHERE cctp_settlement_nonces.status = 'in_flight'
+                  AND cctp_settlement_nonces.lease_expires_at < NOW()
             RETURNING deterministic_nonce
             "#,
         )
@@ -1319,6 +1323,11 @@ impl SettlementNonceStore for PgSettlementNonceStore {
             .map_err(|_| CctpError::InvalidRequest("amount_minor_units exceeds i64::MAX".into()))?;
         let cctp_nonce = i64::try_from(receipt.cctp_nonce)
             .map_err(|_| CctpError::InvalidRequest("cctp_nonce exceeds i64::MAX".into()))?;
+
+        let source_domain = i32::try_from(receipt.source_domain)
+            .map_err(|_| CctpError::InvalidRequest("source_domain exceeds i32::MAX".into()))?;
+        let destination_domain = i32::try_from(receipt.destination_domain)
+            .map_err(|_| CctpError::InvalidRequest("destination_domain exceeds i32::MAX".into()))?;
 
         let mut tx = self
             .pool
@@ -1347,8 +1356,8 @@ impl SettlementNonceStore for PgSettlementNonceStore {
         .bind(&receipt.deterministic_nonce)
         .bind(&receipt.work_id)
         .bind(&receipt.provenance_hash)
-        .bind(i64::from(receipt.source_domain))
-        .bind(i64::from(receipt.destination_domain))
+        .bind(source_domain)
+        .bind(destination_domain)
         .bind(cctp_nonce)
         .bind(&receipt.source_tx_hash)
         .bind(&receipt.message_hash)
@@ -1388,7 +1397,7 @@ impl SettlementNonceStore for PgSettlementNonceStore {
 
     async fn release(&self, nonce: &str) {
         let _ = sqlx::query(
-            "DELETE FROM cctp_settlement_nonces WHERE deterministic_nonce = $1 AND status = 'reserved'",
+            "DELETE FROM cctp_settlement_nonces WHERE deterministic_nonce = $1 AND status = 'in_flight'",
         )
         .bind(nonce)
         .execute(&self.pool)
@@ -1396,7 +1405,7 @@ impl SettlementNonceStore for PgSettlementNonceStore {
     }
 }
 
-/// PostgreSQL-backed durable Wormhole VAA replay guard store (`wormhole_consumed_vaas`).
+/// PostgreSQL-backed durable Wormhole VAA replay guard store (`wormhole_ntt_vaas`).
 #[derive(Clone)]
 pub struct PgVaaReplayStore {
     pool: PgPool,
@@ -1431,7 +1440,7 @@ impl VaaReplayStore for PgVaaReplayStore {
             SELECT deterministic_nonce, vaa_hash, work_id, provenance_hash,
                    emitter_chain, emitter_address, sequence, amount_minor_units,
                    recipient, ntt_mode, solana_tx_signature, settled_at
-            FROM wormhole_consumed_vaas
+            FROM wormhole_ntt_vaas
             WHERE vaa_hash = $1 AND status = 'settled'
             "#,
         )
@@ -1476,9 +1485,13 @@ impl VaaReplayStore for PgVaaReplayStore {
 
         let reserved = sqlx::query(
             r#"
-            INSERT INTO wormhole_consumed_vaas (vaa_hash, status)
-            VALUES ($1, 'reserved')
-            ON CONFLICT (vaa_hash) DO NOTHING
+            INSERT INTO wormhole_ntt_vaas (vaa_hash, status, lease_expires_at)
+            VALUES ($1, 'in_flight', NOW() + INTERVAL '5 minutes')
+            ON CONFLICT (vaa_hash) DO UPDATE
+                SET status = 'in_flight',
+                    lease_expires_at = NOW() + INTERVAL '5 minutes'
+                WHERE wormhole_ntt_vaas.status = 'in_flight'
+                  AND wormhole_ntt_vaas.lease_expires_at < NOW()
             RETURNING vaa_hash
             "#,
         )
@@ -1514,7 +1527,7 @@ impl VaaReplayStore for PgVaaReplayStore {
 
         sqlx::query(
             r#"
-            UPDATE wormhole_consumed_vaas
+            UPDATE wormhole_ntt_vaas
             SET status = 'settled',
                 deterministic_nonce = $2,
                 work_id = $3,
@@ -1576,7 +1589,7 @@ impl VaaReplayStore for PgVaaReplayStore {
 
     async fn release(&self, vaa_hash: &str) {
         let _ = sqlx::query(
-            "DELETE FROM wormhole_consumed_vaas WHERE vaa_hash = $1 AND status = 'reserved'",
+            "DELETE FROM wormhole_ntt_vaas WHERE vaa_hash = $1 AND status = 'in_flight'",
         )
         .bind(vaa_hash)
         .execute(&self.pool)
@@ -1676,6 +1689,7 @@ impl SolanaNttPort for RpcWormholeSolanaPort {
 pub struct BridgeRelayerConfig {
     pub circle_iris_base_url: Option<String>,
     pub wormhole_trusted_emitters: HashMap<u16, String>,
+    pub wormhole_guardian_sets: Vec<GuardianSet>,
     pub wormhole_min_guardian_quorum: Option<usize>,
 }
 
@@ -1722,15 +1736,20 @@ impl DurableBridgeSettlementDispatcher {
 
         let ntt_relayer = match (
             !config.wormhole_trusted_emitters.is_empty(),
+            !config.wormhole_guardian_sets.is_empty(),
             config.wormhole_min_guardian_quorum.filter(|&q| q > 0),
             &live_rpc,
         ) {
-            (true, Some(quorum), Some(rpc)) => {
+            (true, true, Some(quorum), Some(rpc)) => {
                 let solana_port = RpcWormholeSolanaPort::new(Arc::clone(rpc));
                 let vaa_store = PgVaaReplayStore::new(pool);
+                let guardian_sets = Arc::new(StaticGuardianSetProvider::new(
+                    config.wormhole_guardian_sets.clone(),
+                ));
                 Some(WormholeNttRelayer::new(
                     Arc::new(solana_port),
                     Arc::new(vaa_store),
+                    guardian_sets,
                     config.wormhole_trusted_emitters.clone(),
                     quorum,
                 ))

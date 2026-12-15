@@ -22,6 +22,7 @@ use std::str::FromStr;
 use std::sync::Arc;
 use std::time::Instant;
 use uuid::Uuid;
+use wormhole_ntt::GuardianSet;
 
 #[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct RuntimeEvidenceLookupArgs {
@@ -48,6 +49,8 @@ pub struct ArkheMcpConfig {
     pub circle_iris_base_url: Option<String>,
     /// Explicit Wormhole trusted emitter map (`chain_id -> 32-byte hex emitter`).
     pub wormhole_trusted_emitters: HashMap<u16, String>,
+    /// Explicit Wormhole guardian sets for secp256k1 VAA signature verification.
+    pub wormhole_guardian_sets: Vec<GuardianSet>,
     /// Explicit Wormhole guardian quorum threshold (required to enable live Wormhole NTT relayer).
     pub wormhole_min_guardian_quorum: Option<usize>,
     pub runtime_url: Option<String>,
@@ -78,6 +81,10 @@ impl fmt::Debug for ArkheMcpConfig {
             .field(
                 "wormhole_trusted_emitters_count",
                 &self.wormhole_trusted_emitters.len(),
+            )
+            .field(
+                "wormhole_guardian_sets_count",
+                &self.wormhole_guardian_sets.len(),
             )
             .field(
                 "wormhole_min_guardian_quorum",
@@ -122,11 +129,56 @@ pub fn parse_trusted_emitters(raw: &str) -> HashMap<u16, String> {
         .collect()
 }
 
+/// Parses `ARKHE_WORMHOLE_GUARDIAN_SETS` from JSON (`{"4":["0x<40-hex>",...]}`).
+pub fn parse_guardian_sets(raw: &str) -> Vec<GuardianSet> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Vec::new();
+    }
+    let Ok(map) = serde_json::from_str::<HashMap<String, Vec<String>>>(trimmed) else {
+        return Vec::new();
+    };
+    let mut sets = Vec::new();
+    for (index_str, addr_strs) in map {
+        let Ok(index) = index_str.trim().parse::<u32>() else {
+            continue;
+        };
+        let mut keys = Vec::with_capacity(addr_strs.len());
+        let mut valid = !addr_strs.is_empty();
+        for addr_hex in addr_strs {
+            let cleaned = addr_hex
+                .trim()
+                .strip_prefix("0x")
+                .or_else(|| addr_hex.trim().strip_prefix("0X"))
+                .unwrap_or(addr_hex.trim());
+            match hex::decode(cleaned) {
+                Ok(bytes) if bytes.len() == 20 => {
+                    let mut arr = [0u8; 20];
+                    arr.copy_from_slice(&bytes);
+                    keys.push(arr);
+                }
+                _ => {
+                    valid = false;
+                    break;
+                }
+            }
+        }
+        if valid {
+            sets.push(GuardianSet::new(index, keys));
+        }
+    }
+    sets
+}
+
 impl ArkheMcpConfig {
     pub fn from_env() -> Self {
         let wormhole_trusted_emitters = std::env::var("ARKHE_WORMHOLE_TRUSTED_EMITTERS")
             .ok()
             .map(|raw| parse_trusted_emitters(&raw))
+            .unwrap_or_default();
+        let wormhole_guardian_sets = std::env::var("ARKHE_WORMHOLE_GUARDIAN_SETS")
+            .ok()
+            .map(|raw| parse_guardian_sets(&raw))
             .unwrap_or_default();
         let wormhole_min_guardian_quorum = std::env::var("ARKHE_WORMHOLE_MIN_GUARDIAN_QUORUM")
             .ok()
@@ -147,6 +199,7 @@ impl ArkheMcpConfig {
             .ok(),
             circle_iris_base_url: std::env::var("ARKHE_CIRCLE_IRIS_URL").ok(),
             wormhole_trusted_emitters,
+            wormhole_guardian_sets,
             wormhole_min_guardian_quorum,
             runtime_url: std::env::var("ARKHE_RUNTIME_URL").ok(),
             runtime_token: std::env::var("ARKHE_RUNTIME_TOKEN").ok(),
@@ -235,6 +288,7 @@ impl ArkheMcp {
         let bridge_config = BridgeRelayerConfig {
             circle_iris_base_url: config.circle_iris_base_url.clone(),
             wormhole_trusted_emitters: config.wormhole_trusted_emitters.clone(),
+            wormhole_guardian_sets: config.wormhole_guardian_sets.clone(),
             wormhole_min_guardian_quorum: config.wormhole_min_guardian_quorum,
         };
         let bridge_dispatcher = Arc::new(DurableBridgeSettlementDispatcher::from_config(
