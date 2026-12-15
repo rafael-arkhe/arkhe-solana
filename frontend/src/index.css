@@ -1,21 +1,136 @@
 @import "tailwindcss";
-@import "@arkhe/ui/theme.css";
-@import "./tokens/arkhe-bridge.css";
+@import "@fontsource-variable/inter";
+@import "@fontsource/ibm-plex-mono/400.css";
+@import "@fontsource/ibm-plex-mono/500.css";
+@import "@fontsource/ibm-plex-mono/600.css";
+@import "@arkhe/tokens/tailwind-v4.css";
 @source "../node_modules/@arkhe/ui/dist";
+
+@theme inline {
+  /* Mapeamento semântico unificado a partir de @arkhe/tokens */
+  --color-background: var(--surface);
+  --color-on-background: var(--text-primary);
+  --color-surface: var(--surface);
+  --color-surface-dim: var(--surface);
+  --color-surface-bright: var(--control-strong);
+  --color-surface-variant: var(--control);
+  --color-surface-tint: var(--brand);
+  --color-surface-container-lowest: var(--surface);
+  --color-surface-container-low: var(--panel);
+  --color-surface-container: var(--panel);
+  --color-surface-container-high: var(--control);
+  --color-surface-container-highest: var(--control-strong);
+  --color-on-surface: var(--text-primary);
+  --color-on-surface-variant: var(--text-secondary);
+  --color-inverse-surface: var(--text-primary);
+  --color-inverse-on-surface: var(--surface);
+  --color-outline: var(--border-control-strong);
+  --color-outline-interactive: var(--border-control);
+  --color-outline-variant: var(--border-control);
+
+  --color-primary: var(--brand);
+  --color-on-primary: var(--on-brand);
+  --color-primary-container: var(--brand-strong);
+  --color-on-primary-container: var(--on-brand);
+  --color-primary-fixed: var(--brand-strong);
+  --color-primary-fixed-dim: var(--brand);
+  --color-on-primary-fixed: var(--on-brand);
+  --color-on-primary-fixed-variant: var(--on-brand);
+  --color-inverse-primary: var(--brand);
+
+  --color-secondary: var(--skill);
+  --color-on-secondary: var(--on-brand);
+  --color-secondary-container: var(--status-verified-bg);
+  --color-on-secondary-container: var(--status-verified-fg);
+  --color-secondary-fixed: var(--skill);
+  --color-secondary-fixed-dim: var(--skill);
+  --color-on-secondary-fixed: var(--on-brand);
+  --color-on-secondary-fixed-variant: var(--on-brand);
+
+  --color-tertiary: var(--brand);
+  --color-on-tertiary: var(--on-brand);
+  --color-tertiary-container: var(--status-verified-bg);
+  --color-on-tertiary-container: var(--status-verified-fg);
+  --color-tertiary-fixed: var(--brand-strong);
+  --color-tertiary-fixed-dim: var(--brand);
+  --color-on-tertiary-fixed: var(--on-brand);
+  --color-on-tertiary-fixed-variant: var(--on-brand);
+
+  --color-solana-warning: var(--warning);
+  --color-solana-warning-soft: var(--status-partial-bg);
+  --color-solana-warning-border: var(--warning);
+
+  --color-warning: var(--warning);
+  --color-warning-soft: var(--status-partial-bg);
+  --color-warning-border: var(--warning);
+
+  --color-error: var(--danger);
+  --color-on-error: var(--on-danger);
+  --color-on-error-container: var(--status-error-fg);
+
+  /* Tipografia canônica offline (Inter Variable + IBM Plex Mono) */
+  --font-display-lg: var(--arkhe-font-display);
+  --font-display-lg-mobile: var(--arkhe-font-display);
+  --font-headline-lg: var(--arkhe-font-display);
+  --font-headline-lg-mobile: var(--arkhe-font-display);
+  --font-headline-md: var(--arkhe-font-display);
+  --font-headline-sm: var(--arkhe-font-display);
+  --font-body-lg: var(--arkhe-font-sans);
+  --font-body-md: var(--arkhe-font-sans);
+  --font-body-sm: var(--arkhe-font-sans);
+  --font-label-md: var(--arkhe-font-mono);
+  --font-label-sm: var(--arkhe-font-mono);
+  --font-code-lg: var(--arkhe-font-mono);
+  --font-code-md: var(--arkhe-font-mono);
+  --font-code-sm: var(--arkhe-font-mono);
+
+  /* Escala tipográfica */
+  --text-display-lg: 3rem;
+  --text-display-lg--line-height: 3.5rem;
+  --text-display-lg-mobile: 2rem;
+  --text-display-lg-mobile--line-height: 2.5rem;
+  --text-headline-lg: 2rem;
+  --text-headline-lg--line-height: 2.5rem;
+  --text-headline-lg-mobile: 1.5rem;
+  --text-headline-lg-mobile--line-height: 2rem;
+  --text-headline-md: 1.25rem;
+  --text-headline-md--line-height: 1.75rem;
+  --text-headline-sm: 1rem;
+  --text-headline-sm--line-height: 1.5rem;
+  --text-body-lg: 1.125rem;
+  --text-body-lg--line-height: 1.75rem;
+  --text-body-md: 0.9375rem;
+  --text-body-md--line-height: 1.5rem;
+  --text-body-sm: 0.8125rem;
+  --text-body-sm--line-height: 1.25rem;
+  --text-label-md: 0.75rem;
+  --text-label-md--line-height: 1rem;
+  --text-label-sm: 0.625rem;
+  --text-label-sm--line-height: 0.875rem;
+  --text-code-lg: 0.9375rem;
+  --text-code-lg--line-height: 1.5rem;
+  --text-code-md: 0.8125rem;
+  --text-code-md--line-height: 1.375rem;
+  --text-code-sm: 0.6875rem;
+  --text-code-sm--line-height: 1rem;
+}
 
 @layer base {
   html,
   body {
-    background-color: var(--arkhe-bg);
-    color: var(--arkhe-on-surface);
+    background-color: var(--surface);
+    color: var(--text-primary);
     font-family: var(--arkhe-font-sans);
   }
 }
 
 @layer utilities {
   .dot-matrix {
-    background-color: var(--arkhe-bg);
-    background-image: radial-gradient(rgba(151, 141, 161, 0.14) 1px, transparent 1px);
+    background-color: var(--surface);
+    background-image: radial-gradient(
+      color-mix(in srgb, var(--text-muted) 18%, transparent) 1px,
+      transparent 1px
+    );
     background-size: 16px 16px;
   }
 
@@ -25,11 +140,11 @@
   }
 
   .custom-scrollbar::-webkit-scrollbar-track {
-    background: color-mix(in srgb, var(--arkhe-surface-lowest) 60%, transparent);
+    background: var(--panel);
   }
 
   .custom-scrollbar::-webkit-scrollbar-thumb {
-    background: color-mix(in srgb, var(--subagent) 45%, transparent);
+    background: color-mix(in srgb, var(--brand) 35%, transparent);
     border-radius: 2px;
   }
 
@@ -38,19 +153,19 @@
   }
 }
 
-/* Solana Wallet Adapter button & modal overrides alinhados aos tokens @arkhe/ui */
+/* Solana Wallet Adapter button & modal overrides using canonical @arkhe/tokens */
 .arkhe-wallet-btn.wallet-adapter-button-trigger,
 .wallet-adapter-button.wallet-adapter-button-trigger {
-  background-color: #7c3aed !important;
-  color: #ede0ff !important;
+  background-color: var(--brand) !important;
+  color: var(--on-brand) !important;
   border-radius: var(--arkhe-radius-md) !important;
   height: 36px !important;
   padding: 0 14px !important;
-  font-family: var(--font-mono) !important;
+  font-family: var(--arkhe-font-mono) !important;
   font-size: 12px !important;
   font-weight: 500 !important;
   line-height: 16px !important;
-  border: 1px solid var(--border-strong) !important;
+  border: 1px solid var(--border-control) !important;
   transition:
     background-color 150ms ease,
     border-color 150ms ease !important;
@@ -59,7 +174,7 @@
 .arkhe-wallet-btn.wallet-adapter-button-trigger:hover,
 .wallet-adapter-button.wallet-adapter-button-trigger:not([disabled]):hover {
   background-color: var(--brand-strong) !important;
-  border-color: var(--border-control) !important;
+  border-color: var(--border-control-strong) !important;
 }
 
 .arkhe-wallet-btn.wallet-adapter-button-trigger:focus-visible,
@@ -68,7 +183,7 @@
   outline-offset: 2px !important;
 }
 
-/* Scoped @arkhe/ui ThemeToggle styling backed by local arkhe-bridge.css aliases */
+/* Scoped @arkhe/ui ThemeToggle styling backed by canonical @arkhe/tokens */
 [data-slot="theme-toggle"] {
   background-color: var(--arkhe-surface-low);
   border: 1px solid var(--border-control);
@@ -98,27 +213,28 @@
 }
 
 .wallet-adapter-modal-wrapper {
-  background-color: var(--arkhe-surface-low) !important;
-  border: 1px solid var(--arkhe-input-border) !important;
-  color: var(--arkhe-on-surface) !important;
+  background-color: var(--panel) !important;
+  border: 1px solid var(--border-control) !important;
+  color: var(--text-primary) !important;
   border-radius: var(--arkhe-radius-lg) !important;
 }
 
 .wallet-adapter-modal-title {
-  font-family: var(--font-headline-md) !important;
-  color: var(--arkhe-on-surface) !important;
+  font-family: var(--arkhe-font-display) !important;
+  color: var(--text-primary) !important;
 }
 
 .wallet-adapter-modal-list .wallet-adapter-button {
-  background-color: var(--arkhe-surface-container) !important;
-  border: 1px solid var(--arkhe-input-border) !important;
+  background-color: var(--control) !important;
+  border: 1px solid var(--border-control) !important;
   border-radius: var(--arkhe-radius-md) !important;
   margin-bottom: 0.5rem !important;
+  color: var(--text-primary) !important;
 }
 
 .wallet-adapter-modal-list .wallet-adapter-button:hover {
-  background-color: var(--arkhe-surface-high) !important;
-  border-color: var(--arkhe-outline) !important;
+  background-color: var(--control-strong) !important;
+  border-color: var(--border-control-strong) !important;
 }
 
 .wallet-adapter-modal-list .wallet-adapter-button:focus-visible {

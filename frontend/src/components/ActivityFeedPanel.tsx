@@ -133,7 +133,9 @@ export function ActivityFeedPanel() {
                         aria-hidden="true"
                       />
                     )}
-                    {item.status === 'error' && <XCircle className="w-4 h-4 text-error shrink-0" />}
+                    {item.status === 'error' && (
+                      <XCircle className="w-4 h-4 text-error shrink-0" aria-hidden="true" />
+                    )}
                     <span
                       className={`text-sm font-medium truncate ${
                         item.status === 'error'
@@ -265,6 +267,7 @@ export function ActivityFeedPanel() {
             </button>
           )}
         </div>
+
         {/* Optional Technical Details Toggle */}
         <div className="flex items-center justify-between pt-2.5 border-t border-outline-variant/60">
           <label

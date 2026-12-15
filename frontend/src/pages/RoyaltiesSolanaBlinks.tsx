@@ -136,14 +136,12 @@ export default function RoyaltiesSolanaBlinks() {
     try {
       recordHash = hexToBytes(recordHashInput);
       if (recordHash.length !== 32) {
-        throw new Error(
-          'O resumo BLAKE3 da obra deve conter exatamente 32 bytes (64 caracteres hexadecimais).',
-        );
+        return { ok: false, error: t('royalties.errorRecordHashLength') };
       }
     } catch (err) {
       return {
         ok: false,
-        error: err instanceof Error ? err.message : 'Resumo BLAKE3 da obra inválido.',
+        error: err instanceof Error ? err.message : t('royalties.errorRecordHashInvalid'),
       };
     }
 
@@ -206,7 +204,7 @@ export default function RoyaltiesSolanaBlinks() {
     event.target.value = '';
   };
 
-  const handleDropzoneDragOver = (event: DragEvent<HTMLDivElement>) => {
+  const handleDropzoneDragOver = (event: DragEvent<HTMLElement>) => {
     event.preventDefault();
     setIsDraggingFile(true);
   };
@@ -215,7 +213,7 @@ export default function RoyaltiesSolanaBlinks() {
     setIsDraggingFile(false);
   };
 
-  const handleDropzoneDrop = async (event: DragEvent<HTMLDivElement>) => {
+  const handleDropzoneDrop = async (event: DragEvent<HTMLElement>) => {
     event.preventDefault();
     setIsDraggingFile(false);
     const file = event.dataTransfer.files?.[0];
@@ -232,7 +230,7 @@ export default function RoyaltiesSolanaBlinks() {
     }
   };
 
-  const handleDropzonePaste = (event: ClipboardEvent<HTMLDivElement>) => {
+  const handleDropzonePaste = (event: ClipboardEvent<HTMLElement>) => {
     const text = event.clipboardData.getData('text/plain');
     if (text) {
       event.preventDefault();
@@ -366,9 +364,7 @@ export default function RoyaltiesSolanaBlinks() {
         },
       });
       if (!result) {
-        setFormError(
-          'A instrução settleRoyalty não foi confirmada. Consulte o painel Atividade Anchor & RPC ao lado.',
-        );
+        setFormError(t('royalties.errorTxUnconfirmed'));
       }
     } finally {
       setIsSubmitting(false);
@@ -730,8 +726,8 @@ export default function RoyaltiesSolanaBlinks() {
                 )}
 
                 {/* Dashed Upload & Paste Dropzone */}
-                {/* biome-ignore lint/a11y/noStaticElementInteractions: dropzone container handles drag-and-drop/paste alongside the accessible file picker button */}
-                <div
+                <section
+                  aria-label={t('royalties.loadJsonButton')}
                   onDragOver={handleDropzoneDragOver}
                   onDragLeave={handleDropzoneDragLeave}
                   onDrop={(e) => void handleDropzoneDrop(e)}
@@ -778,7 +774,7 @@ export default function RoyaltiesSolanaBlinks() {
                       {t('royalties.pasteButton')}
                     </button>
                   </div>
-                </div>
+                </section>
 
                 {/* Inline JSON Paste Area */}
                 {showPasteArea && (

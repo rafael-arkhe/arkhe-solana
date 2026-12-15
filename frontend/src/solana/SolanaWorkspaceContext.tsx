@@ -7,6 +7,7 @@ import {
   useContext,
   useEffect,
   useMemo,
+  useRef,
   useState,
 } from 'react';
 import {
@@ -226,11 +227,29 @@ function SolanaWorkspaceProviderInner({
     }
   }, []);
 
+  const lastRouterSearchRef = useRef<string | undefined>(routerLocation?.search);
+
+  // Synchronize mode with react-router location changes and keep ?mode=demo on bare links when in demo mode.
   useEffect(() => {
-    if (routerLocation) {
-      syncModeFromSearch(routerLocation.search);
+    if (!routerLocation || !routerNavigate) return;
+    const searchChanged = lastRouterSearchRef.current !== routerLocation.search;
+    lastRouterSearchRef.current = routerLocation.search;
+
+    if (searchChanged) {
+      const explicitMode = parseExplicitWorkspaceModeFromSearch(routerLocation.search);
+      if (explicitMode !== null) {
+        syncModeFromSearch(routerLocation.search);
+        return;
+      }
     }
-  }, [routerLocation, syncModeFromSearch]);
+    if (mode === 'demo') {
+      const currentUrl = `${routerLocation.pathname}${routerLocation.search}${routerLocation.hash}`;
+      const nextUrl = buildUrlWithWorkspaceMode(currentUrl, 'demo');
+      if (nextUrl !== currentUrl) {
+        routerNavigate(nextUrl, { replace: true });
+      }
+    }
+  }, [routerLocation, routerNavigate, mode, syncModeFromSearch]);
 
   // Keep workspace mode synchronized with browser history navigation (back/forward).
   useEffect(() => {

@@ -1,6 +1,6 @@
 import { renderToStaticMarkup } from 'react-dom/server';
 import { MemoryRouter } from 'react-router-dom';
-import { describe, expect, it, vi } from 'vitest';
+import { beforeAll, describe, expect, it, vi } from 'vitest';
 import ProvenanceWormgraph from '../pages/ProvenanceWormgraph';
 import RoyaltiesSolanaBlinks from '../pages/RoyaltiesSolanaBlinks';
 import WorkRegistrationC2Pa from '../pages/WorkRegistrationC2Pa';
@@ -82,164 +82,114 @@ function contrastRatio(hexA: string, hexB: string): number {
   return (lighter + 0.05) / (darker + 0.05);
 }
 
-function extractCssVars(cssBlock: string): Record<string, string> {
+function extractDarkCssVars(tokensCss: string): Record<string, string> {
   const vars: Record<string, string> = {};
-  const matches = cssBlock.matchAll(/(--[a-z0-9-]+)\s*:\s*([^;]+);/g);
-  for (const match of matches) {
-    vars[match[1]] = match[2].trim();
+  const blockMatches = tokensCss.matchAll(/(?::root|\[data-theme="dark"\])\s*\{([^}]*)\}/g);
+  for (const block of blockMatches) {
+    const declarations = block[1].matchAll(/(--[a-z0-9-]+)\s*:\s*([^;]+);/g);
+    for (const [, name, value] of declarations) {
+      vars[name] = value.trim();
+    }
   }
   return vars;
 }
 
 function resolveCssColor(value: string, vars: Record<string, string>, depth = 0): string {
-  if (depth > 8) return value;
-  const varMatch = value.match(/^var\((--[a-z0-9-]+)\)$/);
-  if (varMatch && vars[varMatch[1]]) {
-    return resolveCssColor(vars[varMatch[1]], vars, depth + 1);
-  }
-  return value;
+  if (depth > 10) return value;
+  const trimmed = value.trim();
+  const varMatch = trimmed.match(/^var\((--[a-z0-9-]+)\)$/);
+  if (!varMatch) return trimmed;
+  const resolved = vars[varMatch[1]];
+  if (!resolved) return trimmed;
+  return resolveCssColor(resolved, vars, depth + 1);
 }
 
 type ThemeMode = 'dark' | 'light';
 
-interface ResolvedThemeTokens {
-  colors: Record<string, string>;
-  vars: Record<string, string>;
-}
-
-function extractAllMatchingBlocks(css: string, pattern: RegExp): Record<string, string> {
+function extractLightCssVars(tokensCss: string): Record<string, string> {
   const vars: Record<string, string> = {};
-  for (const match of css.matchAll(pattern)) {
-    Object.assign(vars, extractCssVars(match[1]));
+  const rootMatch = tokensCss.match(/:root\s*\{([^}]*)\}/);
+  if (rootMatch) {
+    for (const [, name, value] of rootMatch[1].matchAll(/(--[a-z0-9-]+)\s*:\s*([^;]+);/g)) {
+      vars[name] = value.trim();
+    }
+  }
+  const lightBlocks = tokensCss.matchAll(/\[data-theme="light"\]\s*\{([^}]*)\}/g);
+  for (const block of lightBlocks) {
+    for (const [, name, value] of block[1].matchAll(/(--[a-z0-9-]+)\s*:\s*([^;]+);/g)) {
+      vars[name] = value.trim();
+    }
   }
   return vars;
 }
 
-function extractTailwindColorsForTheme(
-  theme: ThemeMode,
-  bridgeCss: string,
-  designTokensCss: string,
-  uiTokensCss: string | null = null,
-): ResolvedThemeTokens & {
-  lightColors: Record<string, string>;
-  darkVars: Record<string, string>;
-  lightVars: Record<string, string>;
-  bridgeLightVars: Record<string, string>;
-  bridgeDarkVars: Record<string, string>;
-  bridgeCssRaw: string;
-} {
-  const uiLightVars = uiTokensCss
-    ? extractAllMatchingBlocks(uiTokensCss, /:root\s*\{([^}]*)\}/g)
-    : {};
-  const uiDarkVars = uiTokensCss
-    ? extractAllMatchingBlocks(uiTokensCss, /\[data-theme=['"]dark['"]\]\s*\{([^}]*)\}/g)
-    : {};
-
-  const designLightMatch = designTokensCss.match(/:root\s*\{([^}]*)\}/);
-  const designLightVars = designLightMatch ? extractCssVars(designLightMatch[1]) : {};
-  const designDarkMatch = designTokensCss.match(/\[data-theme=['"]dark['"]\]\s*\{([^}]*)\}/);
-  const designDarkVars = designDarkMatch ? extractCssVars(designDarkMatch[1]) : {};
-
-  const bridgeLightMatch = bridgeCss.match(/:root\s*\{([^}]*)\}/);
-  const bridgeLightVars = bridgeLightMatch ? extractCssVars(bridgeLightMatch[1]) : {};
-  const bridgeDarkMatch = bridgeCss.match(/\[data-theme=['"]dark['"]\]\s*\{([^}]*)\}/);
-  const bridgeDarkVars = bridgeDarkMatch ? extractCssVars(bridgeDarkMatch[1]) : {};
-  const themeBlockMatch = bridgeCss.match(/@theme\s+inline\s*\{([^}]*)\}/);
-  const themeVars = themeBlockMatch ? extractCssVars(themeBlockMatch[1]) : {};
-
-  const lightVars = { ...uiLightVars, ...designLightVars, ...bridgeLightVars, ...themeVars };
-  const darkVars = { ...uiDarkVars, ...designDarkVars, ...bridgeDarkVars, ...themeVars };
-
-  const resolveColors = (vars: Record<string, string>): Record<string, string> => {
-    const resolvedMap: Record<string, string> = {};
-    for (const [key, rawValue] of Object.entries(themeVars)) {
-      if (!key.startsWith('--color-')) continue;
-      const resolved = resolveCssColor(rawValue, vars);
-      if (/^#[0-9a-fA-F]{6}$/.test(resolved)) {
-        resolvedMap[key.slice('--color-'.length)] = resolved;
-      }
-    }
-    return resolvedMap;
-  };
-
-  const activeVars = theme === 'dark' ? darkVars : lightVars;
-
-  return {
-    colors: resolveColors(activeVars),
-    vars: activeVars,
-    lightColors: resolveColors(lightVars),
-    darkVars,
-    lightVars,
-    bridgeLightVars,
-    bridgeDarkVars,
-    bridgeCssRaw: bridgeCss,
-  };
-}
-
-async function loadThemeTokens(): Promise<{
-  themes: Record<ThemeMode, ResolvedThemeTokens>;
-  colors: Record<string, string>;
-  lightColors: Record<string, string>;
-  darkVars: Record<string, string>;
-  lightVars: Record<string, string>;
-  bridgeLightVars: Record<string, string>;
-  bridgeDarkVars: Record<string, string>;
-  bridgeCssRaw: string;
-  indexCssRaw: string;
-}> {
-  const fsModuleName: string = 'node:fs';
-  const { readFileSync } = (await import(/* @vite-ignore */ fsModuleName)) as {
-    readFileSync: (path: URL, encoding: 'utf-8') => string;
-  };
-  const bridgeCss = readFileSync(new URL('../tokens/arkhe-bridge.css', import.meta.url), 'utf-8');
-  const designTokensCss = readFileSync(
-    new URL('../../node_modules/@arkhe/design-system/styles/tokens.css', import.meta.url),
-    'utf-8',
-  );
-  const indexCssRaw = readFileSync(new URL('../index.css', import.meta.url), 'utf-8');
-
-  const importsArkheUiTheme = /@import\s+['"]@arkhe\/ui\/theme\.css['"]\s*;/.test(indexCssRaw);
-  const uiTokensCss = importsArkheUiTheme
-    ? readFileSync(
-        new URL('../../node_modules/@arkhe/ui/dist/tokens.css', import.meta.url),
-        'utf-8',
-      )
-    : null;
-
-  const dark = extractTailwindColorsForTheme('dark', bridgeCss, designTokensCss, uiTokensCss);
-  const light = extractTailwindColorsForTheme('light', bridgeCss, designTokensCss, uiTokensCss);
-
-  return {
-    themes: { dark, light },
-    colors: dark.colors,
-    lightColors: light.colors,
-    darkVars: dark.darkVars,
-    lightVars: light.lightVars,
-    bridgeLightVars: dark.bridgeLightVars,
-    bridgeDarkVars: dark.bridgeDarkVars,
-    bridgeCssRaw: bridgeCss,
-    indexCssRaw,
-  };
+function extractThemeColors(
+  rawIndexCss: string,
+  vars: Record<string, string>,
+): Record<string, string> {
+  const themeBlock = rawIndexCss.match(/@theme\s+inline\s*\{([\s\S]*?)\n\}/)?.[1] ?? '';
+  const colors: Record<string, string> = {};
+  const matches = themeBlock.matchAll(/--color-([a-z0-9-]+)\s*:\s*([^;]+);/g);
+  for (const [, tokenName, rawValue] of matches) {
+    colors[tokenName] = resolveCssColor(rawValue, vars);
+  }
+  return colors;
 }
 
 describe('WCAG 2.2 border token, text contrast, and focus indicator contrast', () => {
-  it('imports @arkhe/ui/theme.css before ./tokens/arkhe-bridge.css in index.css', async () => {
-    const { indexCssRaw } = await loadThemeTokens();
-    const uiThemeImportIdx = indexCssRaw.search(/@import\s+['"]@arkhe\/ui\/theme\.css['"]\s*;/);
-    const bridgeImportIdx = indexCssRaw.search(
-      /@import\s+['"]\.\/tokens\/arkhe-bridge\.css['"]\s*;/,
-    );
+  let indexCssRaw = '';
+  let themeVars: Record<ThemeMode, Record<string, string>> = { dark: {}, light: {} };
+  let themeColors: Record<ThemeMode, Record<string, string>> = { dark: {}, light: {} };
 
-    expect(uiThemeImportIdx).toBeGreaterThan(-1);
-    expect(bridgeImportIdx).toBeGreaterThan(-1);
-    expect(uiThemeImportIdx).toBeLessThan(bridgeImportIdx);
+  beforeAll(async () => {
+    const fsModuleName: string = 'node:fs';
+    const { readFileSync } = (await import(/* @vite-ignore */ fsModuleName)) as {
+      readFileSync: (path: URL, encoding: 'utf-8') => string;
+    };
+    indexCssRaw = readFileSync(new URL('../index.css', import.meta.url), 'utf-8');
+    const tokensCssRaw = readFileSync(
+      new URL('../../node_modules/@arkhe/tokens/dist/tokens.css', import.meta.url),
+      'utf-8',
+    );
+    const darkVars = extractDarkCssVars(tokensCssRaw);
+    const lightVars = extractLightCssVars(tokensCssRaw);
+    themeVars = { dark: darkVars, light: lightVars };
+    themeColors = {
+      dark: extractThemeColors(indexCssRaw, darkVars),
+      light: extractThemeColors(indexCssRaw, lightVars),
+    };
+  });
+
+  it('keeps @arkhe/tokens/tailwind-v4.css as the canonical token import in index.css', () => {
+    const imports = [...indexCssRaw.matchAll(/@import\s+['"]([^'"]+)['"]\s*;/g)].map((m) => m[1]);
+    expect(imports).toContain('@arkhe/tokens/tailwind-v4.css');
+    expect(imports).not.toContain('@arkhe/ui/theme.css');
   });
 
   it.each<ThemeMode>(['dark', 'light'])(
+    'meets >= 3:1 non-text contrast for outline-interactive and outline in [data-theme="%s"]',
+    (theme) => {
+      const colors = themeColors[theme];
+      const surfaces = [
+        colors['surface-container-low'],
+        colors['surface-container'],
+        colors['surface-container-high'],
+      ];
+
+      expect(colors['outline-interactive']).toMatch(/^#[0-9a-fA-F]{6}$/);
+      expect(colors.outline).toMatch(/^#[0-9a-fA-F]{6}$/);
+      for (const surface of surfaces) {
+        expect(surface).toMatch(/^#[0-9a-fA-F]{6}$/);
+        expect(contrastRatio(colors['outline-interactive'], surface)).toBeGreaterThanOrEqual(3);
+        expect(contrastRatio(colors.outline, surface)).toBeGreaterThanOrEqual(3);
+      }
+    },
+  );
+
+  it.each<ThemeMode>(['dark', 'light'])(
     'meets >= 4.5:1 text and status accent contrast in [data-theme="%s"]',
-    async (theme) => {
-      const { themes } = await loadThemeTokens();
-      const { colors } = themes[theme];
+    (theme) => {
+      const colors = themeColors[theme];
       const baseSurfaces = [colors['surface-container-low'], colors['surface-container']];
 
       for (const token of [
@@ -249,6 +199,7 @@ describe('WCAG 2.2 border token, text contrast, and focus indicator contrast', (
         'secondary-fixed',
         'tertiary',
         'warning',
+        'solana-warning',
         'error',
       ]) {
         expect(colors[token], `Missing token --color-${token} in ${theme}`).toMatch(
@@ -267,113 +218,39 @@ describe('WCAG 2.2 border token, text contrast, and focus indicator contrast', (
         contrastRatio(colors.tertiary, colors['surface-container-high']),
       ).toBeGreaterThanOrEqual(4.5);
 
-      // Demo warning pill/banner renders text-warning on bg-warning-soft
+      // Demo warning pill/banner renders warning and solana-warning on warning-soft
       expect(colors['warning-soft']).toMatch(/^#[0-9a-fA-F]{6}$/);
       expect(colors['warning-border']).toMatch(/^#[0-9a-fA-F]{6}$/);
       expect(contrastRatio(colors.warning, colors['warning-soft'])).toBeGreaterThanOrEqual(4.5);
+      expect(
+        contrastRatio(colors['solana-warning'], colors['solana-warning-soft']),
+      ).toBeGreaterThanOrEqual(4.5);
     },
   );
 
-  it('keeps @arkhe/design-system/tokens.css as the sole external import in arkhe-bridge.css', async () => {
-    const { bridgeCssRaw } = await loadThemeTokens();
-    const imports = [...bridgeCssRaw.matchAll(/@import\s+['"]([^'"]+)['"]\s*;/g)].map((m) => m[1]);
-    expect(imports).toEqual(['@arkhe/design-system/tokens.css']);
-    expect(imports).not.toContain('@arkhe/ui/theme.css');
-  });
-
-  it('meets >= 4.5:1 text contrast and >= 3:1 focus-ring contrast in both light and dark blocks of arkhe-bridge.css', async () => {
-    const {
-      colors,
-      lightColors,
-      bridgeLightVars,
-      bridgeDarkVars,
-      lightVars,
-      darkVars,
-      indexCssRaw,
-    } = await loadThemeTokens();
-
-    const requiredLocalVars = [
-      '--solana-secondary-accent',
-      '--solana-tertiary-accent',
-      '--solana-warning',
-      '--solana-warning-soft',
-      '--solana-warning-border',
-      '--focus-ring',
-      '--brand-strong',
-      '--control',
-      '--border-default',
-      '--border-strong',
-      '--border-control',
-    ];
-
-    for (const token of requiredLocalVars) {
-      expect(bridgeLightVars[token], `missing ${token} in :root`).toBeDefined();
-      expect(bridgeDarkVars[token], `missing ${token} in [data-theme='dark']`).toBeDefined();
-    }
-
-    const lightSurfaces = [
-      lightColors['surface-container-low'],
-      lightColors['surface-container'],
-      lightColors['surface-container-high'],
-    ];
-    const darkSurfaces = [
-      colors['surface-container-low'],
-      colors['surface-container'],
-      colors['surface-container-high'],
-    ];
-
-    for (const surface of lightSurfaces) {
-      expect(contrastRatio(lightColors['secondary-fixed'], surface)).toBeGreaterThanOrEqual(4.5);
-      expect(contrastRatio(lightColors.tertiary, surface)).toBeGreaterThanOrEqual(4.5);
-      expect(contrastRatio(lightColors['solana-warning'], surface)).toBeGreaterThanOrEqual(4.5);
-      expect(
-        contrastRatio(resolveCssColor(bridgeLightVars['--focus-ring'], lightVars), surface),
-      ).toBeGreaterThanOrEqual(3);
-      expect(
-        contrastRatio(resolveCssColor(bridgeLightVars['--border-control'], lightVars), surface),
-      ).toBeGreaterThanOrEqual(3);
-    }
-    expect(
-      contrastRatio(lightColors['solana-warning'], lightColors['solana-warning-soft']),
-    ).toBeGreaterThanOrEqual(4.5);
-
-    for (const surface of darkSurfaces) {
-      expect(contrastRatio(colors['secondary-fixed'], surface)).toBeGreaterThanOrEqual(4.5);
-      expect(contrastRatio(colors.tertiary, surface)).toBeGreaterThanOrEqual(4.5);
-      expect(contrastRatio(colors['solana-warning'], surface)).toBeGreaterThanOrEqual(4.5);
-      expect(
-        contrastRatio(resolveCssColor(bridgeDarkVars['--focus-ring'], darkVars), surface),
-      ).toBeGreaterThanOrEqual(3);
-      expect(
-        contrastRatio(resolveCssColor(bridgeDarkVars['--border-control'], darkVars), surface),
-      ).toBeGreaterThanOrEqual(3);
-    }
-    expect(
-      contrastRatio(colors['solana-warning'], colors['solana-warning-soft']),
-    ).toBeGreaterThanOrEqual(4.5);
-
-    expect(indexCssRaw).toContain(
-      'outline: 2px solid var(--focus-ring, var(--arkhe-focus-ring)) !important;',
-    );
-    expect(indexCssRaw).toContain('outline-offset: 2px !important;');
-    expect(indexCssRaw).toMatch(/\[data-slot=['"]theme-toggle['"]\]/);
-  });
-
   it.each<ThemeMode>(['dark', 'light'])(
-    'meets >= 3:1 contrast for --focus-ring, primary, and tertiary focus rings in [data-theme="%s"]',
-    async (theme) => {
-      const { themes, indexCssRaw } = await loadThemeTokens();
-      const { colors, vars } = themes[theme];
-      const focusRingHex = resolveCssColor('var(--focus-ring)', vars);
+    'meets >= 3:1 contrast for --focus-ring, primary, tertiary, and --border-control in [data-theme="%s"]',
+    (theme) => {
+      const colors = themeColors[theme];
+      const vars = themeVars[theme];
+      const focusRingHex = resolveCssColor(vars['--focus-ring'], vars);
+      const borderControlHex = resolveCssColor(vars['--border-control'], vars);
 
       expect(focusRingHex).toMatch(/^#[0-9a-fA-F]{6}$/);
-      expect(indexCssRaw).toMatch(
-        /outline:\s*2px solid var\(--focus-ring(?:,\s*var\(--arkhe-focus-ring\))?\)\s*!important;/,
+      expect(borderControlHex).toMatch(/^#[0-9a-fA-F]{6}$/);
+      expect(indexCssRaw).toContain(
+        'outline: 2px solid var(--focus-ring, var(--arkhe-focus-ring)) !important;',
       );
-      expect(indexCssRaw).toMatch(/outline-offset:\s*2px\s*!important;/);
+      expect(indexCssRaw).toContain('outline-offset: 2px !important;');
+      expect(indexCssRaw).toMatch(/\[data-slot=['"]theme-toggle['"]\]/);
 
-      for (const surface of [colors['surface-container-low'], colors['surface-container']]) {
+      for (const surface of [
+        colors['surface-container-low'],
+        colors['surface-container'],
+        colors['surface-container-high'],
+      ]) {
         expect(contrastRatio(focusRingHex, surface)).toBeGreaterThanOrEqual(3);
+        expect(contrastRatio(borderControlHex, surface)).toBeGreaterThanOrEqual(3);
         expect(contrastRatio(colors.tertiary, surface)).toBeGreaterThanOrEqual(3);
         expect(contrastRatio(colors.primary, surface)).toBeGreaterThanOrEqual(3);
       }
@@ -382,40 +259,38 @@ describe('WCAG 2.2 border token, text contrast, and focus indicator contrast', (
 
   it.each<ThemeMode>(['dark', 'light'])(
     'uses >= 3:1 border colors for wallet adapter modal overrides in index.css in [data-theme="%s"]',
-    async (theme) => {
-      const { themes, indexCssRaw } = await loadThemeTokens();
-      const { colors, vars } = themes[theme];
+    (theme) => {
+      const vars = themeVars[theme];
       const modalWrapperMatch = indexCssRaw.match(/\.wallet-adapter-modal-wrapper\s*\{[^}]*\}/);
       const modalButtonMatch = indexCssRaw.match(
         /\.wallet-adapter-modal-list\s+\.wallet-adapter-button\s*\{[^}]*\}/,
       );
+      const modalButtonHoverMatch = indexCssRaw.match(
+        /\.wallet-adapter-modal-list\s+\.wallet-adapter-button:hover\s*\{[^}]*\}/,
+      );
 
       expect(modalWrapperMatch?.[0]).toBeTruthy();
       expect(modalButtonMatch?.[0]).toBeTruthy();
+      expect(modalButtonHoverMatch?.[0]).toBeTruthy();
 
-      const wrapperBorderRaw = modalWrapperMatch?.[0]
-        .match(/border:\s*1px solid ([^;!]+?)(?:\s*!important)?;/)?.[1]
-        ?.trim();
-      const buttonBorderRaw = modalButtonMatch?.[0]
-        .match(/border:\s*1px solid ([^;!]+?)(?:\s*!important)?;/)?.[1]
-        ?.trim();
+      const extractProp = (block: string, prop: string) => {
+        const match = block.match(new RegExp(`${prop}:\\s*([^;!]+)`));
+        return match ? resolveCssColor(match[1].replace(/^1px solid\s+/, ''), vars) : undefined;
+      };
 
-      const wrapperBorderHex = wrapperBorderRaw
-        ? resolveCssColor(wrapperBorderRaw, vars)
-        : undefined;
-      const buttonBorderHex = buttonBorderRaw ? resolveCssColor(buttonBorderRaw, vars) : undefined;
+      const wrapperBg = extractProp(modalWrapperMatch![0], 'background-color');
+      const wrapperBorder = extractProp(modalWrapperMatch![0], 'border');
+      const buttonBg = extractProp(modalButtonMatch![0], 'background-color');
+      const buttonBorder = extractProp(modalButtonMatch![0], 'border');
+      const buttonHoverBg = extractProp(modalButtonHoverMatch![0], 'background-color');
+      const buttonHoverBorder = extractProp(modalButtonHoverMatch![0], 'border-color');
 
-      expect(wrapperBorderHex).toMatch(/^#[0-9a-fA-F]{6}$/);
-      expect(buttonBorderHex).toMatch(/^#[0-9a-fA-F]{6}$/);
-      expect(
-        contrastRatio(wrapperBorderHex!, colors['surface-container-low']),
-      ).toBeGreaterThanOrEqual(3);
-      expect(contrastRatio(buttonBorderHex!, colors['surface-container'])).toBeGreaterThanOrEqual(
-        3,
-      );
-      expect(
-        contrastRatio(buttonBorderHex!, colors['surface-container-high']),
-      ).toBeGreaterThanOrEqual(3);
+      expect(wrapperBorder).toMatch(/^#[0-9a-fA-F]{6}$/);
+      expect(buttonBorder).toMatch(/^#[0-9a-fA-F]{6}$/);
+      expect(buttonHoverBorder).toMatch(/^#[0-9a-fA-F]{6}$/);
+      expect(contrastRatio(wrapperBorder!, wrapperBg!)).toBeGreaterThanOrEqual(3);
+      expect(contrastRatio(buttonBorder!, buttonBg!)).toBeGreaterThanOrEqual(3);
+      expect(contrastRatio(buttonHoverBorder!, buttonHoverBg!)).toBeGreaterThanOrEqual(3);
     },
   );
 });
@@ -530,16 +405,16 @@ describe('Component and page accessibility integration', () => {
     expect(html).toContain('border-outline-interactive');
   });
 
-  it('RoyaltiesSolanaBlinks associates explicit labels and upgraded control borders and focus rings on all inputs including Ed25519 voucher fields', () => {
+  it('RoyaltiesSolanaBlinks associates explicit labels and upgraded control borders and focus rings on Step 1 inputs', () => {
     const html = renderToStaticMarkup(
       <MemoryRouter>
         <RoyaltiesSolanaBlinks />
       </MemoryRouter>,
     );
 
-    const allInputIds = ['royalty-record-hash', 'royalty-recipient', 'royalty-amount'];
+    const step1InputIds = ['royalty-record-hash', 'royalty-recipient', 'royalty-amount'];
 
-    for (const id of allInputIds) {
+    for (const id of step1InputIds) {
       expect(html).toContain(`for="${id}"`);
       const inputMatch = html.match(new RegExp(`<input[^>]*id="${id}"[^>]*>`));
       expect(inputMatch?.[0], `Expected input#${id} to render`).toBeTruthy();
