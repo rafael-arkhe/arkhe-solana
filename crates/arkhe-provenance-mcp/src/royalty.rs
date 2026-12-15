@@ -1,6 +1,6 @@
 use crate::settlement::{
-    CrossChainReceipt, NoopSolanaSettlement, OnChainRoyaltyAccount, RoyaltyReceiptSource,
-    SettlementError, SettlementProtocol, SolanaSettlementPort,
+    CrossChainReceipt, NoopSolanaSettlement, OnChainRoyaltyAccount, PgCrossChainReceiptStore,
+    RoyaltyReceiptSource, SettlementError, SettlementProtocol, SolanaSettlementPort,
 };
 use rmcp::schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -12,10 +12,9 @@ use uuid::Uuid;
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct RoyaltyStatusArgs {
-    /// Deprecated and untrusted. Tenant identity is always derived from the verified Bearer JWT;
-    /// if supplied and mismatched against the verified token tenant, the call is rejected.
+    /// Ignored/validated against the verified gateway assertion; tenant_id is derived exclusively from the gateway header.
     #[serde(default)]
-    pub tenant_id: Option<String>,
+    pub tenant_id: String,
     /// Caller-generated idempotency key. Reuse is rejected.
     pub idempotency_key: String,
     /// Work UUID or 64-hex BLAKE3 hash.
@@ -37,7 +36,14 @@ pub struct OnChainSettlementView {
     pub account_address: String,
     pub state: String,
     pub currency: Option<String>,
-    pub tx_signature: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub authority: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub metadata_uri: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub anchored_at_slot: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tx_signature: Option<String>,
     pub slot: u64,
 }
 
@@ -47,6 +53,9 @@ impl From<OnChainRoyaltyAccount> for OnChainSettlementView {
             account_address: value.account_address,
             state: value.state,
             currency: value.currency,
+            authority: value.authority,
+            metadata_uri: value.metadata_uri,
+            anchored_at_slot: value.anchored_at_slot,
             tx_signature: value.tx_signature,
             slot: value.slot,
         }
@@ -241,10 +250,11 @@ impl RoyaltyStore {
     }
 
     pub fn with_settlement(pool: PgPool, settlement: Arc<dyn SolanaSettlementPort>) -> Self {
+        let receipt_source = Arc::new(PgCrossChainReceiptStore::new(pool.clone()));
         Self {
             pool,
             settlement,
-            receipt_source: None,
+            receipt_source: Some(receipt_source),
         }
     }
 
@@ -272,6 +282,13 @@ impl RoyaltyStore {
     }
 
     pub async fn get(&self, work_id: &str, tenant_id: &str) -> Result<RoyaltyStatus, sqlx::Error> {
+        let tenant_id = tenant_id.trim();
+        let mut tx = self.pool.begin().await?;
+        sqlx::query("SELECT set_config('app.current_tenant_id', $1, true)")
+            .bind(tenant_id)
+            .execute(&mut *tx)
+            .await?;
+
         let row = if let Ok(id) = Uuid::parse_str(work_id) {
             sqlx::query(
                 r#"
@@ -285,7 +302,7 @@ impl RoyaltyStore {
             )
             .bind(id)
             .bind(tenant_id)
-            .fetch_optional(&self.pool)
+            .fetch_optional(&mut *tx)
             .await?
         } else {
             sqlx::query(
@@ -300,9 +317,10 @@ impl RoyaltyStore {
             )
             .bind(work_id)
             .bind(tenant_id)
-            .fetch_optional(&self.pool)
+            .fetch_optional(&mut *tx)
             .await?
         };
+        tx.commit().await?;
 
         let db_status = if let Some(row) = row {
             RoyaltyStatus {
@@ -326,6 +344,8 @@ impl RoyaltyStore {
                 bridge_receipts: Vec::new(),
             }
         } else {
+            // Fail closed: do not reconcile on-chain or cross-chain receipts for works
+            // that do not exist or do not belong to the authenticated tenant.
             return Ok(RoyaltyStatus {
                 found: false,
                 work_uuid: None,

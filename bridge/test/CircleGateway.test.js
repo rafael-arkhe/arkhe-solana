@@ -28,6 +28,78 @@ describe("Circle CCTP ArkheRoyaltyGateway", function () {
     );
     const ATTESTATION = ethers.toUtf8Bytes("circle-iris-valid-attestation-v1");
     const ATTESTATION_HASH = ethers.keccak256(ATTESTATION);
+    const ARKHE_HOOK_TAG = ethers.keccak256(
+        ethers.toUtf8Bytes("ARKHE_CCTP_PROVENANCE_HOOK_V2"),
+    );
+
+    function encodeCctpV2Message({
+        sourceDomain,
+        destinationDomain = 0,
+        sourceNonce,
+        recipientAddress,
+        amount,
+        workId,
+        provenanceHash,
+        splitsHash = ethers.ZeroHash,
+        clientNonce = ethers.ZeroHash,
+        hookTag = ARKHE_HOOK_TAG,
+    }) {
+        const abiCoder = ethers.AbiCoder.defaultAbiCoder();
+        const hookData = abiCoder.encode(
+            ["bytes32", "bytes32", "bytes32", "bytes32", "bytes32"],
+            [hookTag, workId, provenanceHash, splitsHash, clientNonce],
+        );
+
+        const header = ethers.solidityPacked(
+            [
+                "uint32", // version = 1 (CCTP V2)
+                "uint32", // sourceDomain
+                "uint32", // destinationDomain
+                "bytes32", // nonce
+                "bytes32", // sender
+                "bytes32", // recipient
+                "bytes32", // destinationCaller
+                "uint32", // minFinalityThreshold
+                "uint32", // finalityThresholdExecuted
+            ],
+            [
+                1,
+                sourceDomain,
+                destinationDomain,
+                ethers.zeroPadValue(ethers.toBeHex(sourceNonce), 32),
+                ethers.ZeroHash,
+                ethers.ZeroHash,
+                ethers.ZeroHash,
+                0,
+                0,
+            ],
+        );
+
+        const burnBodyHeader = ethers.solidityPacked(
+            [
+                "uint32", // burn message version = 1
+                "bytes32", // burnToken
+                "bytes32", // mintRecipient
+                "uint256", // amount
+                "bytes32", // messageSender
+                "uint256", // maxFee
+                "uint256", // feeExecuted
+                "uint256", // expirationBlock
+            ],
+            [
+                1,
+                ethers.ZeroHash,
+                ethers.zeroPadValue(recipientAddress, 32),
+                amount,
+                ethers.ZeroHash,
+                0n,
+                0n,
+                0n,
+            ],
+        );
+
+        return ethers.concat([header, burnBodyHeader, hookData]);
+    }
 
     function buildCctpV2Message({
         sourceDomain = SOLANA_DOMAIN,

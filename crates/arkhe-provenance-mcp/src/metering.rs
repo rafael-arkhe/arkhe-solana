@@ -125,6 +125,17 @@ impl UsageLedgerPort for UsageLedger {
         tenant_id: &str,
         idempotency_key: &str,
     ) -> Result<Option<ExistingUsage>, MeteringError> {
+        let mut tx = self
+            .pool
+            .begin()
+            .await
+            .map_err(|e| MeteringError::Unavailable(e.to_string()))?;
+        sqlx::query("SELECT set_config('app.current_tenant_id', $1, true)")
+            .bind(tenant_id)
+            .execute(&mut *tx)
+            .await
+            .map_err(|e| MeteringError::Unavailable(e.to_string()))?;
+
         let row = sqlx::query(
             r#"
             SELECT request_id, request_digest
@@ -134,9 +145,13 @@ impl UsageLedgerPort for UsageLedger {
         )
         .bind(tenant_id)
         .bind(idempotency_key)
-        .fetch_optional(&self.pool)
+        .fetch_optional(&mut *tx)
         .await
         .map_err(|e| MeteringError::Unavailable(e.to_string()))?;
+
+        tx.commit()
+            .await
+            .map_err(|e| MeteringError::Unavailable(e.to_string()))?;
 
         Ok(row.map(|row| ExistingUsage {
             request_id: row.get("request_id"),
@@ -145,6 +160,17 @@ impl UsageLedgerPort for UsageLedger {
     }
 
     async fn append(&self, event: UsageEvent) -> Result<(), MeteringError> {
+        let mut tx = self
+            .pool
+            .begin()
+            .await
+            .map_err(|e| MeteringError::Unavailable(e.to_string()))?;
+        sqlx::query("SELECT set_config('app.current_tenant_id', $1, true)")
+            .bind(&event.tenant_id)
+            .execute(&mut *tx)
+            .await
+            .map_err(|e| MeteringError::Unavailable(e.to_string()))?;
+
         sqlx::query(
             r#"
             INSERT INTO usage_events (
@@ -195,7 +221,7 @@ impl UsageLedgerPort for UsageLedger {
         .bind(event.billable_amount_usd)
         .bind(event.evidence_hash)
         .bind(event.metadata)
-        .execute(&self.pool)
+        .execute(&mut *tx)
         .await
         .map_err(|e| {
             if let Some(db) = e.as_database_error() {
@@ -205,6 +231,10 @@ impl UsageLedgerPort for UsageLedger {
             }
             MeteringError::Unavailable(e.to_string())
         })?;
+
+        tx.commit()
+            .await
+            .map_err(|e| MeteringError::Unavailable(e.to_string()))?;
 
         Ok(())
     }

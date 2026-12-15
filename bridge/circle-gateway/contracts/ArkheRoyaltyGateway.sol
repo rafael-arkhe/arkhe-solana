@@ -7,7 +7,7 @@ import {ReentrancyGuard} from "@openzeppelin/contracts/utils/ReentrancyGuard.sol
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {SafeERC20} from "@openzeppelin/contracts/token/ERC20/utils/SafeERC20.sol";
 
-/// @notice Minimal Circle CCTP TokenMessenger interface for USDC burn-and-mint transfers.
+/// @notice Minimal Circle CCTP TokenMessenger interface for USDC burn-and-mint transfers (V1 + V2 hooks).
 interface ITokenMessenger {
     function depositForBurn(
         uint256 amount,
@@ -289,6 +289,8 @@ contract ArkheRoyaltyGateway is AccessControl, Pausable, ReentrancyGuard {
 
     /// @notice Completes an inbound Circle CCTP royalty settlement after Circle attestation verification.
     /// @dev Restricted to RELAYER_ROLE and idempotently protected by deterministic receiptId.
+    ///      Parses and verifies sourceDomain, sourceNonce, workId, and provenanceHash directly
+    ///      from the attested CCTP V2 message and its Arkhe hook data.
     function completeRoyaltySettlement(
         bytes calldata cctpMessage,
         bytes calldata attestation,
@@ -520,5 +522,56 @@ contract ArkheRoyaltyGateway is AccessControl, Pausable, ReentrancyGuard {
         if (totalBps != TOTAL_BPS) revert InvalidSplitBps(totalBps);
 
         return keccak256(abi.encode(splits));
+    }
+
+    function _verifyCctpV2Message(
+        bytes calldata cctpMessage,
+        bytes32 expectedWorkId,
+        bytes32 expectedProvenanceHash,
+        uint32 expectedSourceDomain,
+        uint64 expectedSourceNonce
+    ) internal pure {
+        if (cctpMessage.length != CCTP_V2_HOOK_OFFSET + ARKHE_CCTP_HOOK_DATA_LEN) {
+            revert InvalidCctpMessage();
+        }
+
+        uint32 messageVersion = uint32(bytes4(cctpMessage[0:4]));
+        if (messageVersion != CCTP_V2_VERSION) {
+            revert InvalidCctpMessage();
+        }
+
+        uint32 burnMessageVersion = uint32(
+            bytes4(cctpMessage[CCTP_V2_MESSAGE_HEADER_LEN:CCTP_V2_MESSAGE_HEADER_LEN + 4])
+        );
+        if (burnMessageVersion != CCTP_V2_VERSION) {
+            revert InvalidCctpMessage();
+        }
+
+        uint32 messageSourceDomain = uint32(bytes4(cctpMessage[4:8]));
+        if (messageSourceDomain != expectedSourceDomain) {
+            revert SourceDomainMismatch(messageSourceDomain, expectedSourceDomain);
+        }
+
+        bytes32 messageNonce = bytes32(cctpMessage[12:44]);
+        if (messageNonce != bytes32(uint256(expectedSourceNonce))) {
+            revert SourceNonceMismatch(messageNonce, expectedSourceNonce);
+        }
+
+        bytes calldata hookData = cctpMessage[CCTP_V2_HOOK_OFFSET:];
+        (bytes32 hookTag, bytes32 parsedWorkId, bytes32 parsedProvenanceHash, bytes32 splitsHash) =
+            abi.decode(hookData, (bytes32, bytes32, bytes32, bytes32));
+
+        if (
+            hookTag != ARKHE_CCTP_HOOK_TAG ||
+            parsedWorkId == bytes32(0) ||
+            parsedProvenanceHash == bytes32(0) ||
+            splitsHash == bytes32(0)
+        ) {
+            revert InvalidCctpHookData();
+        }
+
+        if (parsedWorkId != expectedWorkId || parsedProvenanceHash != expectedProvenanceHash) {
+            revert ProvenanceMetadataMismatch(expectedWorkId, expectedProvenanceHash);
+        }
     }
 }
