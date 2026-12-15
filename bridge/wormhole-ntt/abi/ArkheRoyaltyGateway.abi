@@ -101,7 +101,7 @@
         "type": "uint256"
       }
     ],
-    "name": "InsufficientSettlementLiquidity",
+    "name": "InsufficientGatewayBalance",
     "type": "error"
   },
   {
@@ -181,6 +181,27 @@
       }
     ],
     "name": "SafeERC20FailedOperation",
+    "type": "error"
+  },
+  {
+    "inputs": [
+      {
+        "internalType": "address",
+        "name": "recipient",
+        "type": "address"
+      },
+      {
+        "internalType": "uint256",
+        "name": "expected",
+        "type": "uint256"
+      },
+      {
+        "internalType": "uint256",
+        "name": "actual",
+        "type": "uint256"
+      }
+    ],
+    "name": "TokenDeliveryFailed",
     "type": "error"
   },
   {

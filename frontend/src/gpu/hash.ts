@@ -1,7 +1,7 @@
 import * as blake3Wasm from "blake3-wasm-rs";
 import type { Blake3Hasher, HashResult, Hasher } from "./hasher";
 
-export type { Blake3Hasher, HashResult, Hasher };
+export type { Blake3Hasher, Hasher, HashResult };
 
 export class Blake3UnavailableError extends Error {
     constructor(

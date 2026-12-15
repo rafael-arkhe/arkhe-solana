@@ -11,12 +11,56 @@ export type WorkspaceMode = "live" | "demo";
 
 export const WORKSPACE_MODE_QUERY_PARAM = "mode";
 export const DEMO_MODE_QUERY_VALUE = "demo";
+export const LIVE_MODE_QUERY_VALUE = "live";
+export const WORKSPACE_MODE_SESSION_KEY = "arkhe-solana-workspace-mode-v1";
+
+export function parseExplicitWorkspaceModeFromSearch(
+    search: string,
+): WorkspaceMode | null {
+    const params = new URLSearchParams(search);
+    const value = params.get(WORKSPACE_MODE_QUERY_PARAM);
+    if (value === DEMO_MODE_QUERY_VALUE) return "demo";
+    if (value === LIVE_MODE_QUERY_VALUE) return "live";
+    return null;
+}
 
 export function parseWorkspaceModeFromSearch(search: string): WorkspaceMode {
-    const params = new URLSearchParams(search);
-    return params.get(WORKSPACE_MODE_QUERY_PARAM) === DEMO_MODE_QUERY_VALUE
+    return parseExplicitWorkspaceModeFromSearch(search) === "demo"
         ? "demo"
         : "live";
+}
+
+export function readSessionWorkspaceMode(): WorkspaceMode | null {
+    if (typeof window === "undefined") return null;
+    try {
+        const stored = window.sessionStorage.getItem(
+            WORKSPACE_MODE_SESSION_KEY,
+        );
+        if (stored === "demo" || stored === "live") {
+            return stored;
+        }
+        return null;
+    } catch {
+        return null;
+    }
+}
+
+export function writeSessionWorkspaceMode(mode: WorkspaceMode): void {
+    if (typeof window === "undefined") return;
+    try {
+        window.sessionStorage.setItem(WORKSPACE_MODE_SESSION_KEY, mode);
+    } catch {
+        // Degrade safely in restricted browser environments (e.g. blocked sessionStorage)
+    }
+}
+
+export function resolveWorkspaceMode(search: string): WorkspaceMode {
+    const explicit = parseExplicitWorkspaceModeFromSearch(search);
+    if (explicit !== null) {
+        writeSessionWorkspaceMode(explicit);
+        return explicit;
+    }
+    return readSessionWorkspaceMode() ?? "live";
 }
 
 export function buildUrlWithWorkspaceMode(
@@ -66,6 +110,7 @@ export interface PersistedDemoActivity {
     signature: string;
     slot: number;
     timestamp: number;
+    amountLamports?: string;
     isDemo: true;
 }
 
@@ -121,10 +166,11 @@ function createInitialDemoActivities(
             id: "demo-act-2",
             instruction: "settleRoyalty",
             status: "confirmed",
-            summary: "Liquidação local de 0.42 SOL distribuída ao criador.",
+            summary: "Liquidação local de 0,42 SOL distribuída ao criador.",
             signature: "3vR2DemoRoyaltySettle042SolArkheLocaln9Lz",
             slot: 294_029_042,
             timestamp: now - 360_000,
+            amountLamports: "420000000",
             isDemo: true,
         },
         {
@@ -312,6 +358,7 @@ export function appendDemoRoyaltyActivity(
     params: {
         summary: string;
         recordHashHex?: string;
+        amountLamports?: string;
     },
     now = Date.now(),
 ): { nextState: PersistedDemoWorkspaceState; signature: string; slot: number } {
@@ -327,6 +374,7 @@ export function appendDemoRoyaltyActivity(
         signature,
         slot: nextSlot,
         timestamp: now,
+        amountLamports: params.amountLamports,
         isDemo: true,
     };
 
