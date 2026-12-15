@@ -4,6 +4,7 @@
 
 use arkhe_mmr::{Mmr, DOMAIN_BAG};
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use thiserror::Error;
 
 const VALID_C2PA_HASH_ALGS: &[&str] = &["sha256", "sha384", "sha512", "blake3"];
@@ -15,7 +16,7 @@ const REQUIRED_C2PA_V2_FIELDS: &[&str] = &[
     "alg",
 ];
 
-/// Typed error returned by Arkhe cryptographic verification and canonicalization routines.
+/// Typed errors returned by Arkhe cryptographic verification and canonicalization routines.
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
 pub enum VerifierError {
     #[error("RFC 8949 deterministic CBOR forbids floating-point numbers")]
@@ -28,26 +29,27 @@ pub enum VerifierError {
     LeafIndexOutOfBounds { index: usize, len: usize },
     #[error("Invalid claim-map-v2: {0}")]
     InvalidC2paClaim(String),
-    #[error("WASM ABI serialization error: {0}")]
-    WasmBoundaryError(String),
+    #[error("WASM boundary serialization error: {0}")]
+    WasmBoundary(String),
 }
 
 /// Trait implemented by both the native and WASM-boundary cryptographic verifiers.
 pub trait ArkheVerifier {
     fn blake3_hash(&self, data: &[u8]) -> String;
-    fn canonicalize_gguf(&self, metadata: &serde_json::Value) -> String;
-    fn mmr_root(&self, leaves: &[String], index: usize) -> (String, Vec<String>, Vec<String>);
-    fn canonicalize_c2pa(&self, claim: &serde_json::Value) -> String;
-
-    fn canonicalize_c2pa_checked(&self, claim: &serde_json::Value)
-        -> Result<String, VerifierError>;
+    fn canonicalize_gguf(&self, metadata: &Value) -> Result<String, VerifierError>;
+    fn mmr_root(
+        &self,
+        leaves: &[String],
+        index: usize,
+    ) -> Result<(String, Vec<String>, Vec<String>), VerifierError>;
+    fn canonicalize_c2pa(&self, claim: &Value) -> Result<String, VerifierError>;
 }
 
-/// Encodes a JSON value into deterministic RFC 8949 §4.2.1 CBOR bytes.
+/// Encodes a JSON value into deterministic RFC 8949 §4.2.1 CBOR bytes (`AKG-CBOR-v1`).
 ///
 /// Map keys are sorted by `(encoded_key.len(), encoded_key)` in accordance with
-/// RFC 8949 §4.2.1 (Core Deterministic Encoding Requirements) and `AKG-CBOR-v1`.
-pub fn encode_canonical_cbor(value: &serde_json::Value) -> Result<Vec<u8>, VerifierError> {
+/// RFC 8949 §4.2.1 Core Deterministic Encoding Requirements.
+pub fn encode_canonical_cbor(value: &Value) -> Result<Vec<u8>, VerifierError> {
     let mut out = Vec::new();
     encode_value(value, &mut out)?;
     Ok(out)
@@ -72,36 +74,36 @@ fn write_type_and_len(major: u8, val: u64, out: &mut Vec<u8>) {
     }
 }
 
-fn encode_value(value: &serde_json::Value, out: &mut Vec<u8>) -> Result<(), VerifierError> {
+fn encode_value(value: &Value, out: &mut Vec<u8>) -> Result<(), VerifierError> {
     match value {
-        serde_json::Value::Null => out.push(0xf6),
-        serde_json::Value::Bool(false) => out.push(0xf4),
-        serde_json::Value::Bool(true) => out.push(0xf5),
-        serde_json::Value::Number(n) => {
+        Value::Null => out.push(0xf6),
+        Value::Bool(false) => out.push(0xf4),
+        Value::Bool(true) => out.push(0xf5),
+        Value::Number(n) => {
             if let Some(u) = n.as_u64() {
                 write_type_and_len(0, u, out);
             } else if let Some(i) = n.as_i64() {
                 if i >= 0 {
                     write_type_and_len(0, i as u64, out);
                 } else {
-                    write_type_and_len(1, (-1i128 - i as i128) as u64, out);
+                    write_type_and_len(1, (-1i128 - i128::from(i)) as u64, out);
                 }
             } else {
                 return Err(VerifierError::FloatingPointNotAllowed);
             }
         }
-        serde_json::Value::String(s) => {
+        Value::String(s) => {
             write_type_and_len(3, s.len() as u64, out);
             out.extend_from_slice(s.as_bytes());
         }
-        serde_json::Value::Array(items) => {
+        Value::Array(items) => {
             write_type_and_len(4, items.len() as u64, out);
             for item in items {
                 encode_value(item, out)?;
             }
         }
-        serde_json::Value::Object(map) => {
-            let mut entries: Vec<(Vec<u8>, &serde_json::Value)> = Vec::with_capacity(map.len());
+        Value::Object(map) => {
+            let mut entries: Vec<(Vec<u8>, &Value)> = Vec::with_capacity(map.len());
             for (k, v) in map {
                 let mut kb = Vec::new();
                 write_type_and_len(3, k.len() as u64, &mut kb);
@@ -120,7 +122,7 @@ fn encode_value(value: &serde_json::Value, out: &mut Vec<u8>) -> Result<(), Veri
 }
 
 /// Validates C2PA claim-map-v2 structural invariants per C2PA Spec 2.3.
-pub fn validate_c2pa_claim_v2(claim: &serde_json::Value) -> Result<(), VerifierError> {
+pub fn validate_c2pa_claim_v2(claim: &Value) -> Result<(), VerifierError> {
     let Some(map) = claim.as_object() else {
         return Err(VerifierError::InvalidC2paClaim(
             "claim must be a JSON object".into(),
@@ -135,7 +137,7 @@ pub fn validate_c2pa_claim_v2(claim: &serde_json::Value) -> Result<(), VerifierE
 
     let alg_valid = map
         .get("alg")
-        .and_then(|v| v.as_str())
+        .and_then(Value::as_str)
         .is_some_and(|alg| VALID_C2PA_HASH_ALGS.contains(&alg));
 
     if !missing.is_empty() || !alg_valid {
@@ -188,7 +190,6 @@ pub fn compute_mmr_root_and_proof(
     let peaks = mmr.peaks();
     let total_leaves = mmr.leaf_count();
 
-    // Right-to-left peak bagging (accumulators for each peak suffix).
     let mut accs = vec![[0u8; 32]; peaks.len()];
     accs[peaks.len() - 1] = peaks[peaks.len() - 1];
     for i in (0..peaks.len().saturating_sub(1)).rev() {
@@ -196,7 +197,6 @@ pub fn compute_mmr_root_and_proof(
     }
     let root_hex = hex::encode(accs[0]);
 
-    // Extract intra-mountain sibling hashes and directions directly from `arkhe-mmr`.
     let inclusion = mmr
         .generate_proof(index)
         .map_err(|_| VerifierError::LeafIndexOutOfBounds {
@@ -213,7 +213,6 @@ pub fn compute_mmr_root_and_proof(
         }
     }
 
-    // Locate which peak owns `index` using `arkhe_mmr::mountain_layout`.
     let layout = arkhe_mmr::mountain_layout(total_leaves);
     let target_peak_idx = layout
         .iter()
@@ -250,48 +249,41 @@ impl ArkheVerifier for NativeVerifier {
         hex::encode(blake3::hash(data).as_bytes())
     }
 
-    fn canonicalize_gguf(&self, metadata: &serde_json::Value) -> String {
-        let bytes = encode_canonical_cbor(metadata)
-            .expect("GGUF metadata must be representable in deterministic CBOR");
-        hex::encode(bytes)
+    fn canonicalize_gguf(&self, metadata: &Value) -> Result<String, VerifierError> {
+        let bytes = encode_canonical_cbor(metadata)?;
+        Ok(hex::encode(bytes))
     }
 
-    fn mmr_root(&self, leaves: &[String], index: usize) -> (String, Vec<String>, Vec<String>) {
-        compute_mmr_root_and_proof(leaves, index)
-            .expect("MMR leaves and target index must be valid")
-    }
-
-    fn canonicalize_c2pa(&self, claim: &serde_json::Value) -> String {
-        self.canonicalize_c2pa_checked(claim)
-            .expect("C2PA claim must satisfy claim-map-v2 invariants")
-    }
-
-    fn canonicalize_c2pa_checked(
+    fn mmr_root(
         &self,
-        claim: &serde_json::Value,
-    ) -> Result<String, VerifierError> {
+        leaves: &[String],
+        index: usize,
+    ) -> Result<(String, Vec<String>, Vec<String>), VerifierError> {
+        compute_mmr_root_and_proof(leaves, index)
+    }
+
+    fn canonicalize_c2pa(&self, claim: &Value) -> Result<String, VerifierError> {
         validate_c2pa_claim_v2(claim)?;
         let bytes = encode_canonical_cbor(claim)?;
         Ok(hex::encode(bytes))
     }
 }
 
-/// Serialized request/response envelopes mirroring the WASM linear-memory JSON/byte ABI boundary.
 #[derive(Debug, Serialize, Deserialize)]
 struct WasmMmrRequest {
     leaves: Vec<String>,
-    index: usize,
+    target_index: usize,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
 struct WasmMmrResponse {
-    root: String,
-    hashes: Vec<String>,
-    directions: Vec<String>,
+    root_hash_hex: String,
+    inclusion_proof_hashes: Vec<String>,
+    inclusion_proof_directions: Vec<String>,
 }
 
-/// Portable WASM-compatible verifier that executes every operation across an explicit
-/// byte/JSON serialization boundary matching the `wasm32-unknown-unknown` ABI contract.
+/// Portable WASM-compatible verifier exercising explicit JSON/byte ABI boundaries
+/// matching the `wasm32-unknown-unknown` / `wasm-bindgen` contract.
 #[derive(Debug, Default, Clone, Copy)]
 pub struct WasmVerifier;
 
@@ -300,40 +292,37 @@ impl WasmVerifier {
         Self
     }
 
-    /// Executes BLAKE3 hashing over an owned linear-memory byte buffer.
     pub fn wasm_blake3_abi(input_bytes: &[u8]) -> String {
         let buf = input_bytes.to_vec();
         hex::encode(blake3::hash(&buf).as_bytes())
     }
 
-    /// Executes canonical CBOR encoding across a serialized JSON UTF-8 boundary.
     pub fn wasm_canonicalize_json_abi(json_payload: &str) -> Result<String, VerifierError> {
-        let parsed: serde_json::Value = serde_json::from_str(json_payload)
-            .map_err(|e| VerifierError::WasmBoundaryError(e.to_string()))?;
+        let parsed: Value = serde_json::from_str(json_payload)
+            .map_err(|e| VerifierError::WasmBoundary(e.to_string()))?;
         let bytes = encode_canonical_cbor(&parsed)?;
         Ok(hex::encode(bytes))
     }
 
-    /// Executes validated C2PA claim canonicalization across a serialized JSON UTF-8 boundary.
     pub fn wasm_canonicalize_c2pa_abi(json_payload: &str) -> Result<String, VerifierError> {
-        let parsed: serde_json::Value = serde_json::from_str(json_payload)
-            .map_err(|e| VerifierError::WasmBoundaryError(e.to_string()))?;
+        let parsed: Value = serde_json::from_str(json_payload)
+            .map_err(|e| VerifierError::WasmBoundary(e.to_string()))?;
         validate_c2pa_claim_v2(&parsed)?;
         let bytes = encode_canonical_cbor(&parsed)?;
         Ok(hex::encode(bytes))
     }
 
-    /// Executes MMR root and inclusion proof derivation across a serialized JSON boundary.
     pub fn wasm_mmr_abi(request_json: &str) -> Result<String, VerifierError> {
         let req: WasmMmrRequest = serde_json::from_str(request_json)
-            .map_err(|e| VerifierError::WasmBoundaryError(e.to_string()))?;
-        let (root, hashes, directions) = compute_mmr_root_and_proof(&req.leaves, req.index)?;
+            .map_err(|e| VerifierError::WasmBoundary(e.to_string()))?;
+        let (root_hash_hex, inclusion_proof_hashes, inclusion_proof_directions) =
+            compute_mmr_root_and_proof(&req.leaves, req.target_index)?;
         serde_json::to_string(&WasmMmrResponse {
-            root,
-            hashes,
-            directions,
+            root_hash_hex,
+            inclusion_proof_hashes,
+            inclusion_proof_directions,
         })
-        .map_err(|e| VerifierError::WasmBoundaryError(e.to_string()))
+        .map_err(|e| VerifierError::WasmBoundary(e.to_string()))
     }
 }
 
@@ -342,35 +331,35 @@ impl ArkheVerifier for WasmVerifier {
         Self::wasm_blake3_abi(data)
     }
 
-    fn canonicalize_gguf(&self, metadata: &serde_json::Value) -> String {
-        let payload = serde_json::to_string(metadata).expect("serialize metadata for WASM ABI");
+    fn canonicalize_gguf(&self, metadata: &Value) -> Result<String, VerifierError> {
+        let payload = serde_json::to_string(metadata)
+            .map_err(|e| VerifierError::WasmBoundary(e.to_string()))?;
         Self::wasm_canonicalize_json_abi(&payload)
-            .expect("WASM GGUF canonicalization must succeed for valid metadata")
     }
 
-    fn mmr_root(&self, leaves: &[String], index: usize) -> (String, Vec<String>, Vec<String>) {
-        let req = serde_json::to_string(&WasmMmrRequest {
-            leaves: leaves.to_vec(),
-            index,
-        })
-        .expect("serialize MMR request for WASM ABI");
-        let resp_json = Self::wasm_mmr_abi(&req).expect("WASM MMR proof must succeed");
-        let resp: WasmMmrResponse =
-            serde_json::from_str(&resp_json).expect("deserialize WASM MMR response");
-        (resp.root, resp.hashes, resp.directions)
-    }
-
-    fn canonicalize_c2pa(&self, claim: &serde_json::Value) -> String {
-        self.canonicalize_c2pa_checked(claim)
-            .expect("WASM C2PA claim must satisfy claim-map-v2 invariants")
-    }
-
-    fn canonicalize_c2pa_checked(
+    fn mmr_root(
         &self,
-        claim: &serde_json::Value,
-    ) -> Result<String, VerifierError> {
-        let payload = serde_json::to_string(claim)
-            .map_err(|e| VerifierError::WasmBoundaryError(e.to_string()))?;
+        leaves: &[String],
+        index: usize,
+    ) -> Result<(String, Vec<String>, Vec<String>), VerifierError> {
+        let req_json = serde_json::to_string(&WasmMmrRequest {
+            leaves: leaves.to_vec(),
+            target_index: index,
+        })
+        .map_err(|e| VerifierError::WasmBoundary(e.to_string()))?;
+        let resp_json = Self::wasm_mmr_abi(&req_json)?;
+        let resp: WasmMmrResponse = serde_json::from_str(&resp_json)
+            .map_err(|e| VerifierError::WasmBoundary(e.to_string()))?;
+        Ok((
+            resp.root_hash_hex,
+            resp.inclusion_proof_hashes,
+            resp.inclusion_proof_directions,
+        ))
+    }
+
+    fn canonicalize_c2pa(&self, claim: &Value) -> Result<String, VerifierError> {
+        let payload =
+            serde_json::to_string(claim).map_err(|e| VerifierError::WasmBoundary(e.to_string()))?;
         Self::wasm_canonicalize_c2pa_abi(&payload)
     }
 }

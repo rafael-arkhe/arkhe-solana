@@ -1,4 +1,5 @@
 import { BrowserRouter, Routes, Route, Navigate, useLocation } from 'react-router-dom';
+import { ThemeProvider } from '@arkhe/ui/shell';
 import { SolanaProvider } from './solana/SolanaProvider';
 import { AppShell } from './components/AppShell';
 import CreatorDashboard from './pages/CreatorDashboard';
@@ -15,22 +16,24 @@ function CreatorRedirect() {
 
 function App() {
   return (
-    <SolanaProvider>
-      <BrowserRouter>
-        <Routes>
-          <Route element={<AppShell />}>
-            <Route path="/" element={<CreatorRedirect />} />
-            <Route path="/creator" element={<CreatorDashboard />} />
-            <Route path="/architecture" element={<FullstackArchitecture />} />
-            <Route path="/wormgraph" element={<ProvenanceWormgraph />} />
-            <Route path="/royalties" element={<RoyaltiesSolanaBlinks />} />
-            <Route path="/registration" element={<WorkRegistrationC2Pa />} />
-            <Route path="/benchmark" element={<WebGPUBenchmarkPage />} />
-            <Route path="*" element={<CreatorRedirect />} />
-          </Route>
-        </Routes>
-      </BrowserRouter>
-    </SolanaProvider>
+    <ThemeProvider defaultTheme="dark">
+      <SolanaProvider>
+        <BrowserRouter>
+          <Routes>
+            <Route element={<AppShell />}>
+              <Route path="/" element={<CreatorRedirect />} />
+              <Route path="/creator" element={<CreatorDashboard />} />
+              <Route path="/architecture" element={<FullstackArchitecture />} />
+              <Route path="/wormgraph" element={<ProvenanceWormgraph />} />
+              <Route path="/royalties" element={<RoyaltiesSolanaBlinks />} />
+              <Route path="/registration" element={<WorkRegistrationC2Pa />} />
+              <Route path="/benchmark" element={<WebGPUBenchmarkPage />} />
+              <Route path="*" element={<CreatorRedirect />} />
+            </Route>
+          </Routes>
+        </BrowserRouter>
+      </SolanaProvider>
+    </ThemeProvider>
   );
 }
 

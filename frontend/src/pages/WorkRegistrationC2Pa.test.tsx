@@ -1,0 +1,163 @@
+// @vitest-environment jsdom
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { cleanup, render, screen, waitFor } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { hash as blake3WasmHash } from 'blake3-wasm-rs';
+import { resetBackendCache } from '../gpu/backend';
+import { disposeWebGPUHasher } from '../gpu/hash';
+import WorkRegistrationC2Pa from './WorkRegistrationC2Pa';
+
+vi.mock('@solana/wallet-adapter-react', () => ({
+  useWallet: () => ({
+    connected: false,
+    publicKey: null,
+  }),
+}));
+
+vi.mock('../components/ActivityFeedPanel', () => ({
+  ActivityFeedPanel: () => <aside aria-label="Atividade" />,
+}));
+
+vi.mock('../solana/SolanaWorkspaceContext', () => ({
+  useSolanaWorkspace: () => ({
+    mode: 'demo' as const,
+    works: [],
+    network: 'devnet' as const,
+    executeAnchorTransaction: vi.fn(),
+    registerDemoWork: vi.fn(() => ({ signature: 'demo-sig' })),
+  }),
+}));
+
+function bytesToHex(bytes: Uint8Array): string {
+  return Array.from(bytes)
+    .map((b) => b.toString(16).padStart(2, '0'))
+    .join('');
+}
+
+function installFakeWebGPUAdapter(fakeDigest: Uint8Array) {
+  const createBuffer = vi.fn((desc: { size: number }) => ({
+    size: desc.size,
+    destroy: vi.fn(),
+    mapAsync: vi.fn().mockResolvedValue(undefined),
+    getMappedRange: vi.fn(() => fakeDigest.buffer.slice(0)),
+    unmap: vi.fn(),
+  }));
+
+  const device = {
+    lost: new Promise(() => {}),
+    createShaderModule: vi.fn().mockReturnValue({}),
+    createBindGroupLayout: vi.fn().mockReturnValue({}),
+    createPipelineLayout: vi.fn().mockReturnValue({}),
+    createComputePipeline: vi.fn().mockReturnValue({}),
+    createBindGroup: vi.fn().mockReturnValue({}),
+    createBuffer,
+    createCommandEncoder: vi.fn(() => ({
+      beginComputePass: vi.fn(() => ({
+        setPipeline: vi.fn(),
+        setBindGroup: vi.fn(),
+        dispatchWorkgroups: vi.fn(),
+        end: vi.fn(),
+      })),
+      copyBufferToBuffer: vi.fn(),
+      finish: vi.fn().mockReturnValue({}),
+    })),
+    queue: {
+      writeBuffer: vi.fn(),
+      submit: vi.fn(),
+    },
+  };
+
+  const requestDevice = vi.fn().mockResolvedValue(device);
+  const requestAdapter = vi.fn().mockResolvedValue({ requestDevice });
+
+  Object.defineProperty(globalThis.navigator, 'gpu', {
+    value: { requestAdapter },
+    writable: true,
+    configurable: true,
+  });
+
+  return { requestAdapter, requestDevice, device };
+}
+
+describe('WorkRegistrationC2Pa BLAKE3 consumer seam', () => {
+  const originalWebAssembly = globalThis.WebAssembly;
+
+  beforeEach(() => {
+    disposeWebGPUHasher();
+    resetBackendCache();
+  });
+
+  afterEach(() => {
+    cleanup();
+    disposeWebGPUHasher();
+    resetBackendCache();
+    Object.defineProperty(globalThis.navigator, 'gpu', {
+      value: undefined,
+      writable: true,
+      configurable: true,
+    });
+    Object.defineProperty(globalThis, 'WebAssembly', {
+      value: originalWebAssembly,
+      writable: true,
+      configurable: true,
+    });
+    vi.restoreAllMocks();
+  });
+
+  it('produces canonical blake3-wasm-rs digest when navigator.gpu is present (never mock WebGPU shader or zero bytes)', async () => {
+    const fakeShaderDigest = Uint8Array.from({ length: 32 }, (_, i) => (0xde + i) & 0xff);
+    const fakeShaderHex = bytesToHex(fakeShaderDigest);
+    const zeroHex = '00'.repeat(32);
+
+    const gpuMock = installFakeWebGPUAdapter(fakeShaderDigest);
+    const user = userEvent.setup();
+
+    render(<WorkRegistrationC2Pa />);
+
+    const payload = 'abc';
+    const expectedHex = bytesToHex(blake3WasmHash(new TextEncoder().encode(payload)));
+
+    const input = screen.getByLabelText(/calcule o resumo diretamente/i);
+    await user.type(input, payload);
+    await user.click(screen.getByRole('button', { name: /Calcular BLAKE3/i }));
+
+    await waitFor(() => {
+      expect(screen.getByText(`0x${expectedHex}`)).toBeTruthy();
+    });
+
+    expect(screen.getByText(/BLAKE3 calculado \(WASM\)/i)).toBeTruthy();
+    expect(screen.queryByText(`0x${fakeShaderHex}`)).toBeNull();
+    expect(screen.queryByText(`0x${zeroHex}`)).toBeNull();
+    expect(gpuMock.requestAdapter).not.toHaveBeenCalled();
+  });
+
+  it('fails closed in UI when WebAssembly is unavailable instead of rendering a 32-byte zero hash', async () => {
+    Object.defineProperty(globalThis.navigator, 'gpu', {
+      value: undefined,
+      writable: true,
+      configurable: true,
+    });
+    Object.defineProperty(globalThis, 'WebAssembly', {
+      value: undefined,
+      writable: true,
+      configurable: true,
+    });
+    resetBackendCache();
+
+    const zeroHex = '00'.repeat(32);
+    const user = userEvent.setup();
+
+    render(<WorkRegistrationC2Pa />);
+
+    const input = screen.getByLabelText(/calcule o resumo diretamente/i);
+    await user.type(input, 'abc');
+    await user.click(screen.getByRole('button', { name: /Calcular BLAKE3/i }));
+
+    await waitFor(() => {
+      expect(screen.getByRole('alert')).toBeTruthy();
+    });
+
+    expect(screen.queryByText(`0x${zeroHex}`)).toBeNull();
+    expect(screen.queryByText(/BLAKE3 calculado/i)).toBeNull();
+  });
+});
