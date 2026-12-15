@@ -1707,10 +1707,10 @@ impl SettlementNonceStore for PgSettlementNonceStore {
             deterministic_nonce: row.get("deterministic_nonce"),
             work_id: row.try_get::<Option<String>, _>("work_id").ok()??,
             provenance_hash: row.try_get::<Option<String>, _>("provenance_hash").ok()??,
-            source_domain: u32::try_from(row.try_get::<Option<i64>, _>("source_domain").ok()??)
+            source_domain: u32::try_from(row.try_get::<Option<i32>, _>("source_domain").ok()??)
                 .ok()?,
             destination_domain: u32::try_from(
-                row.try_get::<Option<i64>, _>("destination_domain").ok()??,
+                row.try_get::<Option<i32>, _>("destination_domain").ok()??,
             )
             .ok()?,
             cctp_nonce: u64::try_from(row.try_get::<Option<i64>, _>("cctp_nonce").ok()??).ok()?,
@@ -1763,6 +1763,10 @@ impl SettlementNonceStore for PgSettlementNonceStore {
     }
 
     async fn record(&self, receipt: CctpSettlementReceipt) -> Result<(), CctpError> {
+        let source_domain = i32::try_from(receipt.source_domain)
+            .map_err(|_| CctpError::InvalidRequest("source_domain exceeds i32::MAX".into()))?;
+        let destination_domain = i32::try_from(receipt.destination_domain)
+            .map_err(|_| CctpError::InvalidRequest("destination_domain exceeds i32::MAX".into()))?;
         let amount = i64::try_from(receipt.amount_minor_units)
             .map_err(|_| CctpError::InvalidRequest("amount_minor_units exceeds i64::MAX".into()))?;
         let cctp_nonce = i64::try_from(receipt.cctp_nonce)
@@ -1795,8 +1799,8 @@ impl SettlementNonceStore for PgSettlementNonceStore {
         .bind(&receipt.deterministic_nonce)
         .bind(&receipt.work_id)
         .bind(&receipt.provenance_hash)
-        .bind(i64::from(receipt.source_domain))
-        .bind(i64::from(receipt.destination_domain))
+        .bind(source_domain)
+        .bind(destination_domain)
         .bind(cctp_nonce)
         .bind(&receipt.source_tx_hash)
         .bind(&receipt.message_hash)

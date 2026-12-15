@@ -1,6 +1,6 @@
 use axum::{
     extract::{Request, State},
-    http::StatusCode,
+    http::{header, StatusCode},
     middleware::Next,
     response::{IntoResponse, Response},
     Json,
@@ -8,19 +8,37 @@ use axum::{
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
 use chrono::Utc;
 use hmac::{Hmac, Mac};
+use jsonwebtoken::{
+    decode, decode_header,
+    jwk::{AlgorithmParameters, Jwk, JwkSet},
+    Algorithm, DecodingKey, Validation,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use sha2::Sha256;
+use std::collections::BTreeSet;
 use std::net::SocketAddr;
 use std::sync::Arc;
+use std::time::Duration;
 use thiserror::Error;
+use tokio::sync::RwLock;
 
 type HmacSha256 = Hmac<Sha256>;
+
+/// Scope required to query `arkhe-runtime` evidence via `get_runtime_evidence` when using Bearer JWT auth.
+pub const SCOPE_RUNTIME_EVIDENCE_READ: &str = "runtime:evidence:read";
 
 /// Cryptographically signed gateway assertion header injected by the mTLS ingress gateway.
 pub const GATEWAY_ASSERTION_HEADER: &str = "x-arkhe-gateway-assertion";
 pub const DEFAULT_MAX_ASSERTION_TTL_SECS: i64 = 300;
 pub const DEFAULT_MAX_CLOCK_SKEW_SECS: i64 = 30;
+
+/// Authentication mechanism that produced an `AuthenticatedTenant`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AuthSource {
+    GatewayAssertion,
+    BearerJwt,
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct GatewayAssertionClaims {
@@ -38,8 +56,60 @@ pub struct GatewayAssertionClaims {
 pub struct AuthenticatedTenant {
     pub tenant_id: String,
     pub subject: String,
+    pub scopes: BTreeSet<String>,
     pub cert_thumbprint: Option<String>,
     pub exp: i64,
+    pub auth_source: AuthSource,
+}
+
+impl AuthenticatedTenant {
+    pub fn new(
+        tenant_id: impl Into<String>,
+        scopes: impl IntoIterator<Item = impl Into<String>>,
+    ) -> Self {
+        Self {
+            tenant_id: tenant_id.into(),
+            subject: String::new(),
+            scopes: scopes.into_iter().map(Into::into).collect(),
+            cert_thumbprint: None,
+            exp: i64::MAX,
+            auth_source: AuthSource::BearerJwt,
+        }
+    }
+
+    pub fn has_scope(&self, scope: &str) -> bool {
+        self.scopes.contains(scope)
+    }
+}
+
+/// Source of cryptographic verification keys for JWT validation.
+#[derive(Debug, Clone)]
+pub enum JwtKeySource {
+    /// Static PEM-encoded asymmetric public key (RSA, EC, or Ed25519).
+    PublicKeyPem(String),
+    /// Static JWKS JSON document.
+    JwksJson(String),
+    /// Remote JWKS endpoint URL fetched at startup and refreshed on unknown `kid`.
+    JwksUrl(String),
+}
+
+/// Fail-closed JWT verification configuration.
+#[derive(Debug, Clone)]
+pub struct JwtAuthConfig {
+    pub issuer: String,
+    pub audience: String,
+    pub key_source: JwtKeySource,
+    pub leeway_secs: u64,
+}
+
+#[derive(Debug, Error)]
+pub enum AuthConfigError {
+    #[error("missing required JWT configuration: {0}")]
+    Missing(&'static str),
+    #[error("invalid JWT key configuration: {0}")]
+    InvalidKey(String),
+    #[error("failed to fetch JWKS from {url}: {reason}")]
+    JwksFetch { url: String, reason: String },
 }
 
 #[derive(Debug, Error)]
@@ -66,6 +136,16 @@ pub enum AuthError {
     TenantMismatch { verified: String, supplied: String },
     #[error("refusing to bind non-loopback address {0} without mTLS listener configuration")]
     InsecureBindAddress(SocketAddr),
+    #[error("missing or malformed Authorization Bearer header")]
+    MissingBearerToken,
+    #[error("unsupported or disallowed JWT signing algorithm")]
+    DisallowedAlgorithm,
+    #[error("no matching verification key for JWT")]
+    KeyNotFound,
+    #[error("invalid or expired JWT")]
+    InvalidToken,
+    #[error("JWT missing required non-empty tenant_id claim")]
+    MissingTenantClaim,
 }
 
 #[derive(Clone)]
@@ -174,11 +254,13 @@ impl GatewayAssertionVerifier {
         Ok(AuthenticatedTenant {
             tenant_id: tenant_id.to_owned(),
             subject: subject.to_owned(),
+            scopes: BTreeSet::new(),
             cert_thumbprint: claims
                 .cert_thumbprint
                 .map(|v| v.trim().to_owned())
                 .filter(|v| !v.is_empty()),
             exp: claims.exp,
+            auth_source: AuthSource::GatewayAssertion,
         })
     }
 }
@@ -261,6 +343,392 @@ pub fn validate_bind_addr(addr: SocketAddr, mtls_configured: bool) -> Result<(),
     Ok(())
 }
 
+impl JwtAuthConfig {
+    /// Loads JWT verification settings from environment variables.
+    pub fn from_env() -> Result<Self, AuthConfigError> {
+        let issuer = non_empty_env("ARKHE_JWT_ISSUER")
+            .ok_or(AuthConfigError::Missing("ARKHE_JWT_ISSUER"))?;
+        let audience = non_empty_env("ARKHE_JWT_AUDIENCE")
+            .ok_or(AuthConfigError::Missing("ARKHE_JWT_AUDIENCE"))?;
+
+        let key_source = if let Some(pem) = non_empty_env("ARKHE_JWT_PUBLIC_KEY_PEM") {
+            JwtKeySource::PublicKeyPem(pem)
+        } else if let Some(jwks_json) = non_empty_env("ARKHE_JWT_JWKS_JSON") {
+            JwtKeySource::JwksJson(jwks_json)
+        } else if let Some(jwks_url) = non_empty_env("ARKHE_JWT_JWKS_URL") {
+            JwtKeySource::JwksUrl(jwks_url)
+        } else {
+            return Err(AuthConfigError::Missing(
+                "one of ARKHE_JWT_PUBLIC_KEY_PEM, ARKHE_JWT_JWKS_JSON, or ARKHE_JWT_JWKS_URL",
+            ));
+        };
+
+        let leeway_secs = non_empty_env("ARKHE_JWT_LEEWAY_SECS")
+            .and_then(|v| v.parse::<u64>().ok())
+            .unwrap_or(0);
+
+        Ok(Self {
+            issuer,
+            audience,
+            key_source,
+            leeway_secs,
+        })
+    }
+}
+
+fn non_empty_env(name: &str) -> Option<String> {
+    std::env::var(name)
+        .ok()
+        .map(|v| v.trim().to_owned())
+        .filter(|v| !v.is_empty())
+}
+
+#[derive(Debug, Deserialize)]
+struct JwtClaims {
+    #[serde(default)]
+    sub: Option<String>,
+    #[serde(default)]
+    tenant_id: Option<String>,
+    #[serde(default)]
+    scope: Option<String>,
+    #[serde(default)]
+    scp: Option<Vec<String>>,
+    #[serde(default)]
+    exp: i64,
+}
+
+enum KeyStore {
+    StaticPem {
+        pem_bytes: Vec<u8>,
+    },
+    StaticJwks {
+        jwks: JwkSet,
+    },
+    RemoteJwks {
+        url: String,
+        http: reqwest::Client,
+        jwks: RwLock<JwkSet>,
+    },
+}
+
+/// Validates signed Bearer JWTs and extracts immutable `AuthenticatedTenant` identities.
+pub struct JwtAuthenticator {
+    issuer: String,
+    audience: String,
+    leeway_secs: u64,
+    keys: KeyStore,
+}
+
+impl JwtAuthenticator {
+    /// Builds an authenticator from static PEM or JWKS JSON configuration.
+    pub fn from_static_config(config: JwtAuthConfig) -> Result<Self, AuthConfigError> {
+        let issuer = config.issuer.trim().to_owned();
+        let audience = config.audience.trim().to_owned();
+        if issuer.is_empty() {
+            return Err(AuthConfigError::Missing("ARKHE_JWT_ISSUER"));
+        }
+        if audience.is_empty() {
+            return Err(AuthConfigError::Missing("ARKHE_JWT_AUDIENCE"));
+        }
+
+        let keys = match config.key_source {
+            JwtKeySource::PublicKeyPem(pem) => {
+                validate_pem_key(pem.as_bytes())?;
+                KeyStore::StaticPem {
+                    pem_bytes: pem.into_bytes(),
+                }
+            }
+            JwtKeySource::JwksJson(json) => {
+                let jwks: JwkSet = serde_json::from_str(&json)
+                    .map_err(|e| AuthConfigError::InvalidKey(format!("invalid JWKS JSON: {e}")))?;
+                if jwks.keys.is_empty() {
+                    return Err(AuthConfigError::InvalidKey("JWKS contains no keys".into()));
+                }
+                KeyStore::StaticJwks { jwks }
+            }
+            JwtKeySource::JwksUrl(_) => {
+                return Err(AuthConfigError::InvalidKey(
+                    "use JwtAuthenticator::from_config_async for ARKHE_JWT_JWKS_URL".into(),
+                ));
+            }
+        };
+
+        Ok(Self {
+            issuer,
+            audience,
+            leeway_secs: config.leeway_secs,
+            keys,
+        })
+    }
+
+    /// Builds an authenticator from any `JwtAuthConfig`, fetching initial JWKS if configured by URL.
+    pub async fn from_config_async(config: JwtAuthConfig) -> Result<Self, AuthConfigError> {
+        match &config.key_source {
+            JwtKeySource::PublicKeyPem(_) | JwtKeySource::JwksJson(_) => {
+                Self::from_static_config(config)
+            }
+            JwtKeySource::JwksUrl(url) => {
+                let issuer = config.issuer.trim().to_owned();
+                let audience = config.audience.trim().to_owned();
+                if issuer.is_empty() {
+                    return Err(AuthConfigError::Missing("ARKHE_JWT_ISSUER"));
+                }
+                if audience.is_empty() {
+                    return Err(AuthConfigError::Missing("ARKHE_JWT_AUDIENCE"));
+                }
+                let http = reqwest::Client::builder()
+                    .connect_timeout(Duration::from_secs(5))
+                    .timeout(Duration::from_secs(10))
+                    .build()
+                    .map_err(|e| AuthConfigError::JwksFetch {
+                        url: url.clone(),
+                        reason: e.to_string(),
+                    })?;
+                let jwks = fetch_jwks(&http, url).await?;
+                Ok(Self {
+                    issuer,
+                    audience,
+                    leeway_secs: config.leeway_secs,
+                    keys: KeyStore::RemoteJwks {
+                        url: url.clone(),
+                        http,
+                        jwks: RwLock::new(jwks),
+                    },
+                })
+            }
+        }
+    }
+
+    /// Verifies signature, `exp`, `iss`, and `aud` of a raw JWT and extracts `AuthenticatedTenant`.
+    pub async fn authenticate(&self, token: &str) -> Result<AuthenticatedTenant, AuthError> {
+        let header = decode_header(token).map_err(|_| AuthError::InvalidToken)?;
+        if !is_allowed_asymmetric_alg(header.alg) {
+            return Err(AuthError::DisallowedAlgorithm);
+        }
+
+        let decoding_key = self
+            .resolve_decoding_key(header.alg, header.kid.as_deref())
+            .await?;
+
+        let mut validation = Validation::new(header.alg);
+        validation.validate_exp = true;
+        validation.leeway = self.leeway_secs;
+        validation.set_issuer(&[&self.issuer]);
+        validation.set_audience(&[&self.audience]);
+        validation.set_required_spec_claims(&["exp", "iss", "aud"]);
+
+        let token_data = decode::<JwtClaims>(token, &decoding_key, &validation)
+            .map_err(|_| AuthError::InvalidToken)?;
+
+        let tenant_id = token_data
+            .claims
+            .tenant_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .ok_or(AuthError::MissingTenantClaim)?
+            .to_owned();
+
+        let mut scopes = BTreeSet::new();
+        if let Some(scope_str) = token_data.claims.scope.as_deref() {
+            for s in scope_str.split_whitespace() {
+                if !s.is_empty() {
+                    scopes.insert(s.to_owned());
+                }
+            }
+        }
+        if let Some(scp_list) = token_data.claims.scp {
+            for s in scp_list {
+                let trimmed = s.trim();
+                if !trimmed.is_empty() {
+                    scopes.insert(trimmed.to_owned());
+                }
+            }
+        }
+
+        let subject = token_data
+            .claims
+            .sub
+            .map(|s| s.trim().to_owned())
+            .unwrap_or_default();
+
+        Ok(AuthenticatedTenant {
+            tenant_id,
+            subject,
+            scopes,
+            cert_thumbprint: None,
+            exp: token_data.claims.exp,
+            auth_source: AuthSource::BearerJwt,
+        })
+    }
+
+    async fn resolve_decoding_key(
+        &self,
+        alg: Algorithm,
+        kid: Option<&str>,
+    ) -> Result<DecodingKey, AuthError> {
+        match &self.keys {
+            KeyStore::StaticPem { pem_bytes } => decoding_key_from_pem(alg, pem_bytes),
+            KeyStore::StaticJwks { jwks } => select_jwk_key(jwks, alg, kid),
+            KeyStore::RemoteJwks { url, http, jwks } => {
+                {
+                    let guard = jwks.read().await;
+                    if let Ok(key) = select_jwk_key(&guard, alg, kid) {
+                        return Ok(key);
+                    }
+                }
+                let refreshed = fetch_jwks(http, url)
+                    .await
+                    .map_err(|_| AuthError::KeyNotFound)?;
+                let key = select_jwk_key(&refreshed, alg, kid)?;
+                *jwks.write().await = refreshed;
+                Ok(key)
+            }
+        }
+    }
+}
+
+fn is_allowed_asymmetric_alg(alg: Algorithm) -> bool {
+    matches!(
+        alg,
+        Algorithm::RS256
+            | Algorithm::RS384
+            | Algorithm::RS512
+            | Algorithm::ES256
+            | Algorithm::ES384
+            | Algorithm::EdDSA
+    )
+}
+
+fn validate_pem_key(pem: &[u8]) -> Result<(), AuthConfigError> {
+    if DecodingKey::from_rsa_pem(pem).is_ok()
+        || DecodingKey::from_ec_pem(pem).is_ok()
+        || DecodingKey::from_ed_pem(pem).is_ok()
+    {
+        return Ok(());
+    }
+    Err(AuthConfigError::InvalidKey(
+        "ARKHE_JWT_PUBLIC_KEY_PEM must be a valid RSA, EC, or Ed25519 PEM public key".into(),
+    ))
+}
+
+fn decoding_key_from_pem(alg: Algorithm, pem: &[u8]) -> Result<DecodingKey, AuthError> {
+    match alg {
+        Algorithm::RS256 | Algorithm::RS384 | Algorithm::RS512 => {
+            DecodingKey::from_rsa_pem(pem).map_err(|_| AuthError::InvalidToken)
+        }
+        Algorithm::ES256 | Algorithm::ES384 => {
+            DecodingKey::from_ec_pem(pem).map_err(|_| AuthError::InvalidToken)
+        }
+        Algorithm::EdDSA => DecodingKey::from_ed_pem(pem).map_err(|_| AuthError::InvalidToken),
+        _ => Err(AuthError::DisallowedAlgorithm),
+    }
+}
+
+fn select_jwk_key(
+    jwks: &JwkSet,
+    alg: Algorithm,
+    kid: Option<&str>,
+) -> Result<DecodingKey, AuthError> {
+    let jwk: &Jwk = if let Some(kid) = kid {
+        jwks.find(kid).ok_or(AuthError::KeyNotFound)?
+    } else if jwks.keys.len() == 1 {
+        &jwks.keys[0]
+    } else {
+        return Err(AuthError::KeyNotFound);
+    };
+
+    let family_matches = matches!(
+        (&jwk.algorithm, alg),
+        (
+            AlgorithmParameters::RSA(_),
+            Algorithm::RS256 | Algorithm::RS384 | Algorithm::RS512
+        ) | (
+            AlgorithmParameters::EllipticCurve(_),
+            Algorithm::ES256 | Algorithm::ES384
+        ) | (AlgorithmParameters::OctetKeyPair(_), Algorithm::EdDSA)
+    );
+    if !family_matches {
+        return Err(AuthError::DisallowedAlgorithm);
+    }
+
+    DecodingKey::from_jwk(jwk).map_err(|_| AuthError::InvalidToken)
+}
+
+async fn fetch_jwks(http: &reqwest::Client, url: &str) -> Result<JwkSet, AuthConfigError> {
+    let resp = http
+        .get(url)
+        .send()
+        .await
+        .map_err(|e| AuthConfigError::JwksFetch {
+            url: url.to_owned(),
+            reason: e.to_string(),
+        })?;
+    if !resp.status().is_success() {
+        return Err(AuthConfigError::JwksFetch {
+            url: url.to_owned(),
+            reason: format!("HTTP {}", resp.status()),
+        });
+    }
+    let jwks: JwkSet = resp.json().await.map_err(|e| AuthConfigError::JwksFetch {
+        url: url.to_owned(),
+        reason: e.to_string(),
+    })?;
+    if jwks.keys.is_empty() {
+        return Err(AuthConfigError::InvalidKey("JWKS contains no keys".into()));
+    }
+    Ok(jwks)
+}
+
+fn extract_bearer_token(req: &Request) -> Result<&str, AuthError> {
+    let header_value = req
+        .headers()
+        .get(header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok())
+        .ok_or(AuthError::MissingBearerToken)?;
+    let token = header_value
+        .strip_prefix("Bearer ")
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or(AuthError::MissingBearerToken)?;
+    Ok(token)
+}
+
+fn unauthorized_response() -> Response {
+    (
+        StatusCode::UNAUTHORIZED,
+        [(header::WWW_AUTHENTICATE, "Bearer")],
+        Json(json!({ "error": "unauthorized" })),
+    )
+        .into_response()
+}
+
+/// Axum middleware enforcing signed Bearer JWT authentication on `/mcp`.
+pub async fn jwt_auth_middleware(
+    State(authenticator): State<Arc<JwtAuthenticator>>,
+    mut req: Request,
+    next: Next,
+) -> Response {
+    let token = match extract_bearer_token(&req) {
+        Ok(token) => token,
+        Err(err) => {
+            tracing::warn!(reason = %err, "Rejected unauthenticated MCP request");
+            return unauthorized_response();
+        }
+    };
+
+    match authenticator.authenticate(token).await {
+        Ok(tenant) => {
+            req.extensions_mut().insert(tenant);
+            next.run(req).await
+        }
+        Err(err) => {
+            tracing::warn!(reason = %err, "Rejected invalid Bearer JWT on MCP request");
+            unauthorized_response()
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -310,8 +778,10 @@ mod tests {
         let auth = AuthenticatedTenant {
             tenant_id: "tenant-alpha".into(),
             subject: "spiffe://arkhe/alpha".into(),
+            scopes: BTreeSet::new(),
             cert_thumbprint: None,
             exp: 9999999999,
+            auth_source: AuthSource::GatewayAssertion,
         };
         assert_eq!(
             resolve_verified_tenant_id(&auth, None).unwrap(),

@@ -19,8 +19,10 @@ pub use types::{
     VerifiedVaa, WormholeChainId, WormholeNttConfig,
 };
 pub use vaa::{
-    compute_vaa_digest, encode_vaa, ethereum_address_from_verifying_key, parse_and_verify_vaa,
-    sign_vaa, GuardianSet, GuardianSetProvider, StaticGuardianSetProvider, VaaEnvelopeParams,
+    compute_vaa_digest, encode_vaa, ethereum_address_from_verifying_key,
+    guardian_address_from_signing_key, parse_and_verify_vaa, parse_and_verify_vaa_async, sign_vaa,
+    GuardianAddress, GuardianSet, GuardianSetProvider, StaticGuardianSetProvider,
+    VaaEnvelopeParams,
 };
 
 /// Embedded compiled ABI for `bridge/wormhole-ntt/contracts/ArkheRoyaltyGateway.sol`.

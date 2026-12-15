@@ -39,6 +39,9 @@ pub const MAX_MMR_PROOF_DEPTH: usize = 32;
 /// Número máximo de picos auxiliares permitidos na verificação `AKG-MMR-v2` on-chain.
 pub const MAX_MMR_PEAKS: usize = 32;
 
+/// Número máximo de hashes aceitos em uma prova de inclusão `AKG-MMR-v2` (limite O(log N) para u64).
+pub const MAX_MMR_PROOF_HASHES: usize = 128;
+
 /// Separador de domínio de folha `AKG-MMR-v2`: `BLAKE3(0x00 || leaf)`.
 const MMR_DOMAIN_LEAF: [u8; 1] = [0x00];
 /// Separador de domínio de nó interno `AKG-MMR-v2`: `BLAKE3(0x01 || left || right)`.
@@ -46,6 +49,125 @@ const MMR_DOMAIN_NODE: [u8; 1] = [0x01];
 /// Separador de domínio de empacotamento de picos `AKG-MMR-v2`:
 /// `BLAKE3(0x02 || total_leaves_le || right_acc || left_peak)`.
 const MMR_DOMAIN_BAG: [u8; 1] = [0x02];
+
+/// Empacota picos `AKG-MMR-v2` da direita para a esquerda sobre picos ordenados da maior para a menor montanha.
+pub fn mmr_v2_bag_peaks(total_leaves: u64, peaks: &[[u8; 32]]) -> [u8; 32] {
+    match peaks.len() {
+        0 => blake3::hashv(&[b""]).to_bytes(),
+        1 => peaks[0],
+        _ => {
+            let mut acc = *peaks.last().expect("peaks non-empty");
+            for left_peak in peaks[..peaks.len() - 1].iter().rev() {
+                acc = mmr_bag_hash(total_leaves, &acc, left_peak);
+            }
+            acc
+        }
+    }
+}
+
+/// Calcula o layout determinístico de montanhas `(start_leaf_index, leaf_count, height)` para `total_leaves`.
+pub fn mmr_v2_mountain_layout(total_leaves: u64) -> Vec<(u64, u64, u32)> {
+    let mut layout = Vec::new();
+    let mut offset = 0u64;
+    for bit in (0..64u32).rev() {
+        let size = 1u64 << bit;
+        if (total_leaves & size) != 0 {
+            layout.push((offset, size, bit));
+            offset += size;
+        }
+    }
+    layout
+}
+
+/// Verificador autocontido de prova de inclusão `AKG-MMR-v2` usando a syscall nativa `blake3` da Solana
+/// no formato federado (`hashes` + `directions` com `left`/`right`/`bag_peak_<idx>`).
+pub fn verify_mmr_inclusion_v2(
+    leaf: &[u8],
+    leaf_index: u64,
+    total_leaves: u64,
+    hashes: &[[u8; 32]],
+    directions: &[String],
+    expected_root: &[u8; 32],
+) -> Result<()> {
+    require!(*expected_root != [0u8; 32], ArkheError::InvalidMmrRoot);
+    require!(total_leaves > 0, ArkheError::InvalidLeafCount);
+    require!(leaf_index < total_leaves, ArkheError::MmrIndexOutOfBounds);
+    require!(
+        hashes.len() <= MAX_MMR_PROOF_HASHES && directions.len() <= MAX_MMR_PROOF_HASHES,
+        ArkheError::InvalidMmrProofShape
+    );
+    require!(
+        hashes.len() == directions.len(),
+        ArkheError::InvalidMmrProofShape
+    );
+
+    let layout = mmr_v2_mountain_layout(total_leaves);
+    let mut target_peak_idx = None;
+    let mut target_start = 0u64;
+    let mut target_height = 0u32;
+
+    for (i, &(start, size, height)) in layout.iter().enumerate() {
+        if leaf_index >= start && leaf_index - start < size {
+            target_peak_idx = Some(i);
+            target_start = start;
+            target_height = height;
+            break;
+        }
+    }
+
+    let target_peak_idx = target_peak_idx.ok_or_else(|| error!(ArkheError::MmrIndexOutOfBounds))?;
+    let expected_steps = (target_height as usize)
+        .checked_add(layout.len().saturating_sub(1))
+        .ok_or_else(|| error!(ArkheError::InvalidMmrProofShape))?;
+    require!(
+        hashes.len() == expected_steps,
+        ArkheError::InvalidMmrProofShape
+    );
+
+    let mut current = blake3::hashv(&[&MMR_DOMAIN_LEAF, leaf]).to_bytes();
+    let mut pos = leaf_index - target_start;
+
+    for step in 0..(target_height as usize) {
+        let sibling = &hashes[step];
+        let dir = directions[step].as_str();
+        let expect_right = (pos & 1) == 0;
+        if expect_right {
+            require!(dir == "right", ArkheError::InvalidMmrProofDirection);
+            current = mmr_node_hash(&current, sibling);
+        } else {
+            require!(dir == "left", ArkheError::InvalidMmrProofDirection);
+            current = mmr_node_hash(sibling, &current);
+        }
+        pos >>= 1;
+    }
+
+    let mut peaks: Vec<Option<[u8; 32]>> = vec![None; layout.len()];
+    peaks[target_peak_idx] = Some(current);
+
+    for step in (target_height as usize)..hashes.len() {
+        let dir = directions[step].as_str();
+        let idx_str = dir
+            .strip_prefix("bag_peak_")
+            .ok_or_else(|| error!(ArkheError::InvalidMmrProofDirection))?;
+        let peak_idx = idx_str
+            .parse::<usize>()
+            .map_err(|_| error!(ArkheError::InvalidMmrProofDirection))?;
+        require!(
+            peak_idx < layout.len() && peak_idx != target_peak_idx && peaks[peak_idx].is_none(),
+            ArkheError::InvalidMmrPeakIndex
+        );
+        peaks[peak_idx] = Some(hashes[step]);
+    }
+
+    let resolved_peaks: Vec<[u8; 32]> = peaks
+        .into_iter()
+        .collect::<Option<Vec<_>>>()
+        .ok_or_else(|| error!(ArkheError::InvalidMmrProofShape))?;
+
+    let computed_root = mmr_v2_bag_peaks(total_leaves, &resolved_peaks);
+    require!(computed_root == *expected_root, ArkheError::MmrRootMismatch);
+    Ok(())
+}
 
 /// Prova de inclusão `AKG-MMR-v2` serializada para verificação on-chain via syscall nativa `blake3`.
 #[derive(AnchorSerialize, AnchorDeserialize, Clone, Debug, PartialEq, Eq)]
@@ -659,15 +781,6 @@ pub mod arkhe_verify {
 }
 
 #[derive(Accounts)]
-pub struct VerifyMmrInclusion<'info> {
-    #[account(
-        seeds = [MMR_ROOT_SEED],
-        bump = checkpoint.bump,
-    )]
-    pub checkpoint: Account<'info, MmrRootCheckpoint>,
-}
-
-#[derive(Accounts)]
 pub struct InitializeCheckpoint<'info> {
     #[account(
         init,
@@ -858,15 +971,6 @@ pub struct MmrRootPostedEvent {
 }
 
 #[event]
-pub struct MmrInclusionVerifiedEvent {
-    pub root: [u8; 32],
-    pub leaf: [u8; 32],
-    pub leaf_index: u64,
-    pub leaf_count: u64,
-    pub slot: u64,
-}
-
-#[event]
 pub struct WorkAnchoredEvent {
     pub authority: Pubkey,
     pub record_hash: [u8; 32],
@@ -941,6 +1045,16 @@ pub enum ArkheError {
     MmrProofDepthExceeded,
     #[msg("Prova de inclusão AKG-MMR-v2 inválida para a raiz ancorada no checkpoint.")]
     InvalidMmrProof,
+    #[msg("Índice de folha MMR fora dos limites do checkpoint.")]
+    MmrIndexOutOfBounds,
+    #[msg("Formato ou comprimento inválido de prova de inclusão AKG-MMR-v2.")]
+    InvalidMmrProofShape,
+    #[msg("Direção inválida na prova de inclusão AKG-MMR-v2.")]
+    InvalidMmrProofDirection,
+    #[msg("Índice de pico inválido ou duplicado na prova de inclusão AKG-MMR-v2.")]
+    InvalidMmrPeakIndex,
+    #[msg("Raiz AKG-MMR-v2 recalculada não corresponde ao checkpoint on-chain.")]
+    MmrRootMismatch,
 }
 
 #[cfg(test)]
@@ -1321,9 +1435,13 @@ mod tests {
 
         let verify_mmr_data = crate::instruction::VerifyMmrInclusion {
             leaf: [0x11u8; 32],
-            leaf_index: 2,
-            hashes: vec![[0x22u8; 32]],
-            directions: vec!["right".to_string()],
+            proof: MmrInclusionProofArgs {
+                leaf_index: 2,
+                total_leaves: 5,
+                siblings: vec![[0x22u8; 32]],
+                left_peaks: vec![],
+                right_peaks: vec![[0x33u8; 32]],
+            },
         }
         .data();
         assert!(verify_mmr_data.len() > 8 + 32 + 8);
@@ -1412,7 +1530,8 @@ mod tests {
         assert!(leaf_index < leaves.len());
 
         // Decompõe em montanhas (potências de 2 da maior para a menor).
-        let mut mountains: Vec<(usize, usize, Vec<Vec<[u8; 32]>>)> = Vec::new();
+        type MountainLevels = Vec<Vec<[u8; 32]>>;
+        let mut mountains: Vec<(usize, usize, MountainLevels)> = Vec::new();
         let mut offset = 0usize;
         let mut remaining = leaves.len();
         while remaining > 0 {
@@ -1427,6 +1546,7 @@ mod tests {
             for lvl in 0..height {
                 let prev = &levels[lvl];
                 let mut next = Vec::with_capacity(prev.len() / 2);
+                #[allow(clippy::chunks_exact_to_as_chunks)]
                 for pair in prev.chunks_exact(2) {
                     next.push(mmr_node_hash(&pair[0], &pair[1]));
                 }

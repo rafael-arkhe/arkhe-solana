@@ -1,15 +1,38 @@
 import { useWallet } from '@solana/wallet-adapter-react';
 import { LAMPORTS_PER_SOL, PublicKey } from '@solana/web3.js';
-import { Banknote, Coins, Loader2, Send, ShieldAlert } from 'lucide-react';
-import { type FormEvent, useState } from 'react';
+import {
+  AlertTriangle,
+  Check,
+  CheckCircle2,
+  ChevronDown,
+  ChevronUp,
+  Clock,
+  Loader2,
+  Send,
+  ShieldCheck,
+  UploadCloud,
+  XCircle,
+} from 'lucide-react';
+import {
+  type ChangeEvent,
+  type ClipboardEvent,
+  type DragEvent,
+  type FormEvent,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
 import { buildSettleRoyaltyTx } from '../anchor/client';
 import { ActivityFeedPanel } from '../components/ActivityFeedPanel';
 import { FormField } from '../components/FormField';
 import { getFormControlClassName } from '../components/formStyles';
 import { StatusBanner } from '../components/StatusBanner';
 import { ConnectWalletBanner } from '../components/WalletPromptBanner';
+import { useSolanaCopy } from '../i18n/solanaCopy';
 import { hexToBytes, truncateAddress } from '../solana/config';
 import { useSolanaWorkspace } from '../solana/SolanaWorkspaceContext';
+import { parseSettlementVoucherJson, validateSettlementVoucher } from '../solana/settlementVoucher';
 
 type SettlementStep = 1 | 2 | 3;
 
@@ -100,7 +123,7 @@ export default function RoyaltiesSolanaBlinks() {
       voucherSignatureInput,
       mmrCheckpoint?.authority,
       telemetry.slot,
-    ]
+    ],
   );
 
   const validateStep1 = (): {
@@ -118,8 +141,10 @@ export default function RoyaltiesSolanaBlinks() {
         );
       }
     } catch (err) {
-      setFormError(err instanceof Error ? err.message : 'Resumo BLAKE3 da obra inválido.');
-      return;
+      return {
+        ok: false,
+        error: err instanceof Error ? err.message : 'Resumo BLAKE3 da obra inválido.',
+      };
     }
 
     let recipient: PublicKey;
@@ -207,45 +232,90 @@ export default function RoyaltiesSolanaBlinks() {
     }
   };
 
-    let settlementId: Uint8Array;
-    try {
-      settlementId = hexToBytes(settlementIdInput);
-      if (settlementId.length !== 32) {
-        throw new Error(
-          'O identificador de liquidação deve conter exatamente 32 bytes (64 caracteres hexadecimais).',
-        );
+  const handleDropzonePaste = (event: ClipboardEvent<HTMLDivElement>) => {
+    const text = event.clipboardData.getData('text/plain');
+    if (text) {
+      event.preventDefault();
+      setVoucherJsonDraft(text);
+      applyVoucherJson(text);
+    }
+  };
+
+  const handlePasteButtonClick = async () => {
+    setFormError(null);
+    if (typeof navigator !== 'undefined' && navigator.clipboard?.readText) {
+      try {
+        const text = await navigator.clipboard.readText();
+        if (text.trim()) {
+          setVoucherJsonDraft(text);
+          applyVoucherJson(text);
+          return;
+        }
+      } catch {
+        // Fallback to inline paste textarea if clipboard read permission is denied
       }
-    } catch (err) {
-      setFormError(err instanceof Error ? err.message : 'Identificador de liquidação inválido.');
+    }
+    setShowPasteArea(true);
+    window.setTimeout(() => {
+      pasteTextareaRef.current?.focus();
+    }, 0);
+  };
+
+  const handleAdvanceToStep2 = () => {
+    setFormError(null);
+    const check = validateStep1();
+    if (!check.ok) {
+      setFormError(check.error ?? null);
       return;
     }
     setCurrentStep(2);
   };
 
-    let expirySlot: bigint;
-    try {
-      const trimmedSlot = expirySlotInput.trim();
-      if (!/^\d+$/.test(trimmedSlot)) {
-        throw new Error('Informe um slot de expiração numérico válido.');
-      }
-      expirySlot = BigInt(trimmedSlot);
-    } catch (err) {
-      setFormError(err instanceof Error ? err.message : 'Slot de expiração inválido.');
+  const handleAdvanceToStep3 = () => {
+    setFormError(null);
+    const check = canProceedFromStep2();
+    if (!check.ok) {
+      setFormError(check.error ?? null);
       return;
     }
     setCurrentStep(3);
   };
 
-    let voucherSignature: Uint8Array;
-    try {
-      voucherSignature = hexToBytes(voucherSignatureInput);
-      if (voucherSignature.length !== 64) {
-        throw new Error(
-          'A assinatura Ed25519 do voucher deve conter exatamente 64 bytes (128 caracteres hexadecimais).',
-        );
+  const handleStepHeaderClick = (targetStep: SettlementStep) => {
+    setFormError(null);
+    if (targetStep === currentStep) return;
+    if (targetStep < currentStep) {
+      setCurrentStep(targetStep);
+      return;
+    }
+    if (targetStep === 2) {
+      handleAdvanceToStep2();
+      return;
+    }
+    if (targetStep === 3) {
+      const step1Check = validateStep1();
+      if (!step1Check.ok) {
+        setFormError(step1Check.error ?? null);
+        return;
       }
-    } catch (err) {
-      setFormError(err instanceof Error ? err.message : 'Assinatura Ed25519 do voucher inválida.');
+      const step2Check = canProceedFromStep2();
+      if (!step2Check.ok) {
+        setFormError(step2Check.error ?? null);
+        return;
+      }
+      setCurrentStep(3);
+    }
+  };
+
+  const handleSubmit = async (event: FormEvent) => {
+    event.preventDefault();
+    setFormError(null);
+    setLastSig(null);
+
+    const step1Check = validateStep1();
+    if (!step1Check.ok || !step1Check.recordHash || !step1Check.recipient) {
+      setFormError(step1Check.error ?? null);
+      setCurrentStep(1);
       return;
     }
 
@@ -360,10 +430,7 @@ export default function RoyaltiesSolanaBlinks() {
   };
 
   const renderExpiryRow = () => {
-    if (
-      voucherValidation.expiryStatus === 'valid' &&
-      voucherValidation.remainingSlots !== null
-    ) {
+    if (voucherValidation.expiryStatus === 'valid' && voucherValidation.remainingSlots !== null) {
       return (
         <div className="flex items-center gap-2.5 text-xs sm:text-sm text-secondary-fixed">
           <CheckCircle2 className="w-4 h-4 shrink-0" aria-hidden="true" />
@@ -396,7 +463,10 @@ export default function RoyaltiesSolanaBlinks() {
         </div>
       );
     }
-    if (voucherValidation.expiryStatus === 'pending_telemetry' && voucherValidation.expirySlot !== null) {
+    if (
+      voucherValidation.expiryStatus === 'pending_telemetry' &&
+      voucherValidation.expirySlot !== null
+    ) {
       return (
         <div className="flex items-center gap-2.5 text-xs sm:text-sm text-on-surface-variant">
           <Clock className="w-4 h-4 shrink-0 text-tertiary" aria-hidden="true" />
@@ -424,10 +494,7 @@ export default function RoyaltiesSolanaBlinks() {
     {
       step: 1,
       title: t('royalties.step1Title'),
-      subtitle:
-        currentStep > 1
-          ? `${formattedSol} SOL`
-          : t('royalties.stepStatusInProgress'),
+      subtitle: currentStep > 1 ? `${formattedSol} SOL` : t('royalties.stepStatusInProgress'),
     },
     {
       step: 2,
@@ -445,9 +512,7 @@ export default function RoyaltiesSolanaBlinks() {
       step: 3,
       title: t('royalties.step3Title'),
       subtitle:
-        currentStep === 3
-          ? t('royalties.stepStatusInProgress')
-          : t('royalties.stepStatusPending'),
+        currentStep === 3 ? t('royalties.stepStatusInProgress') : t('royalties.stepStatusPending'),
     },
   ];
 
@@ -512,11 +577,7 @@ export default function RoyaltiesSolanaBlinks() {
                               : 'bg-surface-container-high border-outline-variant text-on-surface-variant'
                         }`}
                       >
-                        {isCompleted ? (
-                          <Check className="w-4 h-4" aria-hidden="true" />
-                        ) : (
-                          step
-                        )}
+                        {isCompleted ? <Check className="w-4 h-4" aria-hidden="true" /> : step}
                       </span>
                       <span className="min-w-0">
                         <span
@@ -588,17 +649,17 @@ export default function RoyaltiesSolanaBlinks() {
                   </div>
                 )}
 
-                <FormField
-                  id="royalty-record-hash"
-                  label={t('royalties.recordHashLabel')}
-                >
+                <FormField id="royalty-record-hash" label={t('royalties.recordHashLabel')}>
                   <input
                     id="royalty-record-hash"
                     type="text"
                     value={recordHashInput}
                     onChange={(e) => setRecordHashInput(e.target.value)}
                     placeholder="e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
-                    className={getFormControlClassName('primary', 'w-full px-3.5 py-2.5 font-code-sm')}
+                    className={getFormControlClassName(
+                      'primary',
+                      'w-full px-3.5 py-2.5 font-code-sm',
+                    )}
                   />
                 </FormField>
 
@@ -614,7 +675,10 @@ export default function RoyaltiesSolanaBlinks() {
                       value={recipientInput}
                       onChange={(e) => setRecipientInput(e.target.value)}
                       placeholder={t('royalties.recipientPlaceholder')}
-                      className={getFormControlClassName('primary', 'w-full px-3.5 py-2.5 font-code-sm')}
+                      className={getFormControlClassName(
+                        'primary',
+                        'w-full px-3.5 py-2.5 font-code-sm',
+                      )}
                     />
                   </FormField>
 
@@ -628,7 +692,7 @@ export default function RoyaltiesSolanaBlinks() {
                       onChange={(e) => setAmountSol(e.target.value)}
                       className={getFormControlClassName(
                         'primary',
-                        'w-full px-3.5 py-2.5 font-code-sm tabular-nums'
+                        'w-full px-3.5 py-2.5 font-code-sm tabular-nums',
                       )}
                     />
                   </FormField>
@@ -652,51 +716,12 @@ export default function RoyaltiesSolanaBlinks() {
               </div>
             )}
 
-          <FormField
-            id="royalty-record-hash"
-            label="Resumo BLAKE3 da Obra (64 caracteres hexadecimais)"
-          >
-            <input
-              id="royalty-record-hash"
-              type="text"
-              value={recordHashInput}
-              onChange={(e) => setRecordHashInput(e.target.value)}
-              placeholder="e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
-              className={getFormControlClassName('primary', 'w-full px-3.5 py-2.5 font-code-sm')}
-            />
-          </FormField>
-
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-            <FormField
-              id="royalty-recipient"
-              label="Destinatário do Royalty (Chave Pública Solana)"
-              className="sm:col-span-2"
-            >
-              <input
-                id="royalty-recipient"
-                type="text"
-                value={recipientInput}
-                onChange={(e) => setRecipientInput(e.target.value)}
-                placeholder="Endereço da carteira criadora..."
-                className={getFormControlClassName('primary', 'w-full px-3.5 py-2.5 font-code-sm')}
-              />
-            </FormField>
-
-            <FormField id="royalty-amount" label="Valor (SOL)">
-              <input
-                id="royalty-amount"
-                type="number"
-                min="0.000001"
-                step="0.001"
-                value={amountSol}
-                onChange={(e) => setAmountSol(e.target.value)}
-                className={getFormControlClassName(
-                  'primary',
-                  'w-full px-3.5 py-2.5 font-code-sm tabular-nums',
-                )}
-              />
-            </FormField>
-          </div>
+            {/* STEP 2: Voucher */}
+            {currentStep === 2 && (
+              <div className="space-y-5" data-testid="settlement-step-2">
+                <h2 className="font-headline-sm text-base font-semibold text-on-surface">
+                  {t('royalties.step2Heading')}
+                </h2>
 
                 {isDemo && (
                   <StatusBanner variant="info">
@@ -705,6 +730,7 @@ export default function RoyaltiesSolanaBlinks() {
                 )}
 
                 {/* Dashed Upload & Paste Dropzone */}
+                {/* biome-ignore lint/a11y/noStaticElementInteractions: dropzone container handles drag-and-drop/paste alongside the accessible file picker button */}
                 <div
                   onDragOver={handleDropzoneDragOver}
                   onDragLeave={handleDropzoneDragLeave}
@@ -765,7 +791,10 @@ export default function RoyaltiesSolanaBlinks() {
                         value={voucherJsonDraft}
                         onChange={(e) => setVoucherJsonDraft(e.target.value)}
                         placeholder={t('royalties.pastePlaceholder')}
-                        className={getFormControlClassName('primary', 'w-full px-3.5 py-2 font-code-sm')}
+                        className={getFormControlClassName(
+                          'primary',
+                          'w-full px-3.5 py-2 font-code-sm',
+                        )}
                       />
                     </FormField>
                     <div className="flex justify-end">
@@ -828,7 +857,7 @@ export default function RoyaltiesSolanaBlinks() {
                             placeholder={t('royalties.manualAuthorityPlaceholder')}
                             className={getFormControlClassName(
                               'primary',
-                              'w-full px-3.5 py-2.5 font-code-sm'
+                              'w-full px-3.5 py-2.5 font-code-sm',
                             )}
                           />
                         </FormField>
@@ -849,7 +878,7 @@ export default function RoyaltiesSolanaBlinks() {
                             placeholder="295000000"
                             className={getFormControlClassName(
                               'primary',
-                              'w-full px-3.5 py-2.5 font-code-sm tabular-nums'
+                              'w-full px-3.5 py-2.5 font-code-sm tabular-nums',
                             )}
                           />
                         </FormField>
@@ -870,15 +899,12 @@ export default function RoyaltiesSolanaBlinks() {
                           placeholder="0123456789abcdef..."
                           className={getFormControlClassName(
                             'primary',
-                            'w-full px-3.5 py-2.5 font-code-sm'
+                            'w-full px-3.5 py-2.5 font-code-sm',
                           )}
                         />
                       </FormField>
 
-                      <FormField
-                        id="voucher-signature"
-                        label={t('royalties.manualSignatureLabel')}
-                      >
+                      <FormField id="voucher-signature" label={t('royalties.manualSignatureLabel')}>
                         <input
                           id="voucher-signature"
                           type="text"
@@ -890,7 +916,7 @@ export default function RoyaltiesSolanaBlinks() {
                           placeholder="Assinatura Ed25519 de 64 bytes em hexadecimal..."
                           className={getFormControlClassName(
                             'primary',
-                            'w-full px-3.5 py-2.5 font-code-sm'
+                            'w-full px-3.5 py-2.5 font-code-sm',
                           )}
                         />
                       </FormField>
@@ -939,11 +965,14 @@ export default function RoyaltiesSolanaBlinks() {
                   <div className="px-4 py-3 flex flex-wrap items-center justify-between gap-2">
                     <dt className="text-on-surface-variant">{t('royalties.reviewWorkLabel')}</dt>
                     <dd className="font-medium text-on-surface text-right">
-                      {selectedWorkRecord?.title ?? `0x${recordHashInput.replace(/^0x/i, '').slice(0, 12)}...`}
+                      {selectedWorkRecord?.title ??
+                        `0x${recordHashInput.replace(/^0x/i, '').slice(0, 12)}...`}
                     </dd>
                   </div>
                   <div className="px-4 py-3 flex flex-wrap items-center justify-between gap-2">
-                    <dt className="text-on-surface-variant">{t('royalties.reviewRecipientLabel')}</dt>
+                    <dt className="text-on-surface-variant">
+                      {t('royalties.reviewRecipientLabel')}
+                    </dt>
                     <dd className="font-code-sm text-on-surface break-all text-right">
                       {truncateAddress(recipientInput.trim(), 8, 8)}
                     </dd>
@@ -992,21 +1021,31 @@ export default function RoyaltiesSolanaBlinks() {
                       className="px-4 pb-3.5 pt-1 border-t border-outline-variant/60 space-y-2 text-xs font-code-sm"
                     >
                       <div className="flex flex-wrap justify-between gap-2">
-                        <dt className="text-on-surface-variant">{t('royalties.technicalInstructionLabel')}</dt>
+                        <dt className="text-on-surface-variant">
+                          {t('royalties.technicalInstructionLabel')}
+                        </dt>
                         <dd className="text-primary">settleRoyalty</dd>
                       </div>
                       <div className="flex flex-wrap justify-between gap-2">
-                        <dt className="text-on-surface-variant">{t('royalties.technicalProgramLabel')}</dt>
-                        <dd className="text-tertiary break-all">arkhe_verify ({truncateAddress(programId, 6, 6)})</dd>
+                        <dt className="text-on-surface-variant">
+                          {t('royalties.technicalProgramLabel')}
+                        </dt>
+                        <dd className="text-tertiary break-all">
+                          arkhe_verify ({truncateAddress(programId, 6, 6)})
+                        </dd>
                       </div>
                       <div className="flex flex-wrap justify-between gap-2">
-                        <dt className="text-on-surface-variant">{t('royalties.technicalLamportsLabel')}</dt>
+                        <dt className="text-on-surface-variant">
+                          {t('royalties.technicalLamportsLabel')}
+                        </dt>
                         <dd className="text-secondary-fixed tabular-nums">
                           {lamportsPreview.toLocaleString('pt-BR')} lamports (u64)
                         </dd>
                       </div>
                       <div className="flex flex-col gap-0.5">
-                        <dt className="text-on-surface-variant">{t('royalties.technicalRecordHashLabel')}</dt>
+                        <dt className="text-on-surface-variant">
+                          {t('royalties.technicalRecordHashLabel')}
+                        </dt>
                         <dd className="text-on-surface break-all">
                           0x{recordHashInput.replace(/^0x/i, '').toLowerCase()}
                         </dd>
@@ -1014,18 +1053,28 @@ export default function RoyaltiesSolanaBlinks() {
                       {!isDemo && (
                         <>
                           <div className="flex flex-wrap justify-between gap-2">
-                            <dt className="text-on-surface-variant">{t('royalties.technicalAuthorityLabel')}</dt>
+                            <dt className="text-on-surface-variant">
+                              {t('royalties.technicalAuthorityLabel')}
+                            </dt>
                             <dd className="text-on-surface break-all">
                               {truncateAddress(voucherAuthorityInput.trim(), 8, 8)}
                             </dd>
                           </div>
                           <div className="flex flex-wrap justify-between gap-2">
-                            <dt className="text-on-surface-variant">{t('royalties.technicalExpirySlotLabel')}</dt>
-                            <dd className="text-on-surface tabular-nums">{expirySlotInput.trim()}</dd>
+                            <dt className="text-on-surface-variant">
+                              {t('royalties.technicalExpirySlotLabel')}
+                            </dt>
+                            <dd className="text-on-surface tabular-nums">
+                              {expirySlotInput.trim()}
+                            </dd>
                           </div>
                           <div className="flex flex-col gap-0.5">
-                            <dt className="text-on-surface-variant">{t('royalties.technicalSettlementIdLabel')}</dt>
-                            <dd className="text-on-surface break-all">{settlementIdInput.trim()}</dd>
+                            <dt className="text-on-surface-variant">
+                              {t('royalties.technicalSettlementIdLabel')}
+                            </dt>
+                            <dd className="text-on-surface break-all">
+                              {settlementIdInput.trim()}
+                            </dd>
                           </div>
                         </>
                       )}

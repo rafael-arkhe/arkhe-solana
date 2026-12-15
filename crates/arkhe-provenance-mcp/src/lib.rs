@@ -9,11 +9,12 @@ pub mod settlement;
 pub mod tools;
 
 pub use auth::{
-    extract_authenticated_tenant, require_gateway_assertion, resolve_verified_tenant_id,
-    validate_bind_addr, AuthenticatedTenant, GatewayAssertionClaims, GatewayAssertionVerifier,
-    GATEWAY_ASSERTION_HEADER,
+    extract_authenticated_tenant, jwt_auth_middleware, require_gateway_assertion,
+    resolve_verified_tenant_id, validate_bind_addr, AuthConfigError, AuthError, AuthSource,
+    AuthenticatedTenant, GatewayAssertionClaims, GatewayAssertionVerifier, JwtAuthConfig,
+    JwtAuthenticator, JwtKeySource, GATEWAY_ASSERTION_HEADER, SCOPE_RUNTIME_EVIDENCE_READ,
 };
-pub use server::{ArkheMcp, ArkheMcpConfig};
+pub use server::{build_router, ArkheMcp, ArkheMcpConfig};
 
 use axum::{middleware, routing::get, Router};
 use rmcp::transport::streamable_http_server::{
