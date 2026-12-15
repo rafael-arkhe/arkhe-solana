@@ -24,7 +24,7 @@ contract MockERC20 is ERC20 {
     }
 }
 
-/// @notice Mock Circle CCTP TokenMessenger simulating burn-and-nonce issuance.
+/// @notice Mock Circle CCTP TokenMessenger simulating burn-and-nonce issuance (V1 + V2 hooks).
 contract MockTokenMessenger {
     uint64 public nextNonce = 1;
     uint256 public totalBurned;
@@ -41,6 +41,17 @@ contract MockTokenMessenger {
         uint32 destinationDomain,
         bytes32 mintRecipient,
         bytes32 destinationCaller,
+        bytes hookData
+    );
+
+    event BurnDepositedWithHook(
+        uint64 indexed nonce,
+        uint256 amount,
+        uint32 destinationDomain,
+        bytes32 mintRecipient,
+        bytes32 destinationCaller,
+        uint256 maxFee,
+        uint32 minFinalityThreshold,
         bytes hookData
     );
 
@@ -85,6 +96,32 @@ contract MockTokenMessenger {
         bytes calldata hookData
     ) external returns (uint64 nonce) {
         return _burn(amount, destinationDomain, mintRecipient, burnToken, destinationCaller, hookData);
+    }
+
+    function depositForBurnWithHook(
+        uint256 amount,
+        uint32 destinationDomain,
+        bytes32 mintRecipient,
+        address burnToken,
+        bytes32 destinationCaller,
+        uint256 maxFee,
+        uint32 minFinalityThreshold,
+        bytes calldata hookData
+    ) external returns (uint64 nonce) {
+        nonce = _burn(amount, destinationDomain, mintRecipient, burnToken, destinationCaller);
+        lastMaxFee = maxFee;
+        lastMinFinalityThreshold = minFinalityThreshold;
+        lastHookData = hookData;
+        emit BurnDepositedWithHook(
+            nonce,
+            amount,
+            destinationDomain,
+            mintRecipient,
+            destinationCaller,
+            maxFee,
+            minFinalityThreshold,
+            hookData
+        );
     }
 
     function depositForBurnWithHook(

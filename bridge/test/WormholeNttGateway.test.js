@@ -1,5 +1,6 @@
 const { expect } = require("chai");
 const { ethers } = require("hardhat");
+const { deployWormholeNttPaused } = require("../scripts/deploy-wormhole-ntt");
 
 describe("Wormhole NTT ArkheRoyaltyGateway", function () {
     const SOLANA_CHAIN_ID = 1;

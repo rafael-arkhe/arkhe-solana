@@ -204,6 +204,7 @@ async fn relayer_verifies_vaa_and_prevents_replay_and_tampering() {
     let mut trusted = HashMap::new();
     trusted.insert(WormholeChainId::Ethereum.id(), hex::encode(emitter_bytes()));
 
+    let (guardian_keys, guardian_set) = make_guardian_set(4, 13);
     let solana = Arc::new(MockSolanaNtt::default());
     let store = Arc::new(InMemoryVaaStore::default());
     let relayer = WormholeNttRelayer::new(solana.clone(), store, provider, trusted, 13);
@@ -229,7 +230,7 @@ async fn relayer_verifies_vaa_and_prevents_replay_and_tampering() {
 
     // Provenance mismatch rejected before Solana dispatch
     let mismatch = relayer
-        .relay_vaa(&vaa, &payload.work_id, &"f".repeat(64))
+        .relay_vaa(&signed_vaa, &payload.work_id, &"f".repeat(64))
         .await;
     assert!(matches!(
         mismatch,
@@ -237,13 +238,13 @@ async fn relayer_verifies_vaa_and_prevents_replay_and_tampering() {
     ));
     assert_eq!(solana.calls.load(Ordering::SeqCst), 0);
 
-    // Valid VAA succeeds
-    let receipt = relayer
-        .relay_vaa(&vaa, &payload.work_id, &payload.provenance_hash)
+    // Valid cryptographically signed VAA fails closed with SettlementDisabled until Phase 2
+    let disabled = relayer
+        .relay_vaa(&signed_vaa, &payload.work_id, &payload.provenance_hash)
         .await
-        .expect("valid VAA must settle");
-    assert_eq!(receipt.sequence, 77);
-    assert_eq!(solana.calls.load(Ordering::SeqCst), 1);
+        .unwrap_err();
+    assert!(matches!(disabled, WormholeNttError::SettlementDisabled(_)));
+    assert_eq!(solana.calls.load(Ordering::SeqCst), 0);
 
     // Replaying VAA fails idempotently
     let replay = relayer

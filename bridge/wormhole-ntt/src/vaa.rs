@@ -124,6 +124,11 @@ pub fn parse_and_verify_vaa(
     let guardian_set_index = peek_guardian_set_index(raw_vaa)?;
     let version = raw_vaa[0];
     let signature_count = usize::from(raw_vaa[5]);
+    if min_guardian_quorum == 0 || guardian_set.keys.is_empty() {
+        return Err(WormholeNttError::MalformedVaa(
+            "guardian set and quorum must be non-zero".into(),
+        ));
+    }
 
     let guardian_set = guardian_sets.get_guardian_set(guardian_set_index)?;
     if guardian_set.keys.is_empty() {
@@ -395,4 +400,154 @@ pub fn encode_vaa(
 
     out.extend_from_slice(&body);
     Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::types::{NttMode, WormholeChainId};
+
+    fn test_guardian_keys(count: usize) -> (Vec<SigningKey>, GuardianSet) {
+        let mut signing_keys = Vec::with_capacity(count);
+        let mut addresses = Vec::with_capacity(count);
+        for i in 0..count {
+            let mut seed = [0u8; 32];
+            seed[0] = 0x10;
+            seed[31] = (i as u8).wrapping_add(1);
+            let sk = SigningKey::from_bytes(&seed.into()).expect("valid test secp256k1 key");
+            addresses.push(guardian_address_from_verifying_key(sk.verifying_key()));
+            signing_keys.push(sk);
+        }
+        (signing_keys, GuardianSet::new(4, addresses))
+    }
+
+    fn test_params(sig_count: u8) -> VaaEnvelopeParams {
+        VaaEnvelopeParams {
+            guardian_set_index: 4,
+            signature_count: sig_count,
+            timestamp: 1_700_000_000,
+            nonce: 9,
+            emitter_chain: WormholeChainId::Ethereum.id(),
+            emitter_address_32: [0x44u8; 32],
+            sequence: 101,
+            consistency_level: 15,
+        }
+    }
+
+    fn test_payload() -> NttRoyaltyPayload {
+        NttRoyaltyPayload {
+            work_id: "arkhe:work:vaa-test-001".into(),
+            provenance_hash: "a".repeat(64),
+            amount_minor_units: 1_000_000,
+            recipient: "So11111111111111111111111111111111111111112".into(),
+            mode: NttMode::Burning,
+        }
+    }
+
+    fn trusted_emitters() -> HashMap<u16, String> {
+        let mut map = HashMap::new();
+        map.insert(WormholeChainId::Ethereum.id(), hex::encode([0x44u8; 32]));
+        map
+    }
+
+    #[test]
+    fn verifies_valid_signed_vaa_and_computes_double_keccak256_hash() {
+        let (keys, guardian_set) = test_guardian_keys(3);
+        let signers: Vec<(u8, &SigningKey)> =
+            keys.iter().enumerate().map(|(i, k)| (i as u8, k)).collect();
+        let params = test_params(3);
+        let payload = test_payload();
+
+        let raw_vaa = encode_signed_vaa(&params, &payload, &signers).expect("encode signed VAA");
+        let verified = parse_and_verify_vaa(&raw_vaa, 2, &trusted_emitters(), &guardian_set)
+            .expect("valid signed VAA must pass");
+
+        let body = encode_vaa_body(&params, &payload).unwrap();
+        let expected_hash = hex::encode(double_keccak256(&body));
+        assert_eq!(verified.vaa_hash, expected_hash);
+        assert_eq!(verified.sequence, 101);
+        assert_eq!(verified.signature_count, 3);
+    }
+
+    #[test]
+    fn rejects_forged_stub_signatures_from_encode_vaa() {
+        let (_keys, guardian_set) = test_guardian_keys(3);
+        let forged = encode_vaa(&test_params(3), &test_payload()).unwrap();
+        let err = parse_and_verify_vaa(&forged, 2, &trusted_emitters(), &guardian_set).unwrap_err();
+        assert!(matches!(err, WormholeNttError::InvalidSignature { .. }));
+    }
+
+    #[test]
+    fn rejects_tampered_body_after_signing() {
+        let (keys, guardian_set) = test_guardian_keys(3);
+        let signers: Vec<(u8, &SigningKey)> =
+            keys.iter().enumerate().map(|(i, k)| (i as u8, k)).collect();
+        let mut raw_vaa =
+            encode_signed_vaa(&test_params(3), &test_payload(), &signers).expect("encode");
+
+        // Flip a byte in the payload body
+        let last_idx = raw_vaa.len() - 1;
+        raw_vaa[last_idx] ^= 0x01;
+
+        let err =
+            parse_and_verify_vaa(&raw_vaa, 2, &trusted_emitters(), &guardian_set).unwrap_err();
+        assert!(matches!(err, WormholeNttError::InvalidSignature { .. }));
+    }
+
+    #[test]
+    fn rejects_wrong_guardian_key_and_mismatched_guardian_set_index() {
+        let (keys, guardian_set) = test_guardian_keys(2);
+        let mut rogue_seed = [0u8; 32];
+        rogue_seed[0] = 0x99;
+        let rogue_key = SigningKey::from_bytes(&rogue_seed.into()).unwrap();
+
+        // Sign with rogue key claiming to be guardian index 0
+        let forged = encode_signed_vaa(
+            &test_params(2),
+            &test_payload(),
+            &[(0, &rogue_key), (1, &keys[1])],
+        )
+        .unwrap();
+        let err = parse_and_verify_vaa(&forged, 2, &trusted_emitters(), &guardian_set).unwrap_err();
+        assert!(matches!(
+            err,
+            WormholeNttError::InvalidSignature {
+                guardian_index: 0,
+                ..
+            }
+        ));
+
+        // Mismatched guardian set index
+        let mut wrong_set_params = test_params(2);
+        wrong_set_params.guardian_set_index = 99;
+        let wrong_set_vaa = encode_signed_vaa(
+            &wrong_set_params,
+            &test_payload(),
+            &[(0, &keys[0]), (1, &keys[1])],
+        )
+        .unwrap();
+        let err = parse_and_verify_vaa(&wrong_set_vaa, 2, &trusted_emitters(), &guardian_set)
+            .unwrap_err();
+        assert!(matches!(
+            err,
+            WormholeNttError::InvalidGuardianSet {
+                expected: 4,
+                actual: 99
+            }
+        ));
+    }
+
+    #[test]
+    fn rejects_duplicate_guardian_indices() {
+        let (keys, guardian_set) = test_guardian_keys(2);
+        let dup_vaa = encode_signed_vaa(
+            &test_params(2),
+            &test_payload(),
+            &[(0, &keys[0]), (0, &keys[0])],
+        )
+        .unwrap();
+        let err =
+            parse_and_verify_vaa(&dup_vaa, 2, &trusted_emitters(), &guardian_set).unwrap_err();
+        assert!(matches!(err, WormholeNttError::MalformedVaa(_)));
+    }
 }
