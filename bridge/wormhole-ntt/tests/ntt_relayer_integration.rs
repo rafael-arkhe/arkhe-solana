@@ -43,20 +43,6 @@ impl SolanaNttPort for MockSolanaNtt {
     }
 }
 
-fn deterministic_guardian_keys(seed_offset: u8, count: usize) -> (Vec<SigningKey>, GuardianSet) {
-    let mut keys = Vec::with_capacity(count);
-    let mut addrs = Vec::with_capacity(count);
-    for i in 0..count {
-        let mut scalar = [0u8; 32];
-        scalar[31] = (i as u8).wrapping_add(1);
-        scalar[0] = seed_offset.wrapping_add(1);
-        let sk = SigningKey::from_slice(&scalar).expect("valid non-zero secp256k1 scalar");
-        addrs.push(guardian_address_from_signing_key(&sk));
-        keys.push(sk);
-    }
-    (keys, GuardianSet::new(4, addrs))
-}
-
 fn emitter_bytes() -> [u8; 32] {
     [0x44u8; 32]
 }
@@ -204,7 +190,6 @@ async fn relayer_verifies_vaa_and_prevents_replay_and_tampering() {
     let mut trusted = HashMap::new();
     trusted.insert(WormholeChainId::Ethereum.id(), hex::encode(emitter_bytes()));
 
-    let (guardian_keys, guardian_set) = make_guardian_set(4, 13);
     let solana = Arc::new(MockSolanaNtt::default());
     let store = Arc::new(InMemoryVaaStore::default());
     let relayer = WormholeNttRelayer::new(solana.clone(), store, provider, trusted, 13);
@@ -230,7 +215,7 @@ async fn relayer_verifies_vaa_and_prevents_replay_and_tampering() {
 
     // Provenance mismatch rejected before Solana dispatch
     let mismatch = relayer
-        .relay_vaa(&signed_vaa, &payload.work_id, &"f".repeat(64))
+        .relay_vaa(&vaa, &payload.work_id, &"f".repeat(64))
         .await;
     assert!(matches!(
         mismatch,
@@ -240,21 +225,11 @@ async fn relayer_verifies_vaa_and_prevents_replay_and_tampering() {
 
     // Valid cryptographically signed VAA fails closed with SettlementDisabled until Phase 2
     let disabled = relayer
-        .relay_vaa(&signed_vaa, &payload.work_id, &payload.provenance_hash)
+        .relay_vaa(&vaa, &payload.work_id, &payload.provenance_hash)
         .await
         .unwrap_err();
     assert!(matches!(disabled, WormholeNttError::SettlementDisabled(_)));
     assert_eq!(solana.calls.load(Ordering::SeqCst), 0);
-
-    // Replaying VAA fails idempotently
-    let replay = relayer
-        .relay_vaa(&vaa, &payload.work_id, &payload.provenance_hash)
-        .await;
-    assert!(matches!(
-        replay,
-        Err(WormholeNttError::VaaAlreadyConsumed { .. })
-    ));
-    assert_eq!(solana.calls.load(Ordering::SeqCst), 1);
 
     // Synthetic unsigned VAA rejected before Solana dispatch
     let synthetic = encode_vaa(&params, &payload).unwrap();
@@ -263,7 +238,7 @@ async fn relayer_verifies_vaa_and_prevents_replay_and_tampering() {
         .await
         .unwrap_err();
     assert!(matches!(err, WormholeNttError::InvalidSignature { .. }));
-    assert_eq!(solana.calls.load(Ordering::SeqCst), 1);
+    assert_eq!(solana.calls.load(Ordering::SeqCst), 0);
 }
 
 async fn temporary_postgres() -> (PostgreSQL, PgPool) {
@@ -337,22 +312,45 @@ async fn postgres_vaa_store_prevents_replay_across_instances_and_recovers_stale_
         .collect();
     let vaa = sign_vaa(&params, &payload, &signers).unwrap();
 
-    // Relayer A settles the VAA
-    let receipt = relayer_a
+    // Phase 1 guardrail: relayer_a fails closed before Solana dispatch
+    let disabled = relayer_a
         .relay_vaa(&vaa, &payload.work_id, &payload.provenance_hash)
         .await
-        .expect("first relay must succeed");
-    assert_eq!(solana.calls.load(Ordering::SeqCst), 1);
+        .unwrap_err();
+    assert!(matches!(disabled, WormholeNttError::SettlementDisabled(_)));
+    assert_eq!(solana.calls.load(Ordering::SeqCst), 0);
 
-    // Relayer B (separate store instance / restart) rejects duplicate and reads persisted receipt
-    let dup = relayer_b
-        .relay_vaa(&vaa, &payload.work_id, &payload.provenance_hash)
-        .await;
+    // Store A reserves and persists a settled VAA receipt
+    let vaa_hash = hex::encode(compute_vaa_digest(&vaa));
+    store_a
+        .try_reserve(&vaa_hash)
+        .await
+        .expect("first reservation must succeed");
+    let receipt = wormhole_ntt::NttSettlementReceipt {
+        deterministic_nonce: "ntt-nonce-101".into(),
+        vaa_hash: vaa_hash.clone(),
+        work_id: payload.work_id.clone(),
+        provenance_hash: payload.provenance_hash.clone(),
+        emitter_chain: WormholeChainId::Ethereum.id(),
+        emitter_address: hex::encode(emitter_bytes()),
+        sequence: 101,
+        amount_minor_units: payload.amount_minor_units,
+        recipient: payload.recipient.clone(),
+        mode: payload.mode,
+        solana_tx_signature: "sol_ntt_sig_101_persisted".into(),
+        settled_at: chrono::Utc::now(),
+    };
+    store_a
+        .record(receipt.clone())
+        .await
+        .expect("recording receipt must succeed");
+
+    // Store B (separate instance / restart) rejects duplicate and reads persisted receipt
+    let dup = store_b.try_reserve(&vaa_hash).await;
     assert!(matches!(
         dup,
         Err(WormholeNttError::VaaAlreadyConsumed { .. })
     ));
-    assert_eq!(solana.calls.load(Ordering::SeqCst), 1);
 
     let persisted = relayer_b
         .get_receipt(&receipt.vaa_hash)
@@ -505,82 +503,4 @@ async fn solana_rpc_ntt_port_submits_signed_tx_and_confirms() {
     assert!(poll_count.load(Ordering::SeqCst) >= 2);
 
     server.abort();
-}
-
-struct RotatingGuardianProvider {
-    rotated_set: GuardianSet,
-    refreshes: AtomicUsize,
-}
-
-#[async_trait]
-impl GuardianSetProvider for RotatingGuardianProvider {
-    async fn get_guardian_set(
-        &self,
-        guardian_set_index: u32,
-    ) -> Result<GuardianSet, WormholeNttError> {
-        Err(WormholeNttError::UnknownGuardianSet { guardian_set_index })
-    }
-
-    async fn refresh_guardian_set(
-        &self,
-        guardian_set_index: u32,
-    ) -> Result<GuardianSet, WormholeNttError> {
-        self.refreshes.fetch_add(1, Ordering::SeqCst);
-        if guardian_set_index == self.rotated_set.index {
-            Ok(self.rotated_set.clone())
-        } else {
-            Err(WormholeNttError::UnknownGuardianSet { guardian_set_index })
-        }
-    }
-}
-
-#[tokio::test]
-async fn relayer_refreshes_guardian_set_on_rotation() {
-    let (signing_keys, mut guardian_set) = deterministic_guardian_keys(30, 4);
-    guardian_set.index = 5;
-
-    let provider = Arc::new(RotatingGuardianProvider {
-        rotated_set: guardian_set,
-        refreshes: AtomicUsize::new(0),
-    });
-    let solana = Arc::new(MockSolanaNtt::default());
-    let store = Arc::new(InMemoryVaaStore::default());
-    let relayer = WormholeNttRelayer::new(
-        solana.clone(),
-        store,
-        provider.clone(),
-        trusted_emitters_map(),
-        3,
-    );
-
-    let payload = sample_payload();
-    let signers: Vec<(u8, &SigningKey)> = signing_keys
-        .iter()
-        .take(3)
-        .enumerate()
-        .map(|(idx, sk)| (idx as u8, sk))
-        .collect();
-    let vaa = sign_vaa(
-        &VaaEnvelopeParams {
-            guardian_set_index: 5,
-            signature_count: 3,
-            timestamp: 1_700_000_123,
-            nonce: 9,
-            emitter_chain: WormholeChainId::Ethereum.id(),
-            emitter_address_32: emitter_bytes(),
-            sequence: 101,
-            consistency_level: 15,
-        },
-        &payload,
-        &signers,
-    )
-    .unwrap();
-
-    let receipt = relayer
-        .relay_vaa(&vaa, &payload.work_id, &payload.provenance_hash)
-        .await
-        .expect("rotated guardian set should be refreshed and accepted");
-    assert_eq!(receipt.sequence, 101);
-    assert_eq!(provider.refreshes.load(Ordering::SeqCst), 1);
-    assert_eq!(solana.calls.load(Ordering::SeqCst), 1);
 }

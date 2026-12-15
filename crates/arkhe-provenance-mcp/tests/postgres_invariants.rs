@@ -147,6 +147,7 @@ fn build_durable_dispatcher(
     let ntt_relayer = WormholeNttRelayer::new(
         Arc::new(StubNttSolanaPort),
         Arc::new(PgVaaReplayStore::new(pool.clone())),
+        Arc::new(wormhole_ntt::StaticGuardianSetProvider::default()),
         trusted_emitters,
         2,
     );
@@ -196,6 +197,214 @@ async fn usage_events_are_append_only_and_idempotent() -> anyhow::Result<()> {
 }
 
 #[tokio::test]
+async fn rls_and_royalty_store_block_cross_tenant_reads_and_billing_spoofing() -> anyhow::Result<()>
+{
+    use arkhe_provenance_mcp::metering::{UsageEvent, UsageLedger, UsageLedgerPort};
+    use arkhe_provenance_mcp::royalty::RoyaltyStore;
+    use arkhe_provenance_mcp::settlement::{
+        CrossChainReceipt, RoyaltyReceiptSource, SettlementProtocol,
+    };
+    use chrono::Utc;
+    use std::sync::Arc;
+
+    struct StaticReceiptSource(Vec<CrossChainReceipt>);
+
+    #[async_trait::async_trait]
+    impl RoyaltyReceiptSource for StaticReceiptSource {
+        async fn receipts_for_work(&self, work_id: &str) -> Vec<CrossChainReceipt> {
+            self.0
+                .iter()
+                .filter(|r| r.work_id == work_id)
+                .cloned()
+                .collect()
+        }
+    }
+
+    let (postgres, admin_pool) = temporary_postgres().await?;
+
+    // Apply RLS migration on top of 003_phase_a_metering.sql.
+    sqlx::raw_sql(include_str!(
+        "../../../database/migrations/005_tenant_rls.sql"
+    ))
+    .execute(&admin_pool)
+    .await?;
+
+    // Create a non-superuser application role so PostgreSQL RLS policies are enforced.
+    sqlx::raw_sql(
+        r#"
+        DO $$
+        BEGIN
+            IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'arkhe_app') THEN
+                CREATE ROLE arkhe_app LOGIN PASSWORD 'arkhe-app-pass' NOSUPERUSER NOCREATEDB NOCREATEROLE;
+            END IF;
+        END $$;
+        GRANT SELECT, INSERT ON works, royalty_status, usage_events TO arkhe_app;
+        "#,
+    )
+    .execute(&admin_pool)
+    .await?;
+
+    let work_a_uuid = Uuid::new_v4();
+    let work_a_hash = "a".repeat(64);
+    sqlx::query("INSERT INTO works (uuid, tenant_id, blake3_hash) VALUES ($1, $2, $3)")
+        .bind(work_a_uuid)
+        .bind("tenant-a")
+        .bind(&work_a_hash)
+        .execute(&admin_pool)
+        .await?;
+    sqlx::query(
+        "INSERT INTO royalty_status (work_uuid, state, currency, source) VALUES ($1, 'settled', 'USDC', 'indexer')",
+    )
+    .bind(work_a_uuid)
+    .execute(&admin_pool)
+    .await?;
+
+    // Seed an external bridge receipt for tenant-a's work to ensure tenant-b cannot leak it.
+    let dispatcher = Arc::new(StaticReceiptSource(vec![CrossChainReceipt {
+        receipt_id: "cctp-tenant-a".into(),
+        work_id: work_a_uuid.to_string(),
+        protocol: SettlementProtocol::CircleCctp,
+        status: "settled".into(),
+        amount_minor_units: 1_000_000,
+        currency: "USDC".into(),
+        solana_tx_signature: "sol_sig_tenant_a".into(),
+        source_tx_hash: Some("0x123".into()),
+        recorded_at: Utc::now(),
+    }]));
+
+    // Connect as non-superuser arkhe_app role.
+    let app_url = format!(
+        "postgres://arkhe_app:arkhe-app-pass@127.0.0.1:{}/arkhe_test",
+        postgres.settings().port
+    );
+    let app_pool = PgPool::connect(&app_url).await?;
+
+    let store = RoyaltyStore::with_receipt_source(app_pool.clone(), dispatcher);
+
+    // 1. Owning tenant-a can read its work and royalty_status.
+    let own = store.get(&work_a_uuid.to_string(), "tenant-a").await?;
+    assert!(own.found);
+    assert_eq!(own.work_uuid, Some(work_a_uuid));
+    assert_eq!(own.state.as_deref(), Some("settled"));
+    assert_eq!(own.bridge_receipts.len(), 1);
+
+    // 2. Cross-tenant read by tenant-b (by UUID and by BLAKE3 hash) must return found=false and 0 receipts.
+    let cross_by_uuid = store.get(&work_a_uuid.to_string(), "tenant-b").await?;
+    assert!(!cross_by_uuid.found);
+    assert!(cross_by_uuid.work_uuid.is_none());
+    assert!(cross_by_uuid.bridge_receipts.is_empty());
+
+    let cross_by_hash = store.get(&work_a_hash, "tenant-b").await?;
+    assert!(!cross_by_hash.found);
+    assert!(cross_by_hash.work_uuid.is_none());
+
+    // 3. Direct SQL under RLS with app.current_tenant_id = 'tenant-b' sees 0 rows in works & royalty_status.
+    let mut tx = app_pool.begin().await?;
+    sqlx::query("SELECT set_config('app.current_tenant_id', 'tenant-b', true)")
+        .execute(&mut *tx)
+        .await?;
+    let visible_works: i64 = sqlx::query("SELECT COUNT(*) AS c FROM works")
+        .fetch_one(&mut *tx)
+        .await?
+        .get("c");
+    let visible_royalties: i64 = sqlx::query("SELECT COUNT(*) AS c FROM royalty_status")
+        .fetch_one(&mut *tx)
+        .await?
+        .get("c");
+    assert_eq!(visible_works, 0);
+    assert_eq!(visible_royalties, 0);
+
+    // 4. Attempting to INSERT a usage_event for tenant-a while session is scoped to tenant-b is blocked by RLS.
+    let spoofed_insert = sqlx::query(
+        r#"
+        INSERT INTO usage_events (
+            request_id, idempotency_key, request_digest, tenant_id,
+            tool, tool_version, price_book_version, pricing_rule_id,
+            started_at, duration_ms, bytes_in, bytes_out,
+            execution_status, domain_outcome, verification_level,
+            estimated_cost_usd, billable_units, billable_amount_usd,
+            evidence_hash, metadata
+        ) VALUES (
+            $1, 'spoof-key', $2, 'tenant-a',
+            'get_royalty_status', '0.2.1', 'phase-b-settlement-v1', 'rule',
+            NOW(), 1, 10, 10, 'completed', 'FOUND', NULL,
+            NULL, 1, 0, NULL, '{}'::jsonb
+        )
+        "#,
+    )
+    .bind(Uuid::new_v4())
+    .bind("c".repeat(64))
+    .execute(&mut *tx)
+    .await;
+    assert!(
+        spoofed_insert.is_err(),
+        "RLS must reject cross-tenant usage_events INSERT"
+    );
+    tx.rollback().await?;
+
+    // 5. UsageLedger append + find_idempotency succeed for the owning tenant under RLS,
+    //    and append-only triggers still block UPDATE/DELETE.
+    let ledger = UsageLedger::new(app_pool.clone());
+    let req_id = Uuid::new_v4();
+    ledger
+        .append(UsageEvent {
+            request_id: req_id,
+            idempotency_key: "rls-idem-1".into(),
+            request_digest: "d".repeat(64),
+            tenant_id: "tenant-a".into(),
+            tool: "get_royalty_status".into(),
+            tool_version: "0.2.1".into(),
+            price_book_version: "phase-b-settlement-v1".into(),
+            pricing_rule_id: "royalty-status-reconciled".into(),
+            started_at: Utc::now(),
+            duration_ms: 5,
+            bytes_in: 42,
+            bytes_out: 64,
+            execution_status: "completed".into(),
+            domain_outcome: "FOUND".into(),
+            verification_level: None,
+            estimated_cost_usd: None,
+            billable_units: 1,
+            billable_amount_usd: Decimal::ZERO,
+            evidence_hash: None,
+            metadata: serde_json::json!({}),
+        })
+        .await?;
+
+    assert!(ledger
+        .find_idempotency("tenant-a", "rls-idem-1")
+        .await?
+        .is_some());
+    assert!(ledger
+        .find_idempotency("tenant-b", "rls-idem-1")
+        .await?
+        .is_none());
+
+    let update_err = sqlx::query("UPDATE usage_events SET duration_ms = 123 WHERE request_id = $1")
+        .bind(req_id)
+        .execute(&admin_pool)
+        .await;
+    assert!(
+        update_err.is_err(),
+        "append-only UPDATE trigger must remain intact"
+    );
+
+    let delete_err = sqlx::query("DELETE FROM usage_events WHERE request_id = $1")
+        .bind(req_id)
+        .execute(&admin_pool)
+        .await;
+    assert!(
+        delete_err.is_err(),
+        "append-only DELETE trigger must remain intact"
+    );
+
+    app_pool.close().await;
+    admin_pool.close().await;
+    postgres.stop().await?;
+    Ok(())
+}
+
+#[tokio::test]
 async fn durable_cctp_and_wormhole_receipts_prevent_replay_and_reconcile_after_restart(
 ) -> anyhow::Result<()> {
     let (postgres, pool) = temporary_postgres().await?;
@@ -205,6 +414,7 @@ async fn durable_cctp_and_wormhole_receipts_prevent_replay_and_reconcile_after_r
         r#"
         CREATE TABLE works (
             uuid UUID PRIMARY KEY,
+            tenant_id TEXT NOT NULL,
             blake3_hash TEXT NOT NULL
         );
         CREATE TABLE royalty_status (
@@ -222,8 +432,9 @@ async fn durable_cctp_and_wormhole_receipts_prevent_replay_and_reconcile_after_r
 
     let work_uuid = Uuid::new_v4();
     let blake3_hash = "ab".repeat(32);
-    sqlx::query("INSERT INTO works (uuid, blake3_hash) VALUES ($1, $2)")
+    sqlx::query("INSERT INTO works (uuid, tenant_id, blake3_hash) VALUES ($1, $2, $3)")
         .bind(work_uuid)
+        .bind("tenant-durable")
         .bind(&blake3_hash)
         .execute(&pool)
         .await?;
@@ -270,15 +481,14 @@ async fn durable_cctp_and_wormhole_receipts_prevent_replay_and_reconcile_after_r
         }),
     };
 
-    let cctp_outcome = instance_1.anchor_and_dispatch(cctp_input.clone()).await?;
-    assert!(cctp_outcome.onchain_write);
-    assert_eq!(
-        cctp_outcome.bridge_protocol,
-        Some(SettlementProtocol::CircleCctp)
-    );
-    assert_eq!(
-        cctp_outcome.solana_tx_signatures,
-        vec!["5eykt4UsFv8P8NJdTREpY1vzqKqZKvdpKuc147dw2N9d"]
+    // In non-custodial mode, server-side cross-chain bridge dispatch fails closed.
+    let cctp_err = instance_1
+        .anchor_and_dispatch(cctp_input.clone())
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(cctp_err, SettlementError::BridgeDispatchUnsupported(_)),
+        "expected BridgeDispatchUnsupported for CCTP in non-custodial mode, got {cctp_err:?}"
     );
 
     let vaa_bytes = encode_vaa(
@@ -325,45 +535,74 @@ async fn durable_cctp_and_wormhole_receipts_prevent_replay_and_reconcile_after_r
         }),
     };
 
-    let ntt_outcome = instance_1.anchor_and_dispatch(ntt_input.clone()).await?;
-    assert!(ntt_outcome.onchain_write);
-    assert_eq!(
-        ntt_outcome.bridge_protocol,
-        Some(SettlementProtocol::WormholeNtt)
-    );
-    assert_eq!(
-        ntt_outcome.solana_tx_signatures,
-        vec!["4vJ9JU1bJJE96FWSJKvHsmmFADCg4gpZQff4P3bkLKi"]
+    let ntt_err = instance_1
+        .anchor_and_dispatch(ntt_input.clone())
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(ntt_err, SettlementError::BridgeDispatchUnsupported(_)),
+        "expected BridgeDispatchUnsupported for Wormhole NTT in non-custodial mode, got {ntt_err:?}"
     );
 
-    // Simulate full process restart: drop instance #1 and create fresh instance #2 + fresh RoyaltyStore.
+    // Durable PgCrossChainReceiptStore records externally verified CCTP & Wormhole receipts
+    // and rejects duplicate replay across process restarts.
+    let receipt_store_1 = PgCrossChainReceiptStore::new(pool.clone());
+    let cctp_receipt = arkhe_provenance_mcp::settlement::CrossChainReceipt {
+        receipt_id: "cctp-durable-1".into(),
+        work_id: work_uuid.to_string(),
+        protocol: SettlementProtocol::CircleCctp,
+        status: "settled".into(),
+        amount_minor_units: 2_500_000,
+        currency: "USDC".into(),
+        solana_tx_signature: "5eykt4UsFv8P8NJdTREpY1vzqKqZKvdpKuc147dw2N9d".into(),
+        source_tx_hash: Some("0xaaaabbbb".into()),
+        recorded_at: chrono::Utc::now(),
+    };
+    let ntt_receipt = arkhe_provenance_mcp::settlement::CrossChainReceipt {
+        receipt_id: "ntt-durable-1".into(),
+        work_id: work_uuid.to_string(),
+        protocol: SettlementProtocol::WormholeNtt,
+        status: "settled".into(),
+        amount_minor_units: 750_000,
+        currency: "ARKHE".into(),
+        solana_tx_signature: "4vJ9JU1bJJE96FWSJKvHsmmFADCg4gpZQff4P3bkLKi".into(),
+        source_tx_hash: None,
+        recorded_at: chrono::Utc::now(),
+    };
+    receipt_store_1.insert_receipt(&cctp_receipt).await?;
+    receipt_store_1.insert_receipt(&ntt_receipt).await?;
+
+    // Simulate full process restart: drop instance #1 and create fresh stores + RoyaltyStore.
     drop(instance_1);
-    let instance_2 = build_durable_dispatcher(&pool, trusted_emitters);
+    drop(receipt_store_1);
+    let receipt_store_2 = PgCrossChainReceiptStore::new(pool.clone());
 
-    // Replaying the same CCTP nonce on instance #2 must be rejected.
-    let cctp_replay = instance_2.anchor_and_dispatch(cctp_input).await;
+    // Replaying the same CCTP receipt on instance #2 must be rejected.
+    let cctp_replay = receipt_store_2.insert_receipt(&cctp_receipt).await;
     assert!(
         matches!(cctp_replay, Err(SettlementError::DuplicateReceipt(_))),
         "expected DuplicateReceipt on CCTP replay, got {cctp_replay:?}"
     );
 
-    // Replaying the same Wormhole VAA on instance #2 must be rejected.
-    let ntt_replay = instance_2.anchor_and_dispatch(ntt_input).await;
+    // Replaying the same Wormhole receipt on instance #2 must be rejected.
+    let ntt_replay = receipt_store_2.insert_receipt(&ntt_receipt).await;
     assert!(
         matches!(ntt_replay, Err(SettlementError::DuplicateReceipt(_))),
         "expected DuplicateReceipt on Wormhole VAA replay, got {ntt_replay:?}"
     );
 
     // Fresh RoyaltyStore after restart loads persisted cross_chain_receipts from PostgreSQL.
-    let royalty_store = RoyaltyStore::new(pool.clone());
-    let status = royalty_store.get(&work_uuid.to_string()).await?;
+    let royalty_store = RoyaltyStore::with_receipt_source(pool.clone(), Arc::new(receipt_store_2));
+    let status = royalty_store
+        .get(&work_uuid.to_string(), "tenant-durable")
+        .await?;
     assert!(status.found);
     assert_eq!(status.bridge_receipts.len(), 2);
     assert_eq!(status.reconciled_total_minor_units, 3_250_000);
     assert!(status.discrepancy_detected);
     assert_eq!(status.reconciliation, ReconciliationState::Drifted);
 
-    // Unconfigured bridge dispatcher fails closed.
+    // Unconfigured bridge dispatcher also fails closed.
     let unconfigured = DurableBridgeSettlementDispatcher::from_config(
         pool.clone(),
         None,
@@ -397,7 +636,7 @@ async fn durable_cctp_and_wormhole_receipts_prevent_replay_and_reconcile_after_r
         })
         .await
         .unwrap_err();
-    assert!(matches!(err, SettlementError::InvalidConfig(_)));
+    assert!(matches!(err, SettlementError::BridgeDispatchUnsupported(_)));
 
     pool.close().await;
     postgres.stop().await?;

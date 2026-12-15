@@ -2,7 +2,11 @@ use async_trait::async_trait;
 use base64::Engine as _;
 use borsh::{BorshDeserialize, BorshSerialize};
 use chrono::{DateTime, Utc};
-use circle_gateway::RoyaltySplit;
+use circle_gateway::{
+    CctpBurnEvent, CctpError, CctpRelayer, CctpSettlementReceipt, CircleIrisClient, RoyaltySplit,
+    SettlementNonceStore, SolanaSettlementPort as CctpSolanaSettlementPort,
+};
+use ed25519_dalek::{Signer, SigningKey};
 use reqwest::Client;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -11,21 +15,58 @@ use solana_instruction::{AccountMeta, Instruction};
 use solana_message::Message;
 use solana_pubkey::Pubkey;
 use solana_sdk_ids::system_program;
+use sqlx::{PgPool, Row};
+use std::collections::HashMap;
+use std::path::Path;
 use std::str::FromStr;
+use std::sync::Arc;
 use std::time::Duration;
 use thiserror::Error;
 use uuid::Uuid;
-use wormhole_ntt::NttMode;
+use wormhole_ntt::{
+    NttMode, NttSettlementReceipt, SolanaNttPort, StaticGuardianSetProvider, VaaReplayStore,
+    VerifiedVaa, WormholeNttError, WormholeNttRelayer,
+};
 
 /// Deployed `arkhe-verify` Anchor program ID matching `programs/arkhe-verify/src/lib.rs`
 /// and `Anchor.toml`.
 pub const DEFAULT_SOLANA_PROGRAM_ID: &str = "85bCURXZaXqGuFG6iwAUVnjexm5FwNZwUj9odzUAJwaY";
 
+/// Native Solana System Program ID.
+pub const SYSTEM_PROGRAM_ID: Pubkey = Pubkey::new_from_array([0u8; 32]);
+
+/// Native Solana Ed25519SigVerify precompile program ID.
+const ED25519_PROGRAM_ID_STR: &str = "Ed25519SigVerify111111111111111111111111111";
+
+/// Native Solana Instructions sysvar ID.
+const INSTRUCTIONS_SYSVAR_ID_STR: &str = "Sysvar1nstructions1111111111111111111111111";
+
+/// PDA seed for the singleton `MmrRootCheckpoint` account.
+pub const MMR_ROOT_SEED: &[u8] = b"mmr_root";
+
 /// PDA seed prefix for deterministic `Work` provenance accounts (`[b"work", record_hash]`).
 pub const WORK_SEED: &[u8] = b"work";
 
+/// PDA seed prefix for single-use `RoyaltyReceipt` replay-protection accounts (`[b"receipt", settlement_id]`).
+pub const RECEIPT_SEED: &[u8] = b"receipt";
+
+/// Domain separator for canonical Ed25519 royalty settlement vouchers.
+pub const ROYALTY_VOUCHER_DOMAIN: &[u8; 16] = b"ARKHE-ROYALTY-V1";
+
+/// Exact byte length of a canonical royalty settlement voucher message (160 bytes).
+pub const ROYALTY_VOUCHER_MESSAGE_LEN: usize = 160;
+
 /// Maximum UTF-8 byte length for a `Work.metadata_uri` string (mirrors `arkhe-verify`).
 pub const MAX_METADATA_URI_LEN: usize = 200;
+
+/// Default slot validity window for royalty settlement vouchers (~60 seconds at 400ms/slot).
+const DEFAULT_VOUCHER_EXPIRY_SLOTS: u64 = 150;
+
+/// Maximum confirmation polling attempts for submitted Solana transactions.
+const CONFIRM_MAX_ATTEMPTS: usize = 30;
+
+/// Delay between `getSignatureStatuses` confirmation polls.
+const CONFIRM_POLL_INTERVAL: Duration = Duration::from_millis(500);
 
 /// Computes an 8-byte Anchor instruction discriminator (`sha256("global:<name>")[0..8]`).
 pub fn anchor_instruction_discriminator(name: &str) -> [u8; 8] {
@@ -132,6 +173,19 @@ pub struct OnChainWorkAccount {
     pub metadata_uri: String,
     pub anchored_at_slot: u64,
     pub bump: u8,
+}
+
+impl BorshDeserialize for OnChainWorkAccount {
+    fn deserialize_reader<R: std::io::Read>(reader: &mut R) -> std::io::Result<Self> {
+        let raw = RawWorkAccount::deserialize_reader(reader)?;
+        Ok(Self {
+            authority: Pubkey::new_from_array(raw.authority),
+            record_hash: raw.record_hash,
+            metadata_uri: raw.metadata_uri,
+            anchored_at_slot: raw.anchored_at_slot,
+            bump: raw.bump,
+        })
+    }
 }
 
 /// Builds the Anchor `anchor_record` instruction targeting `[b"work", record_hash]`.
@@ -328,6 +382,14 @@ pub struct VerifiedSolanaAnchor {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct SolanaAnchorReceipt {
+    pub tx_signature: String,
+    pub slot: u64,
+    pub program_id: String,
+    pub commitment: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct SolanaRoyaltySettlementRequest {
     pub record_hash: [u8; 32],
     pub amount_lamports: u64,
@@ -351,16 +413,6 @@ pub struct OnChainRoyaltyAccount {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tx_signature: Option<String>,
     pub slot: u64,
-}
-
-/// Decoded on-chain `Work` Anchor account (`programs/arkhe-verify/src/lib.rs`).
-#[derive(Debug, Clone, PartialEq, Eq, BorshDeserialize)]
-pub struct OnChainWorkAccount {
-    pub authority: [u8; 32],
-    pub record_hash: [u8; 32],
-    pub metadata_uri: String,
-    pub anchored_at_slot: u64,
-    pub bump: u8,
 }
 
 /// Decoded on-chain `RoyaltyReceipt` Anchor account (`programs/arkhe-verify/src/lib.rs`).
@@ -551,11 +603,6 @@ pub fn derive_record_hash(input: &str) -> Result<[u8; 32], SettlementError> {
     Ok(out)
 }
 
-/// Derives the deterministic `Work` PDA (`[b"work", record_hash]`).
-pub fn derive_work_pda(program_id: &Pubkey, record_hash: &[u8; 32]) -> (Pubkey, u8) {
-    Pubkey::find_program_address(&[WORK_SEED, record_hash.as_ref()], program_id)
-}
-
 /// Derives the deterministic `RoyaltyReceipt` PDA (`[b"receipt", settlement_id]`).
 pub fn derive_receipt_pda(program_id: &Pubkey, settlement_id: &[u8; 32]) -> (Pubkey, u8) {
     Pubkey::find_program_address(&[RECEIPT_SEED, settlement_id.as_ref()], program_id)
@@ -619,53 +666,6 @@ pub fn build_ed25519_voucher_instruction(
     Ok(Instruction {
         program_id: ed25519_program_id,
         accounts: Vec::new(),
-        data,
-    })
-}
-
-/// Builds an `arkhe_verify::anchor_record` Anchor instruction.
-pub fn build_anchor_record_instruction(
-    program_id: &Pubkey,
-    authority: &Pubkey,
-    record_hash: [u8; 32],
-    metadata_uri: &str,
-) -> Result<Instruction, SettlementError> {
-    if record_hash == [0u8; 32] {
-        return Err(SettlementError::InvalidBridgeSpec(
-            "record_hash must not be zero".into(),
-        ));
-    }
-    let trimmed = metadata_uri.trim();
-    if trimmed.is_empty() || trimmed.len() > MAX_METADATA_URI_LEN {
-        return Err(SettlementError::InvalidBridgeSpec(format!(
-            "metadata_uri must be 1..={MAX_METADATA_URI_LEN} UTF-8 bytes"
-        )));
-    }
-    if trimmed.chars().any(|c| c.is_control()) {
-        return Err(SettlementError::InvalidBridgeSpec(
-            "metadata_uri must not contain control characters".into(),
-        ));
-    }
-
-    let (work_pda, _) = derive_work_pda(program_id, &record_hash);
-    let discriminator = anchor_discriminator("global", "anchor_record");
-    let uri_bytes = trimmed.as_bytes();
-    let uri_len = u32::try_from(uri_bytes.len())
-        .map_err(|_| SettlementError::InvalidBridgeSpec("metadata_uri length overflow".into()))?;
-
-    let mut data = Vec::with_capacity(8 + 32 + 4 + uri_bytes.len());
-    data.extend_from_slice(&discriminator);
-    data.extend_from_slice(&record_hash);
-    data.extend_from_slice(&uri_len.to_le_bytes());
-    data.extend_from_slice(uri_bytes);
-
-    Ok(Instruction {
-        program_id: *program_id,
-        accounts: vec![
-            AccountMeta::new(work_pda, false),
-            AccountMeta::new(*authority, true),
-            AccountMeta::new_readonly(SYSTEM_PROGRAM_ID, false),
-        ],
         data,
     })
 }
@@ -1067,7 +1067,6 @@ impl RpcSolanaSettlement {
 
         Ok(Some((work_pda, decoded, slot)))
     }
-}
 
     async fn fetch_latest_blockhash(&self) -> Result<(Hash, u64), SettlementError> {
         let result = self
@@ -1090,6 +1089,243 @@ impl RpcSolanaSettlement {
         let hash = Hash::from_str(blockhash_str)
             .map_err(|e| SettlementError::Rpc(format!("invalid blockhash from Solana RPC: {e}")))?;
         Ok((hash, slot))
+    }
+
+    pub fn has_signer(&self) -> bool {
+        self.signer.is_some()
+    }
+
+    async fn fetch_current_slot(&self) -> Result<u64, SettlementError> {
+        self.rpc_call("getSlot", serde_json::json!([{"commitment": "confirmed"}]))
+            .await?
+            .as_u64()
+            .ok_or_else(|| SettlementError::Rpc("invalid slot returned by getSlot".into()))
+    }
+
+    async fn submit_and_confirm_transaction(
+        &self,
+        instructions: &[Instruction],
+        payer: &SigningKey,
+    ) -> Result<SolanaAnchorReceipt, SettlementError> {
+        let (recent_blockhash, _) = self.fetch_latest_blockhash().await?;
+        let (expected_sig, tx_bytes) =
+            sign_and_serialize_legacy_transaction(instructions, payer, recent_blockhash)?;
+        let tx_base64 = base64::engine::general_purpose::STANDARD.encode(&tx_bytes);
+
+        let submitted_sig = self
+            .rpc_call(
+                "sendTransaction",
+                serde_json::json!([
+                    tx_base64,
+                    {
+                        "encoding": "base64",
+                        "preflightCommitment": "confirmed",
+                        "maxRetries": 3
+                    }
+                ]),
+            )
+            .await?
+            .as_str()
+            .map(ToOwned::to_owned)
+            .ok_or_else(|| {
+                SettlementError::Rpc("sendTransaction did not return a signature string".into())
+            })?;
+
+        if submitted_sig != expected_sig {
+            return Err(SettlementError::Rpc(format!(
+                "Solana RPC returned mismatched signature: expected {expected_sig}, got {submitted_sig}"
+            )));
+        }
+
+        for attempt in 0..CONFIRM_MAX_ATTEMPTS {
+            let status_result = self
+                .rpc_call(
+                    "getSignatureStatuses",
+                    serde_json::json!([[submitted_sig], {"searchTransactionHistory": true}]),
+                )
+                .await?;
+
+            if let Some(status) = status_result
+                .pointer("/value/0")
+                .filter(|value| !value.is_null())
+            {
+                if let Some(err) = status.get("err").filter(|value| !value.is_null()) {
+                    return Err(SettlementError::Rpc(format!(
+                        "Solana transaction {submitted_sig} failed on-chain: {err}"
+                    )));
+                }
+                let commitment = status
+                    .get("confirmationStatus")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("");
+                if commitment == "confirmed" || commitment == "finalized" {
+                    let slot = status.get("slot").and_then(|v| v.as_u64()).unwrap_or(0);
+                    return Ok(SolanaAnchorReceipt {
+                        tx_signature: submitted_sig,
+                        slot,
+                        program_id: self.program_id.to_string(),
+                        commitment: commitment.to_owned(),
+                    });
+                }
+            }
+
+            if attempt + 1 < CONFIRM_MAX_ATTEMPTS {
+                tokio::time::sleep(CONFIRM_POLL_INTERVAL).await;
+            }
+        }
+
+        Err(SettlementError::Rpc(format!(
+            "timed out waiting for confirmation of Solana transaction {submitted_sig}"
+        )))
+    }
+
+    /// Submits a signed `settle_royalty` transaction with the mandatory preceding
+    /// `Ed25519SigVerify` voucher instruction signed by `checkpoint.authority`.
+    pub async fn settle_royalty(
+        &self,
+        request: SolanaRoyaltySettlementRequest,
+    ) -> Result<SolanaAnchorReceipt, SettlementError> {
+        let payer = self.signer.as_deref().ok_or_else(|| {
+            SettlementError::InvalidConfig(
+                "ARKHE_SOLANA_SIGNER_KEYPAIR is required for live settle_royalty".into(),
+            )
+        })?;
+        let voucher_authority = self.voucher_authority.as_deref().unwrap_or(payer);
+        let payer_pubkey = Pubkey::new_from_array(payer.verifying_key().to_bytes());
+        let voucher_authority_pubkey =
+            Pubkey::new_from_array(voucher_authority.verifying_key().to_bytes());
+
+        let current_slot = self.fetch_current_slot().await?;
+        let expiry_slot = current_slot.saturating_add(
+            request
+                .expiry_slot_window
+                .unwrap_or(DEFAULT_VOUCHER_EXPIRY_SLOTS),
+        );
+
+        let voucher_message = build_settlement_voucher_message(
+            &self.program_id,
+            &request.record_hash,
+            &request.recipient,
+            request.amount_lamports,
+            &request.settlement_id,
+            expiry_slot,
+        );
+        let voucher_sig = voucher_authority.sign(&voucher_message).to_bytes();
+        let ed25519_ix = build_ed25519_voucher_instruction(
+            &voucher_authority_pubkey,
+            &voucher_sig,
+            &voucher_message,
+        )?;
+        let settle_ix = build_settle_royalty_instruction(
+            &self.program_id,
+            &payer_pubkey,
+            &request.recipient,
+            request.record_hash,
+            request.amount_lamports,
+            request.settlement_id,
+            expiry_slot,
+        )?;
+
+        self.submit_and_confirm_transaction(&[ed25519_ix, settle_ix], payer)
+            .await
+    }
+
+    /// Submits a signed `anchor_record` transaction using the configured payer keypair.
+    pub async fn anchor_evidence(
+        &self,
+        request: SolanaAnchorRequest,
+    ) -> Result<Option<SolanaAnchorReceipt>, SettlementError> {
+        let payer = self.signer.as_deref().ok_or_else(|| {
+            SettlementError::InvalidConfig(
+                "ARKHE_SOLANA_SIGNER_KEYPAIR is required for live Solana anchoring".into(),
+            )
+        })?;
+        let payer_pubkey = Pubkey::new_from_array(payer.verifying_key().to_bytes());
+        let record_hash = derive_record_hash(&request.content_hash)?;
+        let metadata_uri = if request.metadata_uri.trim().is_empty() {
+            format!("arkhe://evidence/{}", request.evidence_hash.trim())
+        } else {
+            request.metadata_uri.trim().to_owned()
+        };
+        let (ix, _, _) = build_anchor_record_instruction(
+            &self.program_id,
+            &payer_pubkey,
+            record_hash,
+            &metadata_uri,
+        )?;
+
+        let receipt = self.submit_and_confirm_transaction(&[ix], payer).await?;
+        Ok(Some(receipt))
+    }
+
+    /// Fetches and strictly Borsh-deserializes a `RoyaltyReceipt` PDA (`[b"receipt", settlement_id]`).
+    pub async fn get_royalty_receipt(
+        &self,
+        settlement_id: &[u8; 32],
+    ) -> Result<Option<(Pubkey, OnChainRoyaltyReceiptAccount, u64)>, SettlementError> {
+        let (receipt_pda, expected_bump) = derive_receipt_pda(&self.program_id, settlement_id);
+        let result = self
+            .rpc_call(
+                "getAccountInfo",
+                serde_json::json!([
+                    receipt_pda.to_string(),
+                    {"encoding": "base64", "commitment": "finalized"}
+                ]),
+            )
+            .await?;
+
+        let rpc_slot = result
+            .pointer("/context/slot")
+            .and_then(|v| v.as_u64())
+            .unwrap_or(0);
+        let Some(value) = result.get("value").filter(|v| !v.is_null()) else {
+            return Ok(None);
+        };
+
+        let owner = value.get("owner").and_then(|v| v.as_str()).ok_or_else(|| {
+            SettlementError::Rpc("RoyaltyReceipt account missing owner field".into())
+        })?;
+        if owner != self.program_id.to_string() {
+            return Err(SettlementError::Rpc(format!(
+                "RoyaltyReceipt PDA {receipt_pda} owned by unexpected program {owner}"
+            )));
+        }
+
+        let encoded = value
+            .pointer("/data/0")
+            .and_then(|v| v.as_str())
+            .ok_or_else(|| {
+                SettlementError::Rpc("RoyaltyReceipt account missing base64 data".into())
+            })?;
+        let raw_bytes = base64::engine::general_purpose::STANDARD
+            .decode(encoded)
+            .map_err(|e| {
+                SettlementError::Rpc(format!("invalid base64 RoyaltyReceipt account data: {e}"))
+            })?;
+
+        let receipt: OnChainRoyaltyReceiptAccount =
+            decode_anchor_account(&raw_bytes, "RoyaltyReceipt")?;
+        if receipt.settlement_id != *settlement_id {
+            return Err(SettlementError::Rpc(
+                "decoded RoyaltyReceipt.settlement_id does not match requested settlement_id"
+                    .into(),
+            ));
+        }
+        if receipt.bump != expected_bump {
+            return Err(SettlementError::Rpc(format!(
+                "decoded RoyaltyReceipt.bump {} does not match expected PDA bump {expected_bump}",
+                receipt.bump
+            )));
+        }
+
+        Ok(Some((receipt_pda, receipt, rpc_slot)))
+    }
+}
+
+#[async_trait]
+impl SolanaSettlementPort for RpcSolanaSettlement {
+    fn is_enabled(&self) -> bool {
+        true
     }
 
     async fn prepare_anchor_transaction(
@@ -1305,6 +1541,539 @@ impl BridgeSettlementDispatcher {
 }
 
 #[async_trait]
+impl SettlementAnchorPort for BridgeSettlementDispatcher {
+    async fn anchor_and_dispatch(
+        &self,
+        input: AnchorSettlementInput,
+    ) -> Result<AnchorSettlementOutcome, SettlementError> {
+        if input.bridge.is_some() {
+            return Err(SettlementError::BridgeDispatchUnsupported(
+                "server-side cross-chain bridge dispatch is disabled in non-custodial mode".into(),
+            ));
+        }
+        Ok(AnchorSettlementOutcome::none())
+    }
+}
+
+#[derive(Clone)]
+pub struct PgCrossChainReceiptStore {
+    pool: PgPool,
+}
+
+impl PgCrossChainReceiptStore {
+    pub fn new(pool: PgPool) -> Self {
+        Self { pool }
+    }
+
+    pub async fn insert_receipt(&self, receipt: &CrossChainReceipt) -> Result<(), SettlementError> {
+        let amount = i64::try_from(receipt.amount_minor_units).map_err(|_| {
+            SettlementError::InvalidBridgeSpec("amount_minor_units exceeds i64::MAX".into())
+        })?;
+        let inserted = sqlx::query(
+            r#"
+            INSERT INTO cross_chain_receipts (
+                receipt_id, work_id, protocol, status, amount_minor_units,
+                currency, solana_tx_signature, source_tx_hash, recorded_at
+            ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+            ON CONFLICT (receipt_id) DO NOTHING
+            RETURNING receipt_id
+            "#,
+        )
+        .bind(&receipt.receipt_id)
+        .bind(&receipt.work_id)
+        .bind(receipt.protocol.as_db_str())
+        .bind(&receipt.status)
+        .bind(amount)
+        .bind(&receipt.currency)
+        .bind(&receipt.solana_tx_signature)
+        .bind(&receipt.source_tx_hash)
+        .bind(receipt.recorded_at)
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(|e| {
+            SettlementError::DispatchFailed(format!("postgres receipt insert failed: {e}"))
+        })?;
+
+        if inserted.is_none() {
+            return Err(SettlementError::DuplicateReceipt(
+                receipt.receipt_id.clone(),
+            ));
+        }
+        Ok(())
+    }
+
+    pub async fn list_for_work(
+        &self,
+        work_id: &str,
+    ) -> Result<Vec<CrossChainReceipt>, SettlementError> {
+        let rows = sqlx::query(
+            r#"
+            SELECT receipt_id, work_id, protocol, status, amount_minor_units,
+                   currency, solana_tx_signature, source_tx_hash, recorded_at
+            FROM cross_chain_receipts
+            WHERE work_id = $1
+            ORDER BY recorded_at ASC
+            "#,
+        )
+        .bind(work_id)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(|e| {
+            SettlementError::DispatchFailed(format!("postgres receipt query failed: {e}"))
+        })?;
+
+        let mut receipts = Vec::with_capacity(rows.len());
+        for row in rows {
+            let protocol_str: String = row.get("protocol");
+            let Some(protocol) = SettlementProtocol::from_db_str(&protocol_str) else {
+                continue;
+            };
+            let amount_i64: i64 = row.get("amount_minor_units");
+            let amount_minor_units = u64::try_from(amount_i64).unwrap_or(0);
+            receipts.push(CrossChainReceipt {
+                receipt_id: row.get("receipt_id"),
+                work_id: row.get("work_id"),
+                protocol,
+                status: row.get("status"),
+                amount_minor_units,
+                currency: row.get("currency"),
+                solana_tx_signature: row.get("solana_tx_signature"),
+                source_tx_hash: row.get("source_tx_hash"),
+                recorded_at: row.get("recorded_at"),
+            });
+        }
+        Ok(receipts)
+    }
+}
+
+#[async_trait]
+impl RoyaltyReceiptSource for PgCrossChainReceiptStore {
+    async fn receipts_for_work(&self, work_id: &str) -> Vec<CrossChainReceipt> {
+        match self.list_for_work(work_id).await {
+            Ok(receipts) => receipts,
+            Err(err) => {
+                tracing::error!(work_id, error = %err, "Failed to query cross_chain_receipts");
+                Vec::new()
+            }
+        }
+    }
+}
+
+/// PostgreSQL-backed durable CCTP settlement nonce store (`cctp_settlement_nonces`).
+#[derive(Clone)]
+pub struct PgSettlementNonceStore {
+    pool: PgPool,
+}
+
+impl PgSettlementNonceStore {
+    pub fn new(pool: PgPool) -> Self {
+        Self { pool }
+    }
+}
+
+#[async_trait]
+impl SettlementNonceStore for PgSettlementNonceStore {
+    async fn get(&self, nonce: &str) -> Option<CctpSettlementReceipt> {
+        let row = sqlx::query(
+            r#"
+            SELECT deterministic_nonce, work_id, provenance_hash, source_domain,
+                   destination_domain, cctp_nonce, source_tx_hash, message_hash,
+                   attestation_hex, solana_tx_signature, amount_minor_units, settled_at
+            FROM cctp_settlement_nonces
+            WHERE deterministic_nonce = $1 AND status = 'settled'
+            "#,
+        )
+        .bind(nonce)
+        .fetch_optional(&self.pool)
+        .await
+        .ok()??;
+
+        Some(CctpSettlementReceipt {
+            deterministic_nonce: row.get("deterministic_nonce"),
+            work_id: row.try_get::<Option<String>, _>("work_id").ok()??,
+            provenance_hash: row.try_get::<Option<String>, _>("provenance_hash").ok()??,
+            source_domain: u32::try_from(row.try_get::<Option<i64>, _>("source_domain").ok()??)
+                .ok()?,
+            destination_domain: u32::try_from(
+                row.try_get::<Option<i64>, _>("destination_domain").ok()??,
+            )
+            .ok()?,
+            cctp_nonce: u64::try_from(row.try_get::<Option<i64>, _>("cctp_nonce").ok()??).ok()?,
+            source_tx_hash: row.try_get::<Option<String>, _>("source_tx_hash").ok()??,
+            message_hash: row.try_get::<Option<String>, _>("message_hash").ok()??,
+            attestation_hex: row.try_get::<Option<String>, _>("attestation_hex").ok()??,
+            solana_tx_signature: row
+                .try_get::<Option<String>, _>("solana_tx_signature")
+                .ok()??,
+            amount_minor_units: u64::try_from(
+                row.try_get::<Option<i64>, _>("amount_minor_units").ok()??,
+            )
+            .ok()?,
+            settled_at: row
+                .try_get::<Option<DateTime<Utc>>, _>("settled_at")
+                .ok()??,
+        })
+    }
+
+    async fn try_reserve(&self, nonce: &str) -> Result<(), CctpError> {
+        let mut tx = self
+            .pool
+            .begin()
+            .await
+            .map_err(|e| CctpError::Transport(format!("postgres begin failed: {e}")))?;
+
+        let reserved = sqlx::query(
+            r#"
+            INSERT INTO cctp_settlement_nonces (deterministic_nonce, status)
+            VALUES ($1, 'reserved')
+            ON CONFLICT (deterministic_nonce) DO NOTHING
+            RETURNING deterministic_nonce
+            "#,
+        )
+        .bind(nonce)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(|e| CctpError::Transport(format!("postgres reserve nonce failed: {e}")))?;
+
+        tx.commit()
+            .await
+            .map_err(|e| CctpError::Transport(format!("postgres commit failed: {e}")))?;
+
+        if reserved.is_none() {
+            return Err(CctpError::DuplicateNonce {
+                nonce: nonce.to_owned(),
+            });
+        }
+        Ok(())
+    }
+
+    async fn record(&self, receipt: CctpSettlementReceipt) -> Result<(), CctpError> {
+        let amount = i64::try_from(receipt.amount_minor_units)
+            .map_err(|_| CctpError::InvalidRequest("amount_minor_units exceeds i64::MAX".into()))?;
+        let cctp_nonce = i64::try_from(receipt.cctp_nonce)
+            .map_err(|_| CctpError::InvalidRequest("cctp_nonce exceeds i64::MAX".into()))?;
+
+        let mut tx = self
+            .pool
+            .begin()
+            .await
+            .map_err(|e| CctpError::Transport(format!("postgres begin failed: {e}")))?;
+
+        sqlx::query(
+            r#"
+            UPDATE cctp_settlement_nonces
+            SET status = 'settled',
+                work_id = $2,
+                provenance_hash = $3,
+                source_domain = $4,
+                destination_domain = $5,
+                cctp_nonce = $6,
+                source_tx_hash = $7,
+                message_hash = $8,
+                attestation_hex = $9,
+                solana_tx_signature = $10,
+                amount_minor_units = $11,
+                settled_at = $12
+            WHERE deterministic_nonce = $1
+            "#,
+        )
+        .bind(&receipt.deterministic_nonce)
+        .bind(&receipt.work_id)
+        .bind(&receipt.provenance_hash)
+        .bind(i64::from(receipt.source_domain))
+        .bind(i64::from(receipt.destination_domain))
+        .bind(cctp_nonce)
+        .bind(&receipt.source_tx_hash)
+        .bind(&receipt.message_hash)
+        .bind(&receipt.attestation_hex)
+        .bind(&receipt.solana_tx_signature)
+        .bind(amount)
+        .bind(receipt.settled_at)
+        .execute(&mut *tx)
+        .await
+        .map_err(|e| CctpError::Transport(format!("postgres record nonce failed: {e}")))?;
+
+        sqlx::query(
+            r#"
+            INSERT INTO cross_chain_receipts (
+                receipt_id, work_id, protocol, status, amount_minor_units,
+                currency, solana_tx_signature, source_tx_hash, recorded_at
+            ) VALUES ($1, $2, 'circle_cctp', 'settled', $3, 'USDC', $4, $5, $6)
+            ON CONFLICT (receipt_id) DO NOTHING
+            "#,
+        )
+        .bind(&receipt.deterministic_nonce)
+        .bind(&receipt.work_id)
+        .bind(amount)
+        .bind(&receipt.solana_tx_signature)
+        .bind(&receipt.source_tx_hash)
+        .bind(receipt.settled_at)
+        .execute(&mut *tx)
+        .await
+        .map_err(|e| CctpError::Transport(format!("postgres insert cctp receipt failed: {e}")))?;
+
+        tx.commit()
+            .await
+            .map_err(|e| CctpError::Transport(format!("postgres commit failed: {e}")))?;
+
+        Ok(())
+    }
+
+    async fn release(&self, nonce: &str) {
+        let _ = sqlx::query(
+            "DELETE FROM cctp_settlement_nonces WHERE deterministic_nonce = $1 AND status = 'reserved'",
+        )
+        .bind(nonce)
+        .execute(&self.pool)
+        .await;
+    }
+}
+
+/// PostgreSQL-backed durable Wormhole VAA replay guard store (`wormhole_consumed_vaas`).
+#[derive(Clone)]
+pub struct PgVaaReplayStore {
+    pool: PgPool,
+}
+
+impl PgVaaReplayStore {
+    pub fn new(pool: PgPool) -> Self {
+        Self { pool }
+    }
+}
+
+fn ntt_mode_to_db(mode: NttMode) -> &'static str {
+    match mode {
+        NttMode::Locking => "locking",
+        NttMode::Burning => "burning",
+    }
+}
+
+fn ntt_mode_from_db(raw: &str) -> Option<NttMode> {
+    match raw {
+        "locking" => Some(NttMode::Locking),
+        "burning" => Some(NttMode::Burning),
+        _ => None,
+    }
+}
+
+#[async_trait]
+impl VaaReplayStore for PgVaaReplayStore {
+    async fn get(&self, vaa_hash: &str) -> Option<NttSettlementReceipt> {
+        let row = sqlx::query(
+            r#"
+            SELECT deterministic_nonce, vaa_hash, work_id, provenance_hash,
+                   emitter_chain, emitter_address, sequence, amount_minor_units,
+                   recipient, ntt_mode, solana_tx_signature, settled_at
+            FROM wormhole_consumed_vaas
+            WHERE vaa_hash = $1 AND status = 'settled'
+            "#,
+        )
+        .bind(vaa_hash)
+        .fetch_optional(&self.pool)
+        .await
+        .ok()??;
+
+        let mode_str = row.try_get::<Option<String>, _>("ntt_mode").ok()??;
+        Some(NttSettlementReceipt {
+            deterministic_nonce: row
+                .try_get::<Option<String>, _>("deterministic_nonce")
+                .ok()??,
+            vaa_hash: row.get("vaa_hash"),
+            work_id: row.try_get::<Option<String>, _>("work_id").ok()??,
+            provenance_hash: row.try_get::<Option<String>, _>("provenance_hash").ok()??,
+            emitter_chain: u16::try_from(row.try_get::<Option<i32>, _>("emitter_chain").ok()??)
+                .ok()?,
+            emitter_address: row.try_get::<Option<String>, _>("emitter_address").ok()??,
+            sequence: u64::try_from(row.try_get::<Option<i64>, _>("sequence").ok()??).ok()?,
+            amount_minor_units: u64::try_from(
+                row.try_get::<Option<i64>, _>("amount_minor_units").ok()??,
+            )
+            .ok()?,
+            recipient: row.try_get::<Option<String>, _>("recipient").ok()??,
+            mode: ntt_mode_from_db(&mode_str)?,
+            solana_tx_signature: row
+                .try_get::<Option<String>, _>("solana_tx_signature")
+                .ok()??,
+            settled_at: row
+                .try_get::<Option<DateTime<Utc>>, _>("settled_at")
+                .ok()??,
+        })
+    }
+
+    async fn try_reserve(&self, vaa_hash: &str) -> Result<(), WormholeNttError> {
+        let mut tx = self
+            .pool
+            .begin()
+            .await
+            .map_err(|e| WormholeNttError::Transport(format!("postgres begin failed: {e}")))?;
+
+        let reserved = sqlx::query(
+            r#"
+            INSERT INTO wormhole_consumed_vaas (vaa_hash, status)
+            VALUES ($1, 'reserved')
+            ON CONFLICT (vaa_hash) DO NOTHING
+            RETURNING vaa_hash
+            "#,
+        )
+        .bind(vaa_hash)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(|e| WormholeNttError::Transport(format!("postgres reserve vaa failed: {e}")))?;
+
+        tx.commit()
+            .await
+            .map_err(|e| WormholeNttError::Transport(format!("postgres commit failed: {e}")))?;
+
+        if reserved.is_none() {
+            return Err(WormholeNttError::VaaAlreadyConsumed {
+                vaa_hash: vaa_hash.to_owned(),
+            });
+        }
+        Ok(())
+    }
+
+    async fn record(&self, receipt: NttSettlementReceipt) -> Result<(), WormholeNttError> {
+        let amount = i64::try_from(receipt.amount_minor_units).map_err(|_| {
+            WormholeNttError::InvalidRequest("amount_minor_units exceeds i64::MAX".into())
+        })?;
+        let sequence = i64::try_from(receipt.sequence)
+            .map_err(|_| WormholeNttError::InvalidRequest("sequence exceeds i64::MAX".into()))?;
+
+        let mut tx = self
+            .pool
+            .begin()
+            .await
+            .map_err(|e| WormholeNttError::Transport(format!("postgres begin failed: {e}")))?;
+
+        sqlx::query(
+            r#"
+            UPDATE wormhole_consumed_vaas
+            SET status = 'settled',
+                deterministic_nonce = $2,
+                work_id = $3,
+                provenance_hash = $4,
+                emitter_chain = $5,
+                emitter_address = $6,
+                sequence = $7,
+                amount_minor_units = $8,
+                recipient = $9,
+                ntt_mode = $10,
+                solana_tx_signature = $11,
+                settled_at = $12
+            WHERE vaa_hash = $1
+            "#,
+        )
+        .bind(&receipt.vaa_hash)
+        .bind(&receipt.deterministic_nonce)
+        .bind(&receipt.work_id)
+        .bind(&receipt.provenance_hash)
+        .bind(i32::from(receipt.emitter_chain))
+        .bind(&receipt.emitter_address)
+        .bind(sequence)
+        .bind(amount)
+        .bind(&receipt.recipient)
+        .bind(ntt_mode_to_db(receipt.mode))
+        .bind(&receipt.solana_tx_signature)
+        .bind(receipt.settled_at)
+        .execute(&mut *tx)
+        .await
+        .map_err(|e| WormholeNttError::Transport(format!("postgres record vaa failed: {e}")))?;
+
+        sqlx::query(
+            r#"
+            INSERT INTO cross_chain_receipts (
+                receipt_id, work_id, protocol, status, amount_minor_units,
+                currency, solana_tx_signature, source_tx_hash, recorded_at
+            ) VALUES ($1, $2, 'wormhole_ntt', 'settled', $3, 'ARKHE', $4, $5, $6)
+            ON CONFLICT (receipt_id) DO NOTHING
+            "#,
+        )
+        .bind(&receipt.deterministic_nonce)
+        .bind(&receipt.work_id)
+        .bind(amount)
+        .bind(&receipt.solana_tx_signature)
+        .bind(&receipt.vaa_hash)
+        .bind(receipt.settled_at)
+        .execute(&mut *tx)
+        .await
+        .map_err(|e| {
+            WormholeNttError::Transport(format!("postgres insert ntt receipt failed: {e}"))
+        })?;
+
+        tx.commit()
+            .await
+            .map_err(|e| WormholeNttError::Transport(format!("postgres commit failed: {e}")))?;
+
+        Ok(())
+    }
+
+    async fn release(&self, vaa_hash: &str) {
+        let _ = sqlx::query(
+            "DELETE FROM wormhole_consumed_vaas WHERE vaa_hash = $1 AND status = 'reserved'",
+        )
+        .bind(vaa_hash)
+        .execute(&self.pool)
+        .await;
+    }
+}
+
+/// Adapter wiring `circle_gateway::SolanaSettlementPort` to real `RpcSolanaSettlement::settle_royalty`.
+#[derive(Clone)]
+pub struct RpcCctpSolanaPort {
+    rpc: Arc<RpcSolanaSettlement>,
+}
+
+impl RpcCctpSolanaPort {
+    pub fn new(rpc: Arc<RpcSolanaSettlement>) -> Self {
+        Self { rpc }
+    }
+}
+
+#[async_trait]
+impl CctpSolanaSettlementPort for RpcCctpSolanaPort {
+    async fn mint_and_settle(
+        &self,
+        event: &CctpBurnEvent,
+        _attestation_hex: &str,
+        deterministic_nonce: &str,
+    ) -> Result<String, CctpError> {
+        let record_hash = derive_record_hash(&event.provenance_hash)
+            .map_err(|e| CctpError::InvalidRequest(e.to_string()))?;
+        let settlement_id = derive_record_hash(deterministic_nonce)
+            .map_err(|e| CctpError::InvalidRequest(e.to_string()))?;
+        let recipient = Pubkey::from_str(event.mint_recipient.trim()).map_err(|e| {
+            CctpError::InvalidRequest(format!("invalid Solana mint_recipient: {e}"))
+        })?;
+
+        let receipt = self
+            .rpc
+            .settle_royalty(SolanaRoyaltySettlementRequest {
+                record_hash,
+                amount_lamports: event.amount_minor_units,
+                recipient,
+                settlement_id,
+                expiry_slot_window: None,
+            })
+            .await
+            .map_err(|e| CctpError::SolanaDispatch(e.to_string()))?;
+
+        Ok(receipt.tx_signature)
+    }
+}
+
+/// Adapter wiring `wormhole_ntt::SolanaNttPort` to real `RpcSolanaSettlement::settle_royalty`.
+#[derive(Clone)]
+pub struct RpcWormholeSolanaPort {
+    rpc: Arc<RpcSolanaSettlement>,
+}
+
+impl RpcWormholeSolanaPort {
+    pub fn new(rpc: Arc<RpcSolanaSettlement>) -> Self {
+        Self { rpc }
+    }
+}
+
+#[async_trait]
 impl SolanaNttPort for RpcWormholeSolanaPort {
     async fn complete_ntt_settlement(
         &self,
@@ -1347,6 +2116,7 @@ pub struct BridgeRelayerConfig {
 /// Fails closed if an unconfigured bridge protocol is requested.
 #[derive(Clone)]
 pub struct DurableBridgeSettlementDispatcher {
+    #[allow(dead_code)]
     solana_rpc: Option<Arc<RpcSolanaSettlement>>,
     cctp_relayer: Option<CctpRelayer>,
     ntt_relayer: Option<WormholeNttRelayer>,
@@ -1395,6 +2165,7 @@ impl DurableBridgeSettlementDispatcher {
                 Some(WormholeNttRelayer::new(
                     Arc::new(solana_port),
                     Arc::new(vaa_store),
+                    Arc::new(StaticGuardianSetProvider::default()),
                     config.wormhole_trusted_emitters.clone(),
                     quorum,
                 ))
@@ -1896,6 +2667,10 @@ mod tests {
                     bridge_nonce: 1,
                     splits: vec![],
                     ntt_mode: None,
+                    message_hash: None,
+                    message_bytes_hex: None,
+                    raw_vaa_base64: None,
+                    provenance_hash: None,
                 }),
             })
             .await
