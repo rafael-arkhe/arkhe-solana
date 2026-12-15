@@ -107,3 +107,21 @@ Workflows de CI: job `ptbr-guard` em `.github/workflows/ptbr-governance.yml` (fi
 python3 scripts/check_pt_br_locale.py
 node scripts/check-pt-br-localization.mjs
 ```
+
+### Frontend e Formatação JS/TS (`anchor_verify`)
+
+Workflow de CI: job `anchor_verify` em `.github/workflows/ci.yml`. Executa o linter `oxlint` e os testes unitários em `frontend/`, além de verificar com `prettier --check` estritamente os arquivos `.js` e `.ts` alterados no pull request.
+
+```bash
+cd frontend
+npm ci
+npm run lint
+npm test -- --run
+```
+
+Para executar localmente a verificação de formatação Prettier com escopo de diff (equivalente ao gate de pull request):
+
+```bash
+git diff -z --name-only --diff-filter=ACMR origin/main...HEAD -- '*.js' '*.ts' \
+  | xargs -0 -r npx --yes prettier@3.5.3 --check
+```
