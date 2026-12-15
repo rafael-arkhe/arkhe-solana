@@ -7,6 +7,22 @@ use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::sync::Arc;
 use tokio_util::sync::CancellationToken;
 
+fn resolve_bind_addr() -> anyhow::Result<SocketAddr> {
+    let bind_raw = std::env::var("BIND_ADDR").unwrap_or_else(|_| "127.0.0.1".into());
+    let bind_trimmed = bind_raw.trim();
+    if let Ok(sock) = bind_trimmed.parse::<SocketAddr>() {
+        return Ok(sock);
+    }
+    let ip: IpAddr = bind_trimmed
+        .parse()
+        .context("BIND_ADDR must be a valid IP address or IP:PORT")?;
+    let port: u16 = std::env::var("PORT")
+        .unwrap_or_else(|_| "8080".into())
+        .parse()
+        .context("PORT must be u16")?;
+    Ok(SocketAddr::from((ip, port)))
+}
+
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     tracing_subscriber::fmt()
@@ -15,6 +31,16 @@ async fn main() -> anyhow::Result<()> {
                 .unwrap_or_else(|_| "info,arkhe_provenance_mcp=info".into()),
         )
         .init();
+
+    // Fail closed at startup if JWT verification configuration is missing or invalid.
+    let auth_config = JwtAuthConfig::from_env().context(
+        "JWT authentication configuration is required; refusing to start unauthenticated",
+    )?;
+    let authenticator = Arc::new(
+        JwtAuthenticator::from_config_async(auth_config)
+            .await
+            .context("failed to initialize JWT authenticator")?,
+    );
 
     let database_url = std::env::var("DATABASE_URL").context("DATABASE_URL is required")?;
     let preflight_url =

@@ -1,3 +1,4 @@
+use arkhe_provenance_mcp::auth::AuthenticatedTenant;
 use arkhe_provenance_mcp::metering::{ExistingUsage, MeteringError, UsageEvent, UsageLedgerPort};
 use arkhe_provenance_mcp::preflight::{
     PreflightCheck, PreflightError, PreflightEvidence, PreflightPort, PreflightRequest,
@@ -147,7 +148,7 @@ impl PreflightPort for FakePreflight {
 
 fn request(creator_wallet: Option<String>) -> VerifyProvenanceRequest {
     VerifyProvenanceRequest {
-        tenant_id: "integration-tenant".into(),
+        tenant_id: None,
         idempotency_key: "integration-idem".into(),
         report: serde_json::json!({"content_hash": "a".repeat(64)}),
         mode: "release".into(),

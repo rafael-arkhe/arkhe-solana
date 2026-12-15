@@ -13,6 +13,7 @@ use crate::{
     },
     tools::provenance::{ProvenanceService, VerifyProvenanceRequest},
 };
+use axum::{middleware, routing::get, Router};
 use chrono::Utc;
 use http::request::Parts;
 use rmcp::{
@@ -28,6 +29,7 @@ use std::fmt;
 use std::str::FromStr;
 use std::sync::Arc;
 use std::time::Instant;
+use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
 const DEFAULT_SOLANA_PROGRAM_ID: &str = "ArkheVerify11111111111111111111111111111111";
@@ -39,6 +41,9 @@ pub struct RuntimeEvidenceLookupArgs {
     /// Optional object kind to also fetch via `GET /v1/objects/{kind}/{digest}`.
     #[serde(default)]
     pub object_kind: Option<String>,
+    /// Optional caller-generated idempotency key for metering this lookup.
+    #[serde(default)]
+    pub idempotency_key: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
@@ -348,6 +353,63 @@ impl ArkheMcp {
     }
 }
 
+/// Builds the Axum router with unauthenticated `/health` and JWT-protected `/mcp`.
+pub fn build_router(
+    shared: ArkheMcp,
+    authenticator: Arc<JwtAuthenticator>,
+    cancellation: CancellationToken,
+) -> Router {
+    let config = StreamableHttpServerConfig::default()
+        .with_legacy_session_mode(false)
+        .with_json_response(true)
+        .with_cancellation_token(cancellation);
+
+    let service = StreamableHttpService::new(
+        move || Ok(shared.clone()),
+        LocalSessionManager::default().into(),
+        config,
+    );
+
+    let mcp_router =
+        Router::new()
+            .nest_service("/mcp", service)
+            .route_layer(middleware::from_fn_with_state(
+                authenticator,
+                jwt_auth_middleware,
+            ));
+
+    Router::new()
+        .route("/health", get(|| async { "ok" }))
+        .merge(mcp_router)
+}
+
+fn extract_authenticated_tenant(
+    ctx: &RequestContext<RoleServer>,
+) -> Result<AuthenticatedTenant, rmcp::ErrorData> {
+    let parts = ctx
+        .extensions
+        .get::<axum::http::request::Parts>()
+        .ok_or_else(|| {
+            rmcp::ErrorData::new(
+                rmcp::model::ErrorCode(0),
+                "unauthorized: missing HTTP request context".to_owned(),
+                None,
+            )
+        })?;
+    parts
+        .extensions
+        .get::<AuthenticatedTenant>()
+        .cloned()
+        .filter(|auth| !auth.tenant_id.trim().is_empty())
+        .ok_or_else(|| {
+            rmcp::ErrorData::new(
+                rmcp::model::ErrorCode(0),
+                "unauthorized: missing verified tenant identity".to_owned(),
+                None,
+            )
+        })
+}
+
 #[tool_router(server_handler)]
 impl ArkheMcp {
     #[tool(
@@ -534,9 +596,43 @@ impl ArkheMcp {
             "tenant_id": verified_tenant,
             "envelope": envelope,
             "object": object,
-        });
+        })
+        .to_string();
+
+        let event = UsageEvent {
+            request_id,
+            idempotency_key,
+            request_digest,
+            tenant_id: auth.tenant_id,
+            tool: "get_runtime_evidence".to_owned(),
+            tool_version: env!("CARGO_PKG_VERSION").to_owned(),
+            price_book_version: self.config.price_book_version.clone(),
+            pricing_rule_id: "runtime-evidence-read".to_owned(),
+            started_at,
+            duration_ms: started.elapsed().as_millis().try_into().unwrap_or(i64::MAX),
+            bytes_in: req_bytes.len() as i64,
+            bytes_out: payload.len() as i64,
+            execution_status: "completed".to_owned(),
+            domain_outcome: "FOUND".to_owned(),
+            verification_level: None,
+            estimated_cost_usd: None,
+            billable_units: 1,
+            billable_amount_usd: Decimal::ZERO,
+            evidence_hash: Some(normalized_digest.clone()),
+            metadata: serde_json::json!({
+                "runtime_evidence_digest": normalized_digest,
+                "object_kind": req.object_kind,
+            }),
+        };
+
+        // Fail-closed metering before returning runtime evidence.
+        self.usage
+            .append(event)
+            .await
+            .map_err(|e| rmcp::ErrorData::new(rmcp::model::ErrorCode(0), e.to_string(), None))?;
+
         Ok(rmcp::model::CallToolResult::success(vec![
-            rmcp::model::ContentBlock::text(payload.to_string()),
+            rmcp::model::ContentBlock::text(payload),
         ]))
     }
 }
