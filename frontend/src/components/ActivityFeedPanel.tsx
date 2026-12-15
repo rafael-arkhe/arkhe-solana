@@ -1,3 +1,4 @@
+import { useState } from 'react';
 import {
   CheckCircle2,
   ExternalLink,
@@ -31,6 +32,8 @@ export function ActivityFeedPanel() {
     refreshTelemetry,
     isLoadingWorks,
   } = useSolanaWorkspace();
+  const { t } = useSolanaCopy();
+  const [showTechnicalDetails, setShowTechnicalDetails] = useState(false);
 
   const isDemo = mode === 'demo';
 
@@ -49,7 +52,7 @@ export function ActivityFeedPanel() {
         : 'bg-tertiary animate-pulse';
 
   const healthText = isDemo
-    ? 'Modo Demo Offline · RPC pausado'
+    ? t('activity.demoHealthText')
     : telemetry.status === 'online' && telemetry.latencyMs !== null
       ? `${networkOption.shortLabel} RPC · ${telemetry.latencyMs}ms`
       : telemetry.status === 'error'
@@ -61,17 +64,22 @@ export function ActivityFeedPanel() {
       {/* Panel Header */}
       <div className="px-5 py-4 border-b border-outline-variant flex items-center justify-between gap-2">
         <div className="flex items-center gap-2 min-w-0">
-          <Zap className={`w-4 h-4 shrink-0 ${isDemo ? 'text-amber-300' : 'text-primary'}`} />
+          <Zap
+            className={`w-4 h-4 shrink-0 ${isDemo ? 'text-amber-300' : 'text-primary'}`}
+            aria-hidden="true"
+          />
           <h2 className="font-headline-sm text-base font-semibold text-on-surface truncate">
-            Atividade Anchor &amp; RPC
+            {t('activity.title')}
           </h2>
         </div>
         {isDemo ? (
           <span className="w-2 h-2 rounded-full bg-amber-400 shrink-0" title="Modo Demo Offline" />
         ) : (
-          <span className="font-code-sm text-xs text-on-surface-variant shrink-0">
-            Anchor v0.30
-          </span>
+          showTechnicalDetails && (
+            <span className="font-code-sm text-xs text-on-surface-variant shrink-0">
+              Anchor v0.30
+            </span>
+          )
         )}
       </div>
 
@@ -79,32 +87,26 @@ export function ActivityFeedPanel() {
       <div
         role="log"
         aria-live="polite"
-        aria-label="Registro de transações Anchor e RPC"
+        aria-label={t('activity.ariaLabel')}
         className="divide-y divide-outline-variant/60 max-h-[520px] overflow-y-auto custom-scrollbar"
       >
         {activities.length === 0 ? (
-          <div className="p-6 text-center">
-            <p className="text-sm text-on-surface-variant">
-              {isDemo
-                ? 'Nenhum evento local registrado no modo demonstração.'
-                : 'Nenhuma transação Anchor enviada nesta sessão.'}
-            </p>
-            <p className="text-xs text-outline mt-1">
-              Execute <code className="font-code-sm text-primary">anchorMemo</code> (SPL Memo),{' '}
-              <code className="font-code-sm text-tertiary">postMmrRoot</code> ou{' '}
-              <code className="font-code-sm text-secondary">settleRoyalty</code> para acompanhar
-              {isDemo ? ' simulações locais aqui.' : ' confirmações on-chain aqui.'}
+          <div className="px-6 py-12 text-center flex flex-col items-center justify-center">
+            <p className="text-xs sm:text-sm text-on-surface-variant leading-relaxed max-w-[280px]">
+              {isDemo ? t('activity.emptyDemo') : t('activity.emptyLive')}
             </p>
           </div>
         ) : (
           activities.map((item) => {
             const statusLabel = item.isDemo
-              ? 'Simulado'
+              ? t('activity.statusSimulated')
               : item.status === 'confirmed'
-                ? 'Confirmado'
+                ? t('activity.statusConfirmed')
                 : item.status === 'pending'
-                  ? 'Pendente'
-                  : 'Falhou';
+                  ? t('activity.statusPending')
+                  : t('activity.statusError');
+
+            const plainTitle = getInstructionPlainLabel(item.instruction);
 
             return (
               <div
@@ -118,14 +120,18 @@ export function ActivityFeedPanel() {
                         className={`w-4 h-4 shrink-0 ${
                           item.isDemo ? 'text-amber-300' : 'text-secondary-fixed'
                         }`}
+                        aria-hidden="true"
                       />
                     )}
                     {item.status === 'pending' && (
-                      <Loader2 className="w-4 h-4 text-tertiary animate-spin shrink-0" />
+                      <Loader2
+                        className="w-4 h-4 text-tertiary animate-spin shrink-0"
+                        aria-hidden="true"
+                      />
                     )}
                     {item.status === 'error' && <XCircle className="w-4 h-4 text-error shrink-0" />}
                     <span
-                      className={`font-code-md text-sm font-medium truncate ${
+                      className={`text-sm font-medium truncate ${
                         item.status === 'error'
                           ? 'text-error'
                           : item.instruction === 'settleRoyalty' && item.status === 'confirmed'
@@ -135,7 +141,7 @@ export function ActivityFeedPanel() {
                               : 'text-on-surface'
                       }`}
                     >
-                      {item.instruction} · {statusLabel}
+                      {plainTitle} · {statusLabel}
                     </span>
                   </div>
                   <span className="font-code-sm text-xs tabular-nums text-on-surface-variant shrink-0">
@@ -148,6 +154,26 @@ export function ActivityFeedPanel() {
                 <p className="mt-1.5 pl-6 text-xs text-on-surface-variant break-words">
                   {item.summary}
                 </p>
+
+                {showTechnicalDetails && (
+                  <div
+                    data-testid="activity-technical-meta"
+                    className="mt-2 ml-6 px-2.5 py-1.5 rounded-md bg-surface-container border border-outline-variant/60 flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] font-code-sm text-on-surface-variant"
+                  >
+                    <span>
+                      {t('activity.instructionLabel')}{' '}
+                      <code className="text-primary">{item.instruction}</code>
+                    </span>
+                    {item.amountLamports && (
+                      <span>
+                        {t('activity.lamportsLabel')}{' '}
+                        <code className="text-secondary-fixed tabular-nums">
+                          {BigInt(item.amountLamports).toLocaleString('pt-BR')} lamports
+                        </code>
+                      </span>
+                    )}
+                  </div>
+                )}
 
                 {item.status === 'confirmed' && item.signature && (
                   <div className="mt-2.5 pl-6 flex flex-wrap items-center justify-between gap-2">
@@ -170,7 +196,7 @@ export function ActivityFeedPanel() {
                           className="inline-flex items-center gap-1 text-xs font-medium text-tertiary hover:underline"
                         >
                           <span>Solana Explorer</span>
-                          <ExternalLink className="w-3.5 h-3.5" />
+                          <ExternalLink className="w-3.5 h-3.5" aria-hidden="true" />
                         </a>
                       </div>
                     )}
@@ -189,7 +215,7 @@ export function ActivityFeedPanel() {
                         className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-surface-container border border-error hover:border-on-error-container text-xs font-medium text-error transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-tertiary focus-visible:ring-offset-2 focus-visible:ring-offset-surface-container-low"
                       >
                         <RotateCcw className="w-3.5 h-3.5" aria-hidden="true" />
-                        <span>Tentar novamente</span>
+                        <span>{t('activity.retryButton')}</span>
                       </button>
                     )}
                   </div>
@@ -200,16 +226,37 @@ export function ActivityFeedPanel() {
         )}
       </div>
 
-      {/* Compact RPC Health Footer */}
+      {/* Compact RPC Health & Technical Details Footer */}
       <div
         data-testid="activity-rpc-footer"
-        className="px-5 py-3.5 bg-surface-container border-t border-outline-variant flex items-center justify-between gap-3 mt-auto"
+        className="px-5 py-3.5 bg-surface-container border-t border-outline-variant flex flex-col gap-3 mt-auto"
       >
-        <div role="status" aria-live="polite" className="flex items-center gap-2 min-w-0">
-          <span className={`w-2 h-2 rounded-full shrink-0 ${healthDotClass}`} aria-hidden="true" />
-          <span className="font-code-sm text-xs tabular-nums text-on-surface-variant truncate">
-            {healthText}
-          </span>
+        <div className="flex items-center justify-between gap-3">
+          <div role="status" aria-live="polite" className="flex items-center gap-2 min-w-0">
+            <span className={`w-2 h-2 rounded-full shrink-0 ${healthDotClass}`} aria-hidden="true" />
+            <span className="font-code-sm text-xs tabular-nums text-on-surface-variant truncate">
+              {healthText}
+            </span>
+          </div>
+          {isDemo ? (
+            <PauseCircle
+              className="w-4 h-4 text-on-surface-variant shrink-0"
+              aria-label="RPC pausado"
+            />
+          ) : (
+            <button
+              type="button"
+              onClick={handleRefreshAll}
+              disabled={isLoadingWorks}
+              className="px-3 py-1.5 rounded-lg bg-surface-container-low border border-outline-interactive hover:border-outline text-on-surface text-xs font-medium transition-colors duration-150 flex items-center gap-1.5 shrink-0 disabled:opacity-60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-tertiary focus-visible:ring-offset-2 focus-visible:ring-offset-surface-container"
+            >
+              <RefreshCw
+                className={`w-3.5 h-3.5 ${isLoadingWorks ? 'animate-spin' : ''}`}
+                aria-hidden="true"
+              />
+              <span>{t('activity.refreshAccounts')}</span>
+            </button>
+          )}
         </div>
         {isDemo ? (
           <PauseCircle
@@ -218,10 +265,16 @@ export function ActivityFeedPanel() {
           />
         ) : (
           <button
+            id="activity-technical-details-toggle"
             type="button"
-            onClick={handleRefreshAll}
-            disabled={isLoadingWorks}
-            className="px-3 py-1.5 rounded-lg bg-surface-container-low border border-outline-interactive hover:border-outline text-on-surface text-xs font-medium transition-colors duration-150 flex items-center gap-1.5 shrink-0 disabled:opacity-60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-tertiary focus-visible:ring-offset-2 focus-visible:ring-offset-surface-container"
+            role="switch"
+            aria-checked={showTechnicalDetails}
+            onClick={() => setShowTechnicalDetails((prev) => !prev)}
+            className={`relative inline-flex h-5 w-9 shrink-0 cursor-pointer items-center rounded-full border transition-colors duration-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-tertiary focus-visible:ring-offset-2 focus-visible:ring-offset-surface-container ${
+              showTechnicalDetails
+                ? 'bg-[#7c3aed] border-[#7c3aed]'
+                : 'bg-surface-container-low border-outline-interactive'
+            }`}
           >
             <RefreshCw
               className={`w-3.5 h-3.5 ${isLoadingWorks ? 'animate-spin' : ''}`}
@@ -229,7 +282,7 @@ export function ActivityFeedPanel() {
             />
             <span>Atualizar Contas</span>
           </button>
-        )}
+        </div>
       </div>
     </aside>
   );

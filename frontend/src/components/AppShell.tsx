@@ -40,6 +40,7 @@ export function AppShell({ defaultMobileNavOpen = false }: AppShellProps = {}) {
   } = useSolanaWorkspace();
   const { connected } = useWallet();
   const location = useLocation();
+  const navigate = useNavigate();
   const [mobileNavOpen, setMobileNavOpen] = useState(defaultMobileNavOpen);
   const [prevPathname, setPrevPathname] = useState(location.pathname);
   const mainRef = useRef<HTMLElement>(null);
@@ -79,8 +80,24 @@ export function AppShell({ defaultMobileNavOpen = false }: AppShellProps = {}) {
     };
   }, [mobileNavOpen]);
 
+  useEffect(() => {
+    const currentUrl = `${location.pathname}${location.search}${location.hash}`;
+    const explicitMode = parseExplicitWorkspaceModeFromSearch(location.search);
+    if (mode === 'demo' && explicitMode === null) {
+      const nextUrl = buildUrlWithWorkspaceMode(currentUrl, 'demo');
+      if (nextUrl !== currentUrl) {
+        void navigate(nextUrl, { replace: true });
+      }
+    }
+  }, [mode, location.pathname, location.search, location.hash, navigate]);
+
   const handleSelectMode = (nextMode: WorkspaceMode) => {
     setMode(nextMode);
+    const currentUrl = `${location.pathname}${location.search}${location.hash}`;
+    const nextUrl = buildUrlWithWorkspaceMode(currentUrl, nextMode);
+    if (nextUrl !== currentUrl) {
+      void navigate(nextUrl, { replace: true });
+    }
   };
 
   const statusDotClass =
