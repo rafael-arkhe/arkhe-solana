@@ -114,7 +114,7 @@ export function AppShell({ defaultMobileNavOpen = false }: AppShellProps = {}) {
         ? 'RPC Indisponível'
         : 'Conectando...';
 
-  const routeTarget = (to: string) => (isDemo ? `${to}?mode=demo` : to);
+  const routeTarget = (to: string) => buildUrlWithWorkspaceMode(to, isDemo ? 'demo' : 'live');
 
   return (
     <div className="dot-matrix text-on-surface min-h-screen antialiased selection:bg-primary-container selection:text-on-primary-container">

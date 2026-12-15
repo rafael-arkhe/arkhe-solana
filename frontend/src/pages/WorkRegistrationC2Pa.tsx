@@ -298,11 +298,11 @@ export default function WorkRegistrationC2Pa() {
                   0x{hashHex}
                 </div>
                 <div className="text-xs text-on-surface-variant flex flex-wrap items-center gap-x-2 gap-y-1">
-                  <span>Programa SPL Memo:</span>
+                  <span>Programa de registro:</span>
                   <code className="font-code-sm text-on-surface break-all">
                     {SPL_MEMO_PROGRAM_ID.toBase58()}
                   </code>
-                  <span className="text-secondary-fixed">· 0 lamports de rent PDA</span>
+                  <span className="text-secondary-fixed">· sem custo adicional de armazenamento</span>
                 </div>
               </div>
             </StatusBanner>

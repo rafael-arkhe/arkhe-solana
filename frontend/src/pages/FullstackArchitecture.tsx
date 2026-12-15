@@ -174,27 +174,27 @@ export default function FullstackArchitecture() {
               Fluxos interativos disponíveis:
             </p>
             <div className="flex flex-wrap gap-2">
-              <Link
+              <WorkspaceLink
                 to="/registration"
                 className="px-3 py-2 rounded-lg bg-surface-container border border-outline-variant hover:border-primary text-xs text-on-surface inline-flex items-center gap-1.5 transition-colors"
               >
                 <span>Registrar Obra</span>
                 <ArrowRight className="w-3.5 h-3.5 text-primary" />
-              </Link>
-              <Link
+              </WorkspaceLink>
+              <WorkspaceLink
                 to="/wormgraph"
                 className="px-3 py-2 rounded-lg bg-surface-container border border-outline-variant hover:border-tertiary text-xs text-on-surface inline-flex items-center gap-1.5 transition-colors"
               >
                 <span>Explorar WormGraph</span>
                 <ArrowRight className="w-3.5 h-3.5 text-tertiary" />
-              </Link>
-              <Link
+              </WorkspaceLink>
+              <WorkspaceLink
                 to="/benchmark"
                 className="px-3 py-2 rounded-lg bg-surface-container border border-outline-variant hover:border-secondary-fixed text-xs text-on-surface inline-flex items-center gap-1.5 transition-colors"
               >
                 <span>Benchmark BLAKE3</span>
                 <ArrowRight className="w-3.5 h-3.5 text-secondary-fixed" />
-              </Link>
+              </WorkspaceLink>
             </div>
           </div>
         </div>

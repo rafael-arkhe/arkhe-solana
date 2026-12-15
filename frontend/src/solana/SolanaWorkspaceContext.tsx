@@ -136,7 +136,9 @@ export function SolanaWorkspaceProvider({
   network,
   setNetwork,
   children,
-}: SolanaWorkspaceProviderProps) {
+  routerLocation,
+  routerNavigate,
+}: SolanaWorkspaceProviderInnerProps) {
   const { connection } = useConnection();
   const { publicKey, sendTransaction } = useWallet();
   const inRouter = useInRouterContext();
@@ -174,13 +176,6 @@ export function SolanaWorkspaceProvider({
   const setMode = useCallback((nextMode: WorkspaceMode) => {
     writeSessionWorkspaceMode(nextMode);
     setModeState(nextMode);
-    if (typeof window !== 'undefined') {
-      const nextUrl = buildUrlWithWorkspaceMode(window.location.href, nextMode);
-      const currentUrl = `${window.location.pathname}${window.location.search}${window.location.hash}`;
-      if (nextUrl !== currentUrl) {
-        window.history.replaceState(window.history.state, '', nextUrl);
-      }
-    }
     if (nextMode === 'live') {
       setLiveTelemetry((prev) => ({
         ...prev,
@@ -537,6 +532,26 @@ export function SolanaWorkspaceProvider({
   return (
     <SolanaWorkspaceContext.Provider value={value}>{children}</SolanaWorkspaceContext.Provider>
   );
+}
+
+function RouterAwareSolanaWorkspaceProvider(props: SolanaWorkspaceProviderProps) {
+  const routerLocation = useLocation();
+  const routerNavigate = useNavigate();
+  return (
+    <SolanaWorkspaceProviderInner
+      {...props}
+      routerLocation={routerLocation}
+      routerNavigate={routerNavigate}
+    />
+  );
+}
+
+export function SolanaWorkspaceProvider(props: SolanaWorkspaceProviderProps) {
+  const inRouter = useInRouterContext();
+  if (inRouter) {
+    return <RouterAwareSolanaWorkspaceProvider {...props} />;
+  }
+  return <SolanaWorkspaceProviderInner {...props} />;
 }
 
 export function useSolanaWorkspace(): SolanaWorkspaceContextValue {

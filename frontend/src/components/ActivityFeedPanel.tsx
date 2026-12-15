@@ -12,6 +12,16 @@ import {
 import { getSolanaExplorerUrl, truncateAddress } from '../solana/config';
 import { useSolanaWorkspace } from '../solana/SolanaWorkspaceContext';
 
+const INSTRUCTION_LABELS: Record<AnchorInstructionName, string> = {
+  anchorMemo: 'Registro de Obra',
+  anchorRecord: 'Registro de Obra',
+  initializeCheckpoint: 'Inicialização de Checkpoint',
+  proposeAuthority: 'Proposta de Autoridade',
+  acceptAuthority: 'Aceite de Autoridade',
+  postMmrRoot: 'Atualização de Checkpoint MMR',
+  settleRoyalty: 'Liquidação de Royalty',
+};
+
 function formatRelativeTime(timestamp: number): string {
   const diffSec = Math.max(0, Math.floor((Date.now() - timestamp) / 1000));
   if (diffSec < 5) return 'agora';
