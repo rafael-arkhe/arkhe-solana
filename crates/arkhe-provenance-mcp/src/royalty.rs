@@ -35,7 +35,14 @@ pub struct OnChainSettlementView {
     pub account_address: String,
     pub state: String,
     pub currency: Option<String>,
-    pub tx_signature: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub authority: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub metadata_uri: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub anchored_at_slot: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tx_signature: Option<String>,
     pub slot: u64,
 }
 
@@ -45,6 +52,9 @@ impl From<OnChainRoyaltyAccount> for OnChainSettlementView {
             account_address: value.account_address,
             state: value.state,
             currency: value.currency,
+            authority: value.authority,
+            metadata_uri: value.metadata_uri,
+            anchored_at_slot: value.anchored_at_slot,
             tx_signature: value.tx_signature,
             slot: value.slot,
         }
