@@ -3,8 +3,7 @@
 use crate::program::ArkheVerify;
 use anchor_lang::prelude::*;
 use anchor_lang::solana_program::{
-    blake3 as solana_blake3, ed25519_program, instruction::Instruction,
-    sysvar::instructions as sysvar_instructions,
+    blake3, ed25519_program, instruction::Instruction, sysvar::instructions as sysvar_instructions,
 };
 use anchor_lang::system_program;
 
@@ -33,155 +32,158 @@ pub const ROYALTY_VOUCHER_MESSAGE_LEN: usize = 160;
 /// Minimum length of an Ed25519SigVerify precompile instruction header (2-byte header + 14-byte offsets).
 const ED25519_HEADER_LEN: usize = 16;
 
-/// Domain separation tag for `AKG-MMR-v2` leaf nodes (`BLAKE3(0x00 || leaf)`).
-pub const MMR_V2_DOMAIN_LEAF: u8 = 0x00;
+/// Profundidade máxima permitida de prova de inclusão `AKG-MMR-v2` on-chain
+/// (limita o orçamento de computação Solana e suporta até 2^32 folhas).
+pub const MAX_MMR_PROOF_DEPTH: usize = 32;
 
-/// Domain separation tag for `AKG-MMR-v2` internal nodes (`BLAKE3(0x01 || left || right)`).
-pub const MMR_V2_DOMAIN_NODE: u8 = 0x01;
+/// Número máximo de picos auxiliares permitidos na verificação `AKG-MMR-v2` on-chain.
+pub const MAX_MMR_PEAKS: usize = 32;
 
-/// Domain separation tag for `AKG-MMR-v2` right-to-left peak bagging
-/// (`BLAKE3(0x02 || total_leaves_u64_le || right_acc || left_peak)`).
-pub const MMR_V2_DOMAIN_BAG: u8 = 0x02;
+/// Separador de domínio de folha `AKG-MMR-v2`: `BLAKE3(0x00 || leaf)`.
+const MMR_DOMAIN_LEAF: [u8; 1] = [0x00];
+/// Separador de domínio de nó interno `AKG-MMR-v2`: `BLAKE3(0x01 || left || right)`.
+const MMR_DOMAIN_NODE: [u8; 1] = [0x01];
+/// Separador de domínio de empacotamento de picos `AKG-MMR-v2`:
+/// `BLAKE3(0x02 || total_leaves_le || right_acc || left_peak)`.
+const MMR_DOMAIN_BAG: [u8; 1] = [0x02];
 
-/// Maximum number of hashes accepted in an `AKG-MMR-v2` inclusion proof (O(log N) bound for u64).
-pub const MAX_MMR_PROOF_HASHES: usize = 128;
-
-/// Computes `AKG-MMR-v2` `LeafHash = BLAKE3(0x00 || leaf)` via Solana's `blake3` syscall.
-pub fn mmr_v2_leaf_hash(leaf: &[u8]) -> [u8; 32] {
-    solana_blake3::hashv(&[&[MMR_V2_DOMAIN_LEAF], leaf]).to_bytes()
+/// Prova de inclusão `AKG-MMR-v2` serializada para verificação on-chain via syscall nativa `blake3`.
+#[derive(AnchorSerialize, AnchorDeserialize, Clone, Debug, PartialEq, Eq)]
+pub struct MmrInclusionProofArgs {
+    /// Índice baseado em zero da folha na MMR.
+    pub leaf_index: u64,
+    /// Total de folhas na MMR no momento do checkpoint.
+    pub total_leaves: u64,
+    /// Nós irmãos da folha até o pico da sua montanha (de baixo para cima).
+    pub siblings: Vec<[u8; 32]>,
+    /// Picos das montanhas à esquerda da montanha alvo (da maior para a menor).
+    pub left_peaks: Vec<[u8; 32]>,
+    /// Picos das montanhas à direita da montanha alvo (da maior para a menor).
+    pub right_peaks: Vec<[u8; 32]>,
 }
 
-/// Computes `AKG-MMR-v2` `NodeHash = BLAKE3(0x01 || left || right)` via Solana's `blake3` syscall.
-pub fn mmr_v2_node_hash(left: &[u8; 32], right: &[u8; 32]) -> [u8; 32] {
-    solana_blake3::hashv(&[&[MMR_V2_DOMAIN_NODE], left, right]).to_bytes()
+/// Calcula `LeafHash = BLAKE3(0x00 || leaf)` usando a syscall nativa `blake3` da Solana.
+#[inline]
+pub fn mmr_leaf_hash(leaf: &[u8; 32]) -> [u8; 32] {
+    blake3::hashv(&[&MMR_DOMAIN_LEAF, leaf]).to_bytes()
 }
 
-/// Computes `AKG-MMR-v2` `BagHash = BLAKE3(0x02 || total_leaves_u64_le || right_acc || left_peak)`
-/// via Solana's `blake3` syscall.
-pub fn mmr_v2_bag_hash(total_leaves: u64, right_acc: &[u8; 32], left_peak: &[u8; 32]) -> [u8; 32] {
+/// Calcula `NodeHash = BLAKE3(0x01 || left || right)` usando a syscall nativa `blake3` da Solana.
+#[inline]
+pub fn mmr_node_hash(left: &[u8; 32], right: &[u8; 32]) -> [u8; 32] {
+    blake3::hashv(&[&MMR_DOMAIN_NODE, left, right]).to_bytes()
+}
+
+/// Calcula `BagHash = BLAKE3(0x02 || total_leaves_le || right_acc || left_peak)` usando a syscall nativa `blake3`.
+#[inline]
+pub fn mmr_bag_hash(total_leaves: u64, right_acc: &[u8; 32], left_peak: &[u8; 32]) -> [u8; 32] {
     let total_le = total_leaves.to_le_bytes();
-    solana_blake3::hashv(&[&[MMR_V2_DOMAIN_BAG], &total_le, right_acc, left_peak]).to_bytes()
+    blake3::hashv(&[&MMR_DOMAIN_BAG, &total_le, right_acc, left_peak]).to_bytes()
 }
 
-/// Bags `AKG-MMR-v2` peaks right-to-left over peaks ordered left-to-right (largest to smallest).
-pub fn mmr_v2_bag_peaks(total_leaves: u64, peaks: &[[u8; 32]]) -> [u8; 32] {
-    match peaks.len() {
-        0 => solana_blake3::hashv(&[b""]).to_bytes(),
-        1 => peaks[0],
-        _ => {
-            let mut acc = *peaks.last().expect("peaks non-empty");
-            for left_peak in peaks[..peaks.len() - 1].iter().rev() {
-                acc = mmr_v2_bag_hash(total_leaves, &acc, left_peak);
-            }
-            acc
-        }
-    }
-}
-
-/// Computes the deterministic mountain layout `(start_leaf_index, leaf_count, height)` for `total_leaves`
-/// ordered left-to-right from largest mountain to smallest.
-pub fn mmr_v2_mountain_layout(total_leaves: u64) -> Vec<(u64, u64, u32)> {
-    let mut layout = Vec::new();
-    let mut offset = 0u64;
-    for bit in (0..64u32).rev() {
-        let size = 1u64 << bit;
-        if (total_leaves & size) != 0 {
-            layout.push((offset, size, bit));
-            offset += size;
-        }
-    }
-    layout
-}
-
-/// Self-contained `AKG-MMR-v2` inclusion proof verifier using Solana's native `blake3` syscall.
-///
-/// Validates `leaf` at `leaf_index` in a tree of `total_leaves` against `expected_root` without
-/// depending on the `arkhe` Cargo workspace.
-pub fn verify_mmr_inclusion_v2(
-    leaf: &[u8],
-    leaf_index: u64,
-    total_leaves: u64,
-    hashes: &[[u8; 32]],
-    directions: &[String],
+/// Verifica estritamente uma prova de inclusão `AKG-MMR-v2` para `leaf` contra `expected_root`
+/// com profundidade e número de picos limitados (`MAX_MMR_PROOF_DEPTH`, `MAX_MMR_PEAKS`).
+pub fn verify_akg_mmr_v2_inclusion(
+    leaf: &[u8; 32],
+    proof: &MmrInclusionProofArgs,
     expected_root: &[u8; 32],
 ) -> Result<()> {
     require!(*expected_root != [0u8; 32], ArkheError::InvalidMmrRoot);
-    require!(total_leaves > 0, ArkheError::InvalidLeafCount);
-    require!(leaf_index < total_leaves, ArkheError::MmrIndexOutOfBounds);
+    require!(proof.total_leaves > 0, ArkheError::InvalidLeafCount);
     require!(
-        hashes.len() <= MAX_MMR_PROOF_HASHES && directions.len() <= MAX_MMR_PROOF_HASHES,
-        ArkheError::InvalidMmrProofShape
+        proof.leaf_index < proof.total_leaves,
+        ArkheError::InvalidMmrProof
     );
     require!(
-        hashes.len() == directions.len(),
-        ArkheError::InvalidMmrProofShape
+        proof.siblings.len() <= MAX_MMR_PROOF_DEPTH,
+        ArkheError::MmrProofDepthExceeded
+    );
+    let aux_peaks = proof
+        .left_peaks
+        .len()
+        .checked_add(proof.right_peaks.len())
+        .ok_or_else(|| error!(ArkheError::MmrProofDepthExceeded))?;
+    require!(
+        aux_peaks <= MAX_MMR_PEAKS,
+        ArkheError::MmrProofDepthExceeded
     );
 
-    let layout = mmr_v2_mountain_layout(total_leaves);
+    // Decompõe `total_leaves` em montanhas (potências de 2 da maior para a menor).
+    let mut layout: Vec<(u64, u64, usize)> = Vec::new();
+    let mut current_idx: u64 = 0;
+    let mut remaining = proof.total_leaves;
+    while remaining > 0 {
+        let height = (63 - remaining.leading_zeros()) as usize;
+        let size = 1u64 << height;
+        layout.push((current_idx, size, height));
+        current_idx = current_idx
+            .checked_add(size)
+            .ok_or_else(|| error!(ArkheError::InvalidMmrProof))?;
+        remaining -= size;
+    }
+
+    // Localiza a montanha que contém `proof.leaf_index`.
     let mut target_peak_idx = None;
-    let mut target_start = 0u64;
-    let mut target_height = 0u32;
-
-    for (i, &(start, size, height)) in layout.iter().enumerate() {
-        if leaf_index >= start && leaf_index - start < size {
-            target_peak_idx = Some(i);
-            target_start = start;
-            target_height = height;
+    for (idx, &(start, size, height)) in layout.iter().enumerate() {
+        let end = start
+            .checked_add(size)
+            .ok_or_else(|| error!(ArkheError::InvalidMmrProof))?;
+        if proof.leaf_index >= start && proof.leaf_index < end {
+            target_peak_idx = Some((idx, start, height));
             break;
         }
     }
+    let (peak_idx, mountain_start, expected_height) =
+        target_peak_idx.ok_or_else(|| error!(ArkheError::InvalidMmrProof))?;
 
-    let target_peak_idx = target_peak_idx.ok_or_else(|| error!(ArkheError::MmrIndexOutOfBounds))?;
-    let expected_steps = (target_height as usize)
-        .checked_add(layout.len().saturating_sub(1))
-        .ok_or_else(|| error!(ArkheError::InvalidMmrProofShape))?;
     require!(
-        hashes.len() == expected_steps,
-        ArkheError::InvalidMmrProofShape
+        expected_height <= MAX_MMR_PROOF_DEPTH,
+        ArkheError::MmrProofDepthExceeded
+    );
+    require!(
+        proof.siblings.len() == expected_height,
+        ArkheError::InvalidMmrProof
+    );
+    require!(
+        proof.left_peaks.len() == peak_idx,
+        ArkheError::InvalidMmrProof
+    );
+    require!(
+        proof.right_peaks.len() == layout.len().saturating_sub(peak_idx + 1),
+        ArkheError::InvalidMmrProof
     );
 
-    let mut current = mmr_v2_leaf_hash(leaf);
-    let mut pos = leaf_index - target_start;
-
-    for step in 0..(target_height as usize) {
-        let sibling = &hashes[step];
-        let dir = directions[step].as_str();
-        let expect_right = (pos & 1) == 0;
-        if expect_right {
-            require!(dir == "right", ArkheError::InvalidMmrProofDirection);
-            current = mmr_v2_node_hash(&current, sibling);
+    // Sobe da folha até o pico da montanha alvo.
+    let mut acc = mmr_leaf_hash(leaf);
+    let mut local_pos = proof.leaf_index - mountain_start;
+    for sibling in &proof.siblings {
+        if (local_pos & 1) == 0 {
+            acc = mmr_node_hash(&acc, sibling);
         } else {
-            require!(dir == "left", ArkheError::InvalidMmrProofDirection);
-            current = mmr_v2_node_hash(sibling, &current);
+            acc = mmr_node_hash(sibling, &acc);
         }
-        pos >>= 1;
+        local_pos >>= 1;
     }
 
-    let mut peaks: Vec<Option<[u8; 32]>> = vec![None; layout.len()];
-    peaks[target_peak_idx] = Some(current);
+    // Empacota os picos da direita para a esquerda conforme `AKG-MMR-v2`.
+    let mut peaks = Vec::with_capacity(layout.len());
+    peaks.extend_from_slice(&proof.left_peaks);
+    peaks.push(acc);
+    peaks.extend_from_slice(&proof.right_peaks);
 
-    for step in (target_height as usize)..hashes.len() {
-        let dir = directions[step].as_str();
-        let idx_str = dir
-            .strip_prefix("bag_peak_")
-            .ok_or_else(|| error!(ArkheError::InvalidMmrProofDirection))?;
-        let peak_idx = idx_str
-            .parse::<usize>()
-            .map_err(|_| error!(ArkheError::InvalidMmrProofDirection))?;
-        require!(
-            peak_idx < layout.len() && peak_idx != target_peak_idx && peaks[peak_idx].is_none(),
-            ArkheError::InvalidMmrPeakIndex
-        );
-        peaks[peak_idx] = Some(hashes[step]);
-    }
+    let computed_root = match peaks.len() {
+        0 => return err!(ArkheError::InvalidMmrProof),
+        1 => peaks[0],
+        _ => {
+            let mut bagged = peaks[peaks.len() - 1];
+            for peak in peaks[..peaks.len() - 1].iter().rev() {
+                bagged = mmr_bag_hash(proof.total_leaves, &bagged, peak);
+            }
+            bagged
+        }
+    };
 
-    let resolved_peaks: Vec<[u8; 32]> = peaks
-        .into_iter()
-        .collect::<Option<Vec<_>>>()
-        .ok_or_else(|| error!(ArkheError::InvalidMmrProofShape))?;
-
-    let computed_root = mmr_v2_bag_peaks(total_leaves, &resolved_peaks);
-    require!(computed_root == *expected_root, ArkheError::MmrRootMismatch);
+    require!(computed_root == *expected_root, ArkheError::InvalidMmrProof);
     Ok(())
 }
 
@@ -493,32 +495,28 @@ pub mod arkhe_verify {
         Ok(())
     }
 
-    /// Verifies a self-contained `AKG-MMR-v2` inclusion proof on-chain against
-    /// `MmrRootCheckpoint.root` and `MmrRootCheckpoint.leaf_count` using Solana's
-    /// native `blake3` syscall.
+    /// Verifica on-chain uma prova de inclusão `AKG-MMR-v2` (via syscall nativa `blake3`)
+    /// contra a raiz armazenada em `MmrRootCheckpoint.root` com profundidade limitada.
     pub fn verify_mmr_inclusion(
         ctx: Context<VerifyMmrInclusion>,
         leaf: [u8; 32],
-        leaf_index: u64,
-        hashes: Vec<[u8; 32]>,
-        directions: Vec<String>,
+        proof: MmrInclusionProofArgs,
     ) -> Result<()> {
         let checkpoint = &ctx.accounts.checkpoint;
-        verify_mmr_inclusion_v2(
-            &leaf,
-            leaf_index,
-            checkpoint.leaf_count,
-            &hashes,
-            &directions,
-            &checkpoint.root,
-        )?;
+        require!(checkpoint.root != [0u8; 32], ArkheError::InvalidMmrRoot);
+        require!(
+            checkpoint.leaf_count > 0 && proof.total_leaves == checkpoint.leaf_count,
+            ArkheError::InvalidLeafCount
+        );
+
+        verify_akg_mmr_v2_inclusion(&leaf, &proof, &checkpoint.root)?;
 
         let slot = Clock::get()?.slot;
         emit!(MmrInclusionVerifiedEvent {
-            root: checkpoint.root,
             leaf,
-            leaf_index,
-            leaf_count: checkpoint.leaf_count,
+            leaf_index: proof.leaf_index,
+            total_leaves: proof.total_leaves,
+            root: checkpoint.root,
             slot,
         });
 
@@ -628,6 +626,45 @@ pub mod arkhe_verify {
 
         Ok(())
     }
+
+    /// Liquida um pagamento de royalty em SOL exigindo adicionalmente uma prova de inclusão
+    /// `AKG-MMR-v2` válida vinculando `record_hash` à raiz ancorada em `MmrRootCheckpoint.root`.
+    pub fn settle_royalty_with_mmr_proof(
+        ctx: Context<SettleRoyalty>,
+        record_hash: [u8; 32],
+        amount: u64,
+        settlement_id: [u8; 32],
+        expiry_slot: u64,
+        proof: MmrInclusionProofArgs,
+    ) -> Result<()> {
+        let checkpoint = &ctx.accounts.checkpoint;
+        require!(checkpoint.root != [0u8; 32], ArkheError::InvalidMmrRoot);
+        require!(
+            checkpoint.leaf_count > 0 && proof.total_leaves == checkpoint.leaf_count,
+            ArkheError::InvalidLeafCount
+        );
+        verify_akg_mmr_v2_inclusion(&record_hash, &proof, &checkpoint.root)?;
+
+        let slot = Clock::get()?.slot;
+        emit!(MmrInclusionVerifiedEvent {
+            leaf: record_hash,
+            leaf_index: proof.leaf_index,
+            total_leaves: proof.total_leaves,
+            root: checkpoint.root,
+            slot,
+        });
+
+        settle_royalty(ctx, record_hash, amount, settlement_id, expiry_slot)
+    }
+}
+
+#[derive(Accounts)]
+pub struct VerifyMmrInclusion<'info> {
+    #[account(
+        seeds = [MMR_ROOT_SEED],
+        bump = checkpoint.bump,
+    )]
+    pub checkpoint: Account<'info, MmrRootCheckpoint>,
 }
 
 #[derive(Accounts)]
@@ -847,6 +884,15 @@ pub struct RoyaltySettledEvent {
     pub slot: u64,
 }
 
+#[event]
+pub struct MmrInclusionVerifiedEvent {
+    pub leaf: [u8; 32],
+    pub leaf_index: u64,
+    pub total_leaves: u64,
+    pub root: [u8; 32],
+    pub slot: u64,
+}
+
 #[error_code]
 pub enum ArkheError {
     #[msg("Apenas a autoridade configurada pode atualizar o checkpoint MMR.")]
@@ -891,16 +937,10 @@ pub enum ArkheError {
     InvalidMetadataUri,
     #[msg("O destinatário do royalty deve corresponder à autoridade registrada da obra.")]
     UnauthorizedRecipient,
-    #[msg("Índice de folha MMR fora dos limites do checkpoint.")]
-    MmrIndexOutOfBounds,
-    #[msg("Formato ou comprimento inválido de prova de inclusão AKG-MMR-v2.")]
-    InvalidMmrProofShape,
-    #[msg("Direção inválida na prova de inclusão AKG-MMR-v2.")]
-    InvalidMmrProofDirection,
-    #[msg("Índice de pico inválido ou duplicado na prova de inclusão AKG-MMR-v2.")]
-    InvalidMmrPeakIndex,
-    #[msg("Raiz AKG-MMR-v2 recalculada não corresponde ao checkpoint on-chain.")]
-    MmrRootMismatch,
+    #[msg("Profundidade ou número de picos da prova MMR excede o limite on-chain.")]
+    MmrProofDepthExceeded,
+    #[msg("Prova de inclusão AKG-MMR-v2 inválida para a raiz ancorada no checkpoint.")]
+    InvalidMmrProof,
 }
 
 #[cfg(test)]
@@ -1360,5 +1400,151 @@ mod tests {
             "bag_peak_0".to_string(),
         ];
         assert!(verify_mmr_inclusion_v2(&leaf, 2, 5, &hashes, &dup_peak_dirs, &root).is_err());
+    }
+
+    /// Constrói uma árvore `AKG-MMR-v2` de referência em memória e gera `(root, MmrInclusionProofArgs)`
+    /// para qualquer `leaf_index` em `0..leaves.len()`.
+    fn build_reference_mmr_and_proof(
+        leaves: &[[u8; 32]],
+        leaf_index: usize,
+    ) -> ([u8; 32], MmrInclusionProofArgs) {
+        let total_leaves = leaves.len() as u64;
+        assert!(leaf_index < leaves.len());
+
+        // Decompõe em montanhas (potências de 2 da maior para a menor).
+        let mut mountains: Vec<(usize, usize, Vec<Vec<[u8; 32]>>)> = Vec::new();
+        let mut offset = 0usize;
+        let mut remaining = leaves.len();
+        while remaining > 0 {
+            let height = (usize::BITS - 1 - remaining.leading_zeros()) as usize;
+            let size = 1usize << height;
+            let mut levels = Vec::with_capacity(height + 1);
+            let base: Vec<[u8; 32]> = leaves[offset..offset + size]
+                .iter()
+                .map(mmr_leaf_hash)
+                .collect();
+            levels.push(base);
+            for lvl in 0..height {
+                let prev = &levels[lvl];
+                let mut next = Vec::with_capacity(prev.len() / 2);
+                for pair in prev.chunks_exact(2) {
+                    next.push(mmr_node_hash(&pair[0], &pair[1]));
+                }
+                levels.push(next);
+            }
+            mountains.push((offset, size, levels));
+            offset += size;
+            remaining -= size;
+        }
+
+        let peaks: Vec<[u8; 32]> = mountains
+            .iter()
+            .map(|(_, _, lvls)| lvls.last().unwrap()[0])
+            .collect();
+        let root = if peaks.len() == 1 {
+            peaks[0]
+        } else {
+            let mut acc = peaks[peaks.len() - 1];
+            for p in peaks[..peaks.len() - 1].iter().rev() {
+                acc = mmr_bag_hash(total_leaves, &acc, p);
+            }
+            acc
+        };
+
+        let target_m = mountains
+            .iter()
+            .position(|(start, size, _)| leaf_index >= *start && leaf_index < *start + *size)
+            .unwrap();
+        let (start, _, ref levels) = mountains[target_m];
+        let mut local_idx = leaf_index - start;
+        let mut siblings = Vec::with_capacity(levels.len() - 1);
+        for level in &levels[..levels.len() - 1] {
+            siblings.push(level[local_idx ^ 1]);
+            local_idx >>= 1;
+        }
+
+        let left_peaks = peaks[..target_m].to_vec();
+        let right_peaks = peaks[target_m + 1..].to_vec();
+
+        (
+            root,
+            MmrInclusionProofArgs {
+                leaf_index: leaf_index as u64,
+                total_leaves,
+                siblings,
+                left_peaks,
+                right_peaks,
+            },
+        )
+    }
+
+    #[test]
+    fn akg_mmr_v2_verifies_single_and_multi_mountain_proofs_and_rejects_tampering() {
+        for count in [1usize, 2, 3, 5, 7, 13] {
+            let leaves: Vec<[u8; 32]> = (0..count)
+                .map(|i| blake3::hash(&[i as u8; 4]).to_bytes())
+                .collect();
+
+            for idx in 0..count {
+                let (root, proof) = build_reference_mmr_and_proof(&leaves, idx);
+                assert!(
+                    verify_akg_mmr_v2_inclusion(&leaves[idx], &proof, &root).is_ok(),
+                    "prova válida falhou para count={count}, idx={idx}"
+                );
+
+                // Folha adulterada deve falhar.
+                let mut bad_leaf = leaves[idx];
+                bad_leaf[0] ^= 0xff;
+                assert!(verify_akg_mmr_v2_inclusion(&bad_leaf, &proof, &root).is_err());
+
+                // Raiz adulterada deve falhar.
+                let mut bad_root = root;
+                bad_root[31] ^= 0x01;
+                assert!(verify_akg_mmr_v2_inclusion(&leaves[idx], &proof, &bad_root).is_err());
+
+                // Irmão adulterado deve falhar quando houver irmãos.
+                if !proof.siblings.is_empty() {
+                    let mut bad_proof = proof.clone();
+                    bad_proof.siblings[0][0] ^= 0x80;
+                    assert!(verify_akg_mmr_v2_inclusion(&leaves[idx], &bad_proof, &root).is_err());
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn akg_mmr_v2_enforces_max_proof_depth_and_bounds() {
+        let leaf = [0x42u8; 32];
+        let root = [0x99u8; 32];
+
+        // Profundidade acima de MAX_MMR_PROOF_DEPTH é rejeitada.
+        let deep_proof = MmrInclusionProofArgs {
+            leaf_index: 0,
+            total_leaves: 1u64 << 33,
+            siblings: vec![[0x11u8; 32]; MAX_MMR_PROOF_DEPTH + 1],
+            left_peaks: vec![],
+            right_peaks: vec![],
+        };
+        assert!(verify_akg_mmr_v2_inclusion(&leaf, &deep_proof, &root).is_err());
+
+        // Índice fora do intervalo é rejeitado.
+        let oob_proof = MmrInclusionProofArgs {
+            leaf_index: 5,
+            total_leaves: 5,
+            siblings: vec![],
+            left_peaks: vec![],
+            right_peaks: vec![],
+        };
+        assert!(verify_akg_mmr_v2_inclusion(&leaf, &oob_proof, &root).is_err());
+
+        // Árvore vazia é rejeitada.
+        let empty_proof = MmrInclusionProofArgs {
+            leaf_index: 0,
+            total_leaves: 0,
+            siblings: vec![],
+            left_peaks: vec![],
+            right_peaks: vec![],
+        };
+        assert!(verify_akg_mmr_v2_inclusion(&leaf, &empty_proof, &root).is_err());
     }
 }
