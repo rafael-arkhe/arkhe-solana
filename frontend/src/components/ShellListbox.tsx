@@ -17,6 +17,7 @@ export interface ShellListboxProps<T extends string> {
   value: T;
   onChange: (value: T) => void;
   options: ReadonlyArray<ShellListboxOption<T>>;
+  disabled?: boolean;
   ariaLabel: string;
   buttonAriaLabel?: string;
   buttonClassName?: string;
@@ -38,6 +39,7 @@ export function ShellListbox<T extends string>({
   value,
   onChange,
   options,
+  disabled = false,
   ariaLabel,
   buttonAriaLabel,
   buttonClassName,
@@ -46,12 +48,14 @@ export function ShellListbox<T extends string>({
   renderOption,
 }: ShellListboxProps<T>) {
   return (
-    <Listbox value={value} onChange={onChange} as="div" className="relative">
+    <Listbox value={value} onChange={onChange} disabled={disabled} as="div" className="relative">
       {({ open }) => (
         <>
           <ListboxButton
+            disabled={disabled}
             aria-label={buttonAriaLabel}
             onKeyDown={(event) => {
+              if (disabled) return;
               if (!open && event.key === 'Enter') {
                 event.preventDefault();
                 event.currentTarget.click();
