@@ -18,6 +18,9 @@ pub enum CctpError {
     #[error("duplicate deterministic settlement nonce {nonce}; refusing to double-settle")]
     DuplicateNonce { nonce: String },
 
+    #[error("replay store error: {0}")]
+    Storage(String),
+
     #[error("http transport error: {0}")]
     Transport(String),
 

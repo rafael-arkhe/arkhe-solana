@@ -145,7 +145,7 @@ async fn temporary_postgres() -> anyhow::Result<(Option<PostgreSQL>, PgPool)> {
     .execute(&pool)
     .await?;
     sqlx::raw_sql(include_str!(
-        "../../../database/migrations/004_works_tenant_binding.sql"
+        "../../../database/migrations/005_works_tenant_binding.sql"
     ))
     .execute(&pool)
     .await?;

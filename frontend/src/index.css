@@ -1,5 +1,5 @@
-@import 'tailwindcss';
-@import './tokens/arkhe-bridge.css';
+@import "tailwindcss";
+@import "./tokens/arkhe-bridge.css";
 
 @layer base {
   html,
@@ -49,7 +49,9 @@
   font-weight: 500 !important;
   line-height: 16px !important;
   border: 1px solid var(--border-strong) !important;
-  transition: background-color 150ms ease, border-color 150ms ease !important;
+  transition:
+    background-color 150ms ease,
+    border-color 150ms ease !important;
 }
 
 .arkhe-wallet-btn.wallet-adapter-button-trigger:hover,

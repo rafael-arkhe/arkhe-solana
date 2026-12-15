@@ -31,6 +31,9 @@ contract MockTokenMessenger {
     bytes32 public lastMintRecipient;
     bytes32 public lastDestinationCaller;
     uint32 public lastDestinationDomain;
+    uint256 public lastMaxFee;
+    uint32 public lastMinFinalityThreshold;
+    bytes public lastHookData;
 
     event BurnDeposited(
         uint64 indexed nonce,
@@ -38,6 +41,17 @@ contract MockTokenMessenger {
         uint32 destinationDomain,
         bytes32 mintRecipient,
         bytes32 destinationCaller
+    );
+
+    event BurnDepositedWithHook(
+        uint64 indexed nonce,
+        uint256 amount,
+        uint32 destinationDomain,
+        bytes32 mintRecipient,
+        bytes32 destinationCaller,
+        uint256 maxFee,
+        uint32 minFinalityThreshold,
+        bytes hookData
     );
 
     function depositForBurn(
@@ -57,6 +71,32 @@ contract MockTokenMessenger {
         bytes32 destinationCaller
     ) external returns (uint64 nonce) {
         return _burn(amount, destinationDomain, mintRecipient, burnToken, destinationCaller);
+    }
+
+    function depositForBurnWithHook(
+        uint256 amount,
+        uint32 destinationDomain,
+        bytes32 mintRecipient,
+        address burnToken,
+        bytes32 destinationCaller,
+        uint256 maxFee,
+        uint32 minFinalityThreshold,
+        bytes calldata hookData
+    ) external returns (uint64 nonce) {
+        nonce = _burn(amount, destinationDomain, mintRecipient, burnToken, destinationCaller);
+        lastMaxFee = maxFee;
+        lastMinFinalityThreshold = minFinalityThreshold;
+        lastHookData = hookData;
+        emit BurnDepositedWithHook(
+            nonce,
+            amount,
+            destinationDomain,
+            mintRecipient,
+            destinationCaller,
+            maxFee,
+            minFinalityThreshold,
+            hookData
+        );
     }
 
     function _burn(
@@ -105,7 +145,11 @@ contract MockMessageTransmitter {
         }
         usedMessages[msgHash] = true;
 
-        (address recipient, uint256 amount) = abi.decode(message, (address, uint256));
+        // Parse mintRecipient (bytes 184..216) and amount (bytes 216..248) from CCTP V2 BurnMessage.
+        require(message.length >= 248, "short CCTP V2 message");
+        bytes32 mintRecipient = bytes32(message[184:216]);
+        uint256 amount = uint256(bytes32(message[216:248]));
+        address recipient = address(uint160(uint256(mintRecipient)));
         usdc.mint(recipient, amount);
         emit MessageReceived(msgHash, recipient, amount);
         return true;
@@ -118,6 +162,8 @@ contract MockNttManager {
     uint64 public nextSequence = 1;
     uint256 public outboundCapacity;
     bytes public lastInstructions;
+    bool public failInboundDelivery;
+    uint256 public inboundShortfall;
 
     event NttTransferInitiated(
         uint64 indexed sequence,
@@ -126,6 +172,8 @@ contract MockNttManager {
         bytes32 recipient,
         bool shouldQueue
     );
+
+    event NttInboundCompleted(bytes32 indexed vaaHash, address indexed recipient, uint256 amount);
 
     constructor(address token_, uint256 initialCapacity) {
         token = MockERC20(token_);
@@ -136,8 +184,31 @@ contract MockNttManager {
         outboundCapacity = cap;
     }
 
+    function setFailInboundDelivery(bool fail_) external {
+        failInboundDelivery = fail_;
+    }
+
+    function setInboundShortfall(uint256 shortfall_) external {
+        inboundShortfall = shortfall_;
+    }
+
     function getCurrentOutboundCapacity() external view returns (uint256) {
         return outboundCapacity;
+    }
+
+    function completeInboundTransfer(
+        bytes32 vaaHash,
+        address recipient,
+        uint256 amount
+    ) external {
+        if (failInboundDelivery) {
+            revert("MockNttManager: inbound delivery failed");
+        }
+        uint256 toMint = amount > inboundShortfall ? amount - inboundShortfall : 0;
+        if (toMint > 0) {
+            token.mint(recipient, toMint);
+        }
+        emit NttInboundCompleted(vaaHash, recipient, toMint);
     }
 
     function transfer(

@@ -137,7 +137,7 @@ impl ArkheMcp {
             Arc::new(usage.clone()),
             Arc::new(preflight),
             Arc::clone(&solana_settlement),
-            Arc::clone(&bridge_dispatcher) as Arc<dyn crate::settlement::SettlementAnchorPort>,
+            bridge_dispatcher.clone(),
             Arc::clone(&runtime_evidence),
             config.price_book_version.clone(),
             config.verify_estimated_cost(),

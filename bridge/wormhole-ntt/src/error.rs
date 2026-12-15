@@ -9,6 +9,12 @@ pub enum WormholeNttError {
     #[error("malformed VAA: {0}")]
     MalformedVaa(String),
 
+    #[error("unknown guardian set index {guardian_set_index}")]
+    UnknownGuardianSet { guardian_set_index: u32 },
+
+    #[error("invalid guardian signature for index {guardian_index}: {reason}")]
+    InvalidSignature { guardian_index: u8, reason: String },
+
     #[error("insufficient guardian quorum: got {actual} signatures, need at least {required}")]
     InsufficientQuorum { actual: usize, required: usize },
 
@@ -23,6 +29,9 @@ pub enum WormholeNttError {
 
     #[error("VAA {vaa_hash} already consumed; refusing to double-settle")]
     VaaAlreadyConsumed { vaa_hash: String },
+
+    #[error("replay store error: {0}")]
+    Storage(String),
 
     #[error("http transport error: {0}")]
     Transport(String),
