@@ -24,20 +24,46 @@ contract MockERC20 is ERC20 {
     }
 }
 
-/// @notice Mock Circle CCTP TokenMessenger simulating burn-and-nonce issuance.
+/// @notice Mock Circle CCTP TokenMessenger simulating burn-and-nonce issuance (V1 + V2 hooks).
 contract MockTokenMessenger {
     uint64 public nextNonce = 1;
     uint256 public totalBurned;
     bytes32 public lastMintRecipient;
     bytes32 public lastDestinationCaller;
     uint32 public lastDestinationDomain;
+    uint256 public lastMaxFee;
+    uint32 public lastMinFinalityThreshold;
+    bytes public lastHookData;
 
     event BurnDeposited(
         uint64 indexed nonce,
         uint256 amount,
         uint32 destinationDomain,
         bytes32 mintRecipient,
-        bytes32 destinationCaller
+        bytes32 destinationCaller,
+        bytes hookData
+    );
+
+    event BurnDepositedWithHook(
+        uint64 indexed nonce,
+        uint256 amount,
+        uint32 destinationDomain,
+        bytes32 mintRecipient,
+        bytes32 destinationCaller,
+        uint256 maxFee,
+        uint32 minFinalityThreshold,
+        bytes hookData
+    );
+
+    event BurnDepositedWithHook(
+        uint64 indexed nonce,
+        uint256 amount,
+        uint32 destinationDomain,
+        bytes32 mintRecipient,
+        bytes32 destinationCaller,
+        uint256 maxFee,
+        uint32 minFinalityThreshold,
+        bytes hookData
     );
 
     function depositForBurn(
@@ -46,7 +72,7 @@ contract MockTokenMessenger {
         bytes32 mintRecipient,
         address burnToken
     ) external returns (uint64 nonce) {
-        return _burn(amount, destinationDomain, mintRecipient, burnToken, bytes32(0));
+        return _burn(amount, destinationDomain, mintRecipient, burnToken, bytes32(0), "");
     }
 
     function depositForBurnWithCaller(
@@ -56,7 +82,72 @@ contract MockTokenMessenger {
         address burnToken,
         bytes32 destinationCaller
     ) external returns (uint64 nonce) {
-        return _burn(amount, destinationDomain, mintRecipient, burnToken, destinationCaller);
+        return _burn(amount, destinationDomain, mintRecipient, burnToken, destinationCaller, "");
+    }
+
+    function depositForBurnWithHook(
+        uint256 amount,
+        uint32 destinationDomain,
+        bytes32 mintRecipient,
+        address burnToken,
+        bytes32 destinationCaller,
+        uint256,
+        uint32,
+        bytes calldata hookData
+    ) external returns (uint64 nonce) {
+        return _burn(amount, destinationDomain, mintRecipient, burnToken, destinationCaller, hookData);
+    }
+
+    function depositForBurnWithHook(
+        uint256 amount,
+        uint32 destinationDomain,
+        bytes32 mintRecipient,
+        address burnToken,
+        bytes32 destinationCaller,
+        uint256 maxFee,
+        uint32 minFinalityThreshold,
+        bytes calldata hookData
+    ) external returns (uint64 nonce) {
+        nonce = _burn(amount, destinationDomain, mintRecipient, burnToken, destinationCaller);
+        lastMaxFee = maxFee;
+        lastMinFinalityThreshold = minFinalityThreshold;
+        lastHookData = hookData;
+        emit BurnDepositedWithHook(
+            nonce,
+            amount,
+            destinationDomain,
+            mintRecipient,
+            destinationCaller,
+            maxFee,
+            minFinalityThreshold,
+            hookData
+        );
+    }
+
+    function depositForBurnWithHook(
+        uint256 amount,
+        uint32 destinationDomain,
+        bytes32 mintRecipient,
+        address burnToken,
+        bytes32 destinationCaller,
+        uint256 maxFee,
+        uint32 minFinalityThreshold,
+        bytes calldata hookData
+    ) external returns (uint64 nonce) {
+        nonce = _burn(amount, destinationDomain, mintRecipient, burnToken, destinationCaller);
+        lastMaxFee = maxFee;
+        lastMinFinalityThreshold = minFinalityThreshold;
+        lastHookData = hookData;
+        emit BurnDepositedWithHook(
+            nonce,
+            amount,
+            destinationDomain,
+            mintRecipient,
+            destinationCaller,
+            maxFee,
+            minFinalityThreshold,
+            hookData
+        );
     }
 
     function _burn(
@@ -64,7 +155,8 @@ contract MockTokenMessenger {
         uint32 destinationDomain,
         bytes32 mintRecipient,
         address burnToken,
-        bytes32 destinationCaller
+        bytes32 destinationCaller,
+        bytes memory hookData
     ) internal returns (uint64 nonce) {
         MockERC20(burnToken).transferFrom(msg.sender, address(this), amount);
         MockERC20(burnToken).burnFrom(address(this), amount);
@@ -74,8 +166,16 @@ contract MockTokenMessenger {
         lastMintRecipient = mintRecipient;
         lastDestinationCaller = destinationCaller;
         lastDestinationDomain = destinationDomain;
+        lastHookData = hookData;
 
-        emit BurnDeposited(nonce, amount, destinationDomain, mintRecipient, destinationCaller);
+        emit BurnDeposited(
+            nonce,
+            amount,
+            destinationDomain,
+            mintRecipient,
+            destinationCaller,
+            hookData
+        );
     }
 }
 
@@ -105,7 +205,11 @@ contract MockMessageTransmitter {
         }
         usedMessages[msgHash] = true;
 
-        (address recipient, uint256 amount) = abi.decode(message, (address, uint256));
+        // Parse mintRecipient (bytes 184..216) and amount (bytes 216..248) from CCTP V2 BurnMessage.
+        require(message.length >= 248, "short CCTP V2 message");
+        bytes32 mintRecipient = bytes32(message[184:216]);
+        uint256 amount = uint256(bytes32(message[216:248]));
+        address recipient = address(uint160(uint256(mintRecipient)));
         usdc.mint(recipient, amount);
         emit MessageReceived(msgHash, recipient, amount);
         return true;
@@ -118,6 +222,8 @@ contract MockNttManager {
     uint64 public nextSequence = 1;
     uint256 public outboundCapacity;
     bytes public lastInstructions;
+    bool public failInboundDelivery;
+    uint256 public inboundShortfall;
 
     event NttTransferInitiated(
         uint64 indexed sequence,
@@ -126,6 +232,8 @@ contract MockNttManager {
         bytes32 recipient,
         bool shouldQueue
     );
+
+    event NttInboundCompleted(bytes32 indexed vaaHash, address indexed recipient, uint256 amount);
 
     constructor(address token_, uint256 initialCapacity) {
         token = MockERC20(token_);
@@ -136,8 +244,31 @@ contract MockNttManager {
         outboundCapacity = cap;
     }
 
+    function setFailInboundDelivery(bool fail_) external {
+        failInboundDelivery = fail_;
+    }
+
+    function setInboundShortfall(uint256 shortfall_) external {
+        inboundShortfall = shortfall_;
+    }
+
     function getCurrentOutboundCapacity() external view returns (uint256) {
         return outboundCapacity;
+    }
+
+    function completeInboundTransfer(
+        bytes32 vaaHash,
+        address recipient,
+        uint256 amount
+    ) external {
+        if (failInboundDelivery) {
+            revert("MockNttManager: inbound delivery failed");
+        }
+        uint256 toMint = amount > inboundShortfall ? amount - inboundShortfall : 0;
+        if (toMint > 0) {
+            token.mint(recipient, toMint);
+        }
+        emit NttInboundCompleted(vaaHash, recipient, toMint);
     }
 
     function transfer(
@@ -155,6 +286,17 @@ contract MockNttManager {
         lastInstructions = transceiverInstructions;
         msgId = nextSequence++;
         emit NttTransferInitiated(msgId, amount, recipientChain, recipient, shouldQueue);
+    }
+
+    event NttInboundCompleted(bytes32 indexed vaaHash, address indexed recipient, uint256 amount);
+
+    function completeInboundTransfer(
+        bytes32 vaaHash,
+        address recipient,
+        uint256 amount
+    ) external {
+        token.mint(recipient, amount);
+        emit NttInboundCompleted(vaaHash, recipient, amount);
     }
 }
 

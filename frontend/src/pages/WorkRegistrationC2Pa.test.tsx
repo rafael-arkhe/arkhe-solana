@@ -1,8 +1,9 @@
 // @vitest-environment jsdom
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
 import { cleanup, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { hash as blake3WasmHash } from 'blake3-wasm-rs';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { resetBackendCache } from '../gpu/backend';
 import { disposeWebGPUHasher } from '../gpu/hash';
 import WorkRegistrationC2Pa from './WorkRegistrationC2Pa';

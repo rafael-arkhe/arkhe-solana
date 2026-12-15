@@ -1,11 +1,10 @@
 use anyhow::Context;
-use arkhe_provenance_mcp::{ArkheMcp, ArkheMcpConfig};
-use axum::{routing::get, Router};
-use rmcp::transport::streamable_http_server::{
-    session::local::LocalSessionManager, StreamableHttpServerConfig, StreamableHttpService,
+use arkhe_provenance_mcp::{
+    build_mcp_router, validate_bind_addr, ArkheMcp, ArkheMcpConfig, GatewayAssertionVerifier,
 };
 use sqlx::postgres::PgPoolOptions;
-use std::net::SocketAddr;
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::sync::Arc;
 use tokio_util::sync::CancellationToken;
 
 #[tokio::main]
@@ -26,6 +25,27 @@ async fn main() -> anyhow::Result<()> {
         .unwrap_or_else(|_| "8080".into())
         .parse()
         .context("PORT must be u16")?;
+    let bind_ip: IpAddr = std::env::var("ARKHE_BIND_ADDR")
+        .unwrap_or_else(|_| Ipv4Addr::LOCALHOST.to_string())
+        .parse()
+        .context("ARKHE_BIND_ADDR must be a valid IP address")?;
+    let mtls_configured = std::env::var("ARKHE_MTLS_CERT_PATH")
+        .ok()
+        .is_some_and(|v| !v.trim().is_empty())
+        && std::env::var("ARKHE_MTLS_KEY_PATH")
+            .ok()
+            .is_some_and(|v| !v.trim().is_empty())
+        && std::env::var("ARKHE_MTLS_CLIENT_CA_PATH")
+            .ok()
+            .is_some_and(|v| !v.trim().is_empty());
+
+    let addr = SocketAddr::new(bind_ip, port);
+    validate_bind_addr(addr, mtls_configured)?;
+
+    let verifier =
+        Arc::new(GatewayAssertionVerifier::from_env().context(
+            "ARKHE_GATEWAY_SIGNING_KEY is required to verify gateway identity assertions",
+        )?);
 
     let pool = PgPoolOptions::new()
         .max_connections(10)
@@ -45,32 +65,19 @@ async fn main() -> anyhow::Result<()> {
         .as_deref()
         .is_some_and(|u| !u.trim().is_empty());
     let shared = ArkheMcp::new(pool, preflight_url, price_book_version, mcp_config)?;
+    let runtime_evidence_configured = shared.runtime_evidence_configured();
     tracing::info!(
         runtime_evidence_enabled = runtime_configured,
         "Initialized Arkhe provenance MCP service"
     );
 
     let cancellation = CancellationToken::new();
-    let config = StreamableHttpServerConfig::default()
-        .with_legacy_session_mode(false)
-        .with_json_response(true)
-        .with_cancellation_token(cancellation.child_token());
+    let app = build_mcp_router(shared.clone(), verifier, cancellation.child_token());
 
-    let service = StreamableHttpService::new(
-        move || Ok(shared.clone()),
-        LocalSessionManager::default().into(),
-        config,
-    );
-
-    let app = Router::new()
-        .route("/health", get(|| async { "ok" }))
-        .nest_service("/mcp", service);
-
-    let addr = SocketAddr::from(([0, 0, 0, 0], port));
     let listener = tokio::net::TcpListener::bind(addr).await?;
     tracing::info!(
         %addr,
-        runtime_client_configured = shared.runtime_client().is_some(),
+        runtime_client_configured = runtime_evidence_configured,
         "Arkhe metered MCP server listening"
     );
 

@@ -1,46 +1,48 @@
-import { useMemo, useState, type ChangeEvent, type FormEvent } from 'react';
 import { useWallet } from '@solana/wallet-adapter-react';
 import { PublicKey } from '@solana/web3.js';
 import {
+  CheckCircle2,
   Cpu,
-  ShieldCheck,
+  ExternalLink,
   FileCode2,
   Loader2,
-  CheckCircle2,
   Send,
-  ExternalLink,
+  ShieldCheck,
 } from 'lucide-react';
-import { computeHash } from '../gpu/hash';
+import { type ChangeEvent, type FormEvent, useMemo, useState } from 'react';
 import {
   ARKHE_MEMO_VERSION,
+  buildAnchorRecordTx,
+  encodeArkheMemoPayload,
   MAX_METADATA_URI_BYTES,
   MAX_SPL_MEMO_BYTES,
   SOLANA_TX_PACKET_LIMIT_BYTES,
-  buildAnchorRecordTx,
-  encodeArkheMemoPayload,
 } from '../anchor/client';
-import {
-  SPL_MEMO_PROGRAM_ID,
-  bytesToHex,
-  getSolanaExplorerUrl,
-  truncateAddress,
-} from '../solana/config';
-import { useSolanaWorkspace } from '../solana/SolanaWorkspaceContext';
-import { DEMO_AUTHORITY_ADDRESS } from '../solana/demoWorkspace';
 import { ActivityFeedPanel } from '../components/ActivityFeedPanel';
-import { ConnectWalletBanner } from '../components/WalletPromptBanner';
 import { FileDropzone } from '../components/FileDropzone';
 import { FormField } from '../components/FormField';
 import { getFormControlClassName } from '../components/formStyles';
 import { StatusBanner } from '../components/StatusBanner';
+import { ConnectWalletBanner } from '../components/WalletPromptBanner';
+import { computeHash } from '../gpu/hash';
+import { useSolanaCopy } from '../i18n/solanaCopy';
+import {
+  bytesToHex,
+  getSolanaExplorerUrl,
+  SPL_MEMO_PROGRAM_ID,
+  truncateAddress,
+} from '../solana/config';
+import { DEMO_AUTHORITY_ADDRESS } from '../solana/demoWorkspace';
+import { useSolanaWorkspace } from '../solana/SolanaWorkspaceContext';
 
 export default function WorkRegistrationC2Pa() {
   const { connected, publicKey } = useWallet();
   const { mode, works, network, executeAnchorTransaction, registerDemoWork } = useSolanaWorkspace();
+  const { t } = useSolanaCopy();
   const isDemo = mode === 'demo';
   const effectiveAuthority = useMemo(
     () => (isDemo ? new PublicKey(DEMO_AUTHORITY_ADDRESS) : publicKey),
-    [isDemo, publicKey]
+    [isDemo, publicKey],
   );
 
   const [selectedFileName, setSelectedFileName] = useState<string | null>(null);
@@ -94,7 +96,7 @@ export default function WorkRegistrationC2Pa() {
       setSelectedFileSize(bytes.byteLength);
     } catch (err) {
       setHashError(
-        err instanceof Error ? err.message : 'Falha ao calcular resumo BLAKE3 no navegador.'
+        err instanceof Error ? err.message : 'Falha ao calcular resumo BLAKE3 no navegador.',
       );
     } finally {
       setIsHashing(false);
@@ -110,7 +112,9 @@ export default function WorkRegistrationC2Pa() {
 
   const handleHashText = async () => {
     if (!textPayload.trim()) {
-      setHashError('Informe um conteúdo de texto ou selecione um arquivo para gerar o hash BLAKE3.');
+      setHashError(
+        'Informe um conteúdo de texto ou selecione um arquivo para gerar o hash BLAKE3.',
+      );
       return;
     }
     const bytes = new TextEncoder().encode(textPayload);
@@ -166,7 +170,10 @@ export default function WorkRegistrationC2Pa() {
     try {
       const result = await executeAnchorTransaction({
         instruction: 'anchorMemo',
-        summary: `SPL Memo v2 (ARKHE-V1) 0x${hashHex.slice(0, 10)}... · ${trimmedUri}`,
+        summary: t('registration.summaryLive', {
+          hash: hashHex.slice(0, 10),
+          uri: trimmedUri,
+        }),
         buildTransaction: async () => {
           const { transaction } = await buildAnchorRecordTx({
             authority: effectiveAuthority,
@@ -181,7 +188,7 @@ export default function WorkRegistrationC2Pa() {
       });
       if (!result) {
         setSubmitError(
-          'A transação SPL Memo não foi confirmada. Consulte o painel Atividade Anchor & RPC ao lado para detalhes ou tentar novamente.'
+          'A transação SPL Memo não foi confirmada. Consulte o painel Atividade Anchor & RPC ao lado para detalhes ou tentar novamente.',
         );
       }
     } finally {
@@ -191,22 +198,22 @@ export default function WorkRegistrationC2Pa() {
 
   return (
     <div className="flex flex-col lg:flex-row gap-5 items-start">
-      {/* Left Column (65%): BLAKE3 Hashing + SPL Memo Anchoring Form */}
+      {/* Left Column (65%): BLAKE3 Hashing + Work Registration Form */}
       <section className="w-full lg:w-[65%] flex flex-col gap-4 min-w-0">
         <div className="bg-surface-container-low border border-outline-variant rounded-xl p-5 sm:p-6">
           <h1 className="font-headline-md text-2xl font-semibold text-on-surface tracking-tight">
-            Registrar Obra e Ancorar via SPL Memo
+            {t('registration.title')}
           </h1>
           <p className="text-xs sm:text-sm text-on-surface-variant mt-1">
             Calcule o resumo criptográfico BLAKE3 localmente (WebGPU / WASM) e registre o manifesto
             canônico <code className="font-code-sm text-primary">{ARKHE_MEMO_VERSION}</code> via{' '}
-            <code className="font-code-sm text-tertiary">SPL Memo v2</code> — sem depósito de aluguel
-            (rent) por conta PDA.
+            <code className="font-code-sm text-tertiary">SPL Memo v2</code> — sem depósito de
+            aluguel (rent) por conta PDA.
           </p>
         </div>
 
         {!isDemo && !connected && (
-          <ConnectWalletBanner actionLabel="assinar e enviar ancoragens SPL Memo na Solana" />
+          <ConnectWalletBanner actionLabel={t('registration.walletActionLabel')} />
         )}
 
         {/* Step 1: Local BLAKE3 Hash Computation */}
@@ -214,7 +221,7 @@ export default function WorkRegistrationC2Pa() {
           <div className="flex items-center gap-2">
             <Cpu className="w-4 h-4 text-tertiary" />
             <h2 className="font-headline-sm text-base font-semibold text-on-surface">
-              1. Cálculo Local do Resumo BLAKE3
+              {t('registration.step1Heading')}
             </h2>
           </div>
 
@@ -223,16 +230,13 @@ export default function WorkRegistrationC2Pa() {
             onChange={handleFileChange}
             title={
               selectedFileName
-                ? `Selecionado: ${selectedFileName}`
-                : 'Clique para selecionar um arquivo (imagem, áudio, modelo ou documento)'
+                ? t('registration.dropzoneSelected', { fileName: selectedFileName })
+                : t('registration.dropzoneEmpty')
             }
-            description="O arquivo não sai do seu dispositivo — apenas o resumo BLAKE3 de 32 bytes é gravado no SPL Memo."
+            description={t('registration.dropzoneDescription')}
           />
 
-          <FormField
-            id="payload-text"
-            label="Ou calcule o resumo diretamente a partir de texto / manifesto C2PA JSON:"
-          >
+          <FormField id="payload-text" label={t('registration.textInputLabel')}>
             <div className="flex flex-col sm:flex-row gap-2">
               <input
                 id="payload-text"
@@ -251,12 +255,12 @@ export default function WorkRegistrationC2Pa() {
                 {isHashing ? (
                   <>
                     <Loader2 className="w-4 h-4 animate-spin" aria-hidden="true" />
-                    <span>Calculando...</span>
+                    <span>{t('registration.hashingButton')}</span>
                   </>
                 ) : (
                   <>
                     <FileCode2 className="w-4 h-4 text-tertiary" aria-hidden="true" />
-                    <span>Calcular BLAKE3</span>
+                    <span>{t('registration.hashButton')}</span>
                   </>
                 )}
               </button>
@@ -275,7 +279,11 @@ export default function WorkRegistrationC2Pa() {
                 <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
                   <span className="inline-flex items-center gap-1.5 text-secondary-fixed font-medium">
                     <CheckCircle2 className="w-4 h-4" aria-hidden="true" />
-                    <span>BLAKE3 calculado ({hashBackend?.toUpperCase()})</span>
+                    <span>
+                      {t('registration.hashComputed', {
+                        backend: hashBackend?.toUpperCase() ?? '',
+                      })}
+                    </span>
                   </span>
                   <span className="font-code-sm text-on-surface-variant tabular-nums">
                     {hashTimeMs !== null ? `${hashTimeMs.toFixed(2)} ms` : ''}{' '}
@@ -288,11 +296,13 @@ export default function WorkRegistrationC2Pa() {
                   0x{hashHex}
                 </div>
                 <div className="text-xs text-on-surface-variant flex flex-wrap items-center gap-x-2 gap-y-1">
-                  <span>Programa SPL Memo:</span>
+                  <span>Programa de registro:</span>
                   <code className="font-code-sm text-on-surface break-all">
                     {SPL_MEMO_PROGRAM_ID.toBase58()}
                   </code>
-                  <span className="text-secondary-fixed">· 0 lamports de rent PDA</span>
+                  <span className="text-secondary-fixed">
+                    · sem custo adicional de armazenamento
+                  </span>
                 </div>
               </div>
             </StatusBanner>
@@ -307,7 +317,7 @@ export default function WorkRegistrationC2Pa() {
           <div className="flex items-center gap-2">
             <ShieldCheck className="w-4 h-4 text-primary" />
             <h2 className="font-headline-sm text-base font-semibold text-on-surface">
-              2. Metadados C2PA e Assinatura SPL Memo
+              {t('registration.step2Heading')}
             </h2>
           </div>
 
@@ -370,9 +380,7 @@ export default function WorkRegistrationC2Pa() {
               }
             >
               <span>
-                {isDemo
-                  ? 'Obra registrada localmente em Modo Demo! Referência: '
-                  : 'Obra ancorada via SPL Memo! Assinatura: '}
+                {isDemo ? t('registration.successDemo') : t('registration.successLive')}
                 <code className="font-code-sm break-all">{lastSignature}</code>
               </span>
             </StatusBanner>
@@ -381,19 +389,21 @@ export default function WorkRegistrationC2Pa() {
           <div className="flex items-center justify-end gap-3 pt-1">
             <button
               type="submit"
-              disabled={(!isDemo && !connected) || !hashBytes || isSubmitting || Boolean(memoPreview?.error)}
+              disabled={
+                (!isDemo && !connected) || !hashBytes || isSubmitting || Boolean(memoPreview?.error)
+              }
               className="px-4 py-2.5 rounded-lg bg-[#7c3aed] hover:bg-[#6d28d9] disabled:opacity-50 disabled:cursor-not-allowed text-white text-xs font-medium transition-colors inline-flex items-center gap-2"
             >
               {isSubmitting ? (
                 <>
                   <Loader2 className="w-4 h-4 animate-spin" />
-                  <span>Aguardando assinatura...</span>
+                  <span>{t('registration.submitting')}</span>
                 </>
               ) : (
                 <>
                   <Send className="w-4 h-4" />
                   <span>
-                    {isDemo ? 'Ancorar Obra Localmente (Demo)' : 'Assinar e Ancorar (SPL Memo)'}
+                    {isDemo ? t('registration.submitDemo') : t('registration.submitLive')}
                   </span>
                 </>
               )}
@@ -401,11 +411,11 @@ export default function WorkRegistrationC2Pa() {
           </div>
         </form>
 
-        {/* Recent Wallet-Scoped Anchored Memos */}
+        {/* Recent Wallet-Scoped Anchored Works */}
         {works.length > 0 && (
           <div className="bg-surface-container-low border border-outline-variant rounded-xl p-5 space-y-3">
             <h2 className="font-headline-sm text-sm font-semibold text-on-surface">
-              Ancoragens SPL Memo Recentes da Carteira ({works.length})
+              {t('registration.recentHeading', { count: works.length })}
             </h2>
             <div className="divide-y divide-outline-variant/50">
               {works.slice(0, 5).map((item) => (
