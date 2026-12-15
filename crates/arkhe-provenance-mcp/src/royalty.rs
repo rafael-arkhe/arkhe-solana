@@ -1,6 +1,6 @@
 use crate::settlement::{
-    CrossChainReceipt, NoopSolanaSettlement, OnChainRoyaltyAccount, RoyaltyReceiptSource,
-    SettlementError, SettlementProtocol, SolanaSettlementPort,
+    CrossChainReceipt, NoopSolanaSettlement, OnChainRoyaltyAccount, PgCrossChainReceiptStore,
+    RoyaltyReceiptSource, SettlementError, SettlementProtocol, SolanaSettlementPort,
 };
 use rmcp::schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -249,10 +249,11 @@ impl RoyaltyStore {
     }
 
     pub fn with_settlement(pool: PgPool, settlement: Arc<dyn SolanaSettlementPort>) -> Self {
+        let receipt_source = Arc::new(PgCrossChainReceiptStore::new(pool.clone()));
         Self {
             pool,
             settlement,
-            receipt_source: None,
+            receipt_source: Some(receipt_source),
         }
     }
 

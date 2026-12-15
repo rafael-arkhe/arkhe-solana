@@ -14,6 +14,8 @@ use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use sqlx::PgPool;
+use std::collections::HashMap;
+use std::fmt;
 use std::str::FromStr;
 use std::sync::Arc;
 use std::time::Instant;
@@ -46,12 +48,98 @@ pub struct ArkheMcpConfig {
     pub price_book_version: String,
     pub solana_rpc_url: Option<String>,
     pub solana_program_id: Option<String>,
+    /// Solana payer/anchor Ed25519 keypair (JSON byte array, base58, or path). Never logged.
+    pub solana_signer_keypair: Option<String>,
+    /// Optional separate checkpoint authority Ed25519 keypair for royalty vouchers. Never logged.
+    pub solana_voucher_authority_keypair: Option<String>,
+    /// Explicit Circle Iris API base URL (required to enable live Circle CCTP relayer).
+    pub circle_iris_base_url: Option<String>,
+    /// Explicit Wormhole trusted emitter map (`chain_id -> 32-byte hex emitter`).
+    pub wormhole_trusted_emitters: HashMap<u16, String>,
+    /// Explicit Wormhole guardian quorum threshold (required to enable live Wormhole NTT relayer).
+    pub wormhole_min_guardian_quorum: Option<usize>,
     pub runtime_url: Option<String>,
     pub runtime_token: Option<String>,
 }
 
+impl fmt::Debug for ArkheMcpConfig {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ArkheMcpConfig")
+            .field("sol_price_usd", &self.sol_price_usd)
+            .field("verify_cost_usd", &self.verify_cost_usd)
+            .field("royalty_lookup_cost_usd", &self.royalty_lookup_cost_usd)
+            .field("price_book_version", &self.price_book_version)
+            .field("solana_rpc_url", &self.solana_rpc_url)
+            .field("solana_program_id", &self.solana_program_id)
+            .field(
+                "solana_signer_keypair",
+                &self.solana_signer_keypair.as_ref().map(|_| "[REDACTED]"),
+            )
+            .field(
+                "solana_voucher_authority_keypair",
+                &self
+                    .solana_voucher_authority_keypair
+                    .as_ref()
+                    .map(|_| "[REDACTED]"),
+            )
+            .field("circle_iris_base_url", &self.circle_iris_base_url)
+            .field(
+                "wormhole_trusted_emitters_count",
+                &self.wormhole_trusted_emitters.len(),
+            )
+            .field(
+                "wormhole_min_guardian_quorum",
+                &self.wormhole_min_guardian_quorum,
+            )
+            .field("runtime_url", &self.runtime_url)
+            .field(
+                "runtime_token",
+                &self.runtime_token.as_ref().map(|_| "[REDACTED]"),
+            )
+            .finish()
+    }
+}
+
+/// Parses `ARKHE_WORMHOLE_TRUSTED_EMITTERS` from either a JSON object (`{"2":"0x..."}`) or
+/// comma-separated `chain_id=emitter_hex` pairs.
+pub fn parse_trusted_emitters(raw: &str) -> HashMap<u16, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return HashMap::new();
+    }
+    if trimmed.starts_with('{') {
+        if let Ok(map) = serde_json::from_str::<HashMap<String, String>>(trimmed) {
+            return map
+                .into_iter()
+                .filter_map(|(k, v)| {
+                    let chain_id = k.trim().parse::<u16>().ok()?;
+                    let emitter = v.trim().to_owned();
+                    (!emitter.is_empty()).then_some((chain_id, emitter))
+                })
+                .collect();
+        }
+    }
+    trimmed
+        .split(',')
+        .filter_map(|entry| {
+            let (chain, emitter) = entry.split_once('=')?;
+            let chain_id = chain.trim().parse::<u16>().ok()?;
+            let emitter = emitter.trim().to_owned();
+            (!emitter.is_empty()).then_some((chain_id, emitter))
+        })
+        .collect()
+}
+
 impl ArkheMcpConfig {
     pub fn from_env() -> Self {
+        let wormhole_trusted_emitters = std::env::var("ARKHE_WORMHOLE_TRUSTED_EMITTERS")
+            .ok()
+            .map(|raw| parse_trusted_emitters(&raw))
+            .unwrap_or_default();
+        let wormhole_min_guardian_quorum = std::env::var("ARKHE_WORMHOLE_MIN_GUARDIAN_QUORUM")
+            .ok()
+            .and_then(|raw| raw.trim().parse::<usize>().ok());
+
         Self {
             sol_price_usd: std::env::var("ARKHE_SOL_PRICE_USD").ok(),
             verify_cost_usd: std::env::var("ARKHE_VERIFY_ESTIMATED_COST_USD").ok(),
@@ -60,6 +148,14 @@ impl ArkheMcpConfig {
                 .unwrap_or_else(|_| "phase-b-settlement-v1".into()),
             solana_rpc_url: std::env::var("ARKHE_SOLANA_RPC_URL").ok(),
             solana_program_id: std::env::var("ARKHE_SOLANA_PROGRAM_ID").ok(),
+            solana_signer_keypair: std::env::var("ARKHE_SOLANA_SIGNER_KEYPAIR").ok(),
+            solana_voucher_authority_keypair: std::env::var(
+                "ARKHE_SOLANA_VOUCHER_AUTHORITY_KEYPAIR",
+            )
+            .ok(),
+            circle_iris_base_url: std::env::var("ARKHE_CIRCLE_IRIS_URL").ok(),
+            wormhole_trusted_emitters,
+            wormhole_min_guardian_quorum,
             runtime_url: std::env::var("ARKHE_RUNTIME_URL").ok(),
             runtime_token: std::env::var("ARKHE_RUNTIME_TOKEN").ok(),
         }
@@ -102,20 +198,60 @@ impl ArkheMcp {
 
         let usage = UsageLedger::new(pool.clone());
         let preflight = HttpPreflightClient::new(preflight_base_url)?;
-        let bridge_dispatcher = Arc::new(BridgeSettlementDispatcher::new());
 
-        let solana_settlement: Arc<dyn SolanaSettlementPort> =
-            match config.solana_rpc_url.as_deref() {
-                Some(rpc_url) if !rpc_url.trim().is_empty() => {
+        let signer = config
+            .solana_signer_keypair
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(parse_signer_keypair)
+            .transpose()?
+            .map(Arc::new);
+
+        let voucher_authority = config
+            .solana_voucher_authority_keypair
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(parse_signer_keypair)
+            .transpose()?
+            .map(Arc::new);
+
+        let rpc_client: Option<Arc<RpcSolanaSettlement>> =
+            match config.solana_rpc_url.as_deref().map(str::trim) {
+                Some(rpc_url) if !rpc_url.is_empty() => {
                     let program_id = config
                         .solana_program_id
                         .as_deref()
-                        .filter(|s| !s.trim().is_empty())
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
                         .unwrap_or(DEFAULT_SOLANA_PROGRAM_ID);
-                    Arc::new(RpcSolanaSettlement::new(rpc_url, program_id)?)
+                    Some(Arc::new(RpcSolanaSettlement::with_signers(
+                        rpc_url,
+                        program_id,
+                        signer,
+                        voucher_authority,
+                    )?))
                 }
-                _ => Arc::new(NoopSolanaSettlement),
+                _ => None,
             };
+
+        let solana_settlement: Arc<dyn SolanaSettlementPort> = match &rpc_client {
+            Some(rpc) => Arc::clone(rpc) as Arc<dyn SolanaSettlementPort>,
+            None => Arc::new(NoopSolanaSettlement),
+        };
+
+        let bridge_config = BridgeRelayerConfig {
+            circle_iris_base_url: config.circle_iris_base_url.clone(),
+            wormhole_trusted_emitters: config.wormhole_trusted_emitters.clone(),
+            wormhole_min_guardian_quorum: config.wormhole_min_guardian_quorum,
+        };
+        let bridge_dispatcher = Arc::new(DurableBridgeSettlementDispatcher::from_config(
+            pool.clone(),
+            rpc_client,
+            &bridge_config,
+        )?);
+        let receipt_store = Arc::new(PgCrossChainReceiptStore::new(pool.clone()));
 
         let runtime_evidence: Arc<dyn RuntimeEvidencePort> = match config.runtime_url.as_deref() {
             Some(runtime_url) if !runtime_url.trim().is_empty() => Arc::new(
@@ -152,6 +288,10 @@ impl ArkheMcp {
 
     pub fn usage_ledger(&self) -> &UsageLedger {
         &self.usage
+    }
+
+    pub fn royalties(&self) -> &RoyaltyStore {
+        &self.royalties
     }
 
     pub fn config(&self) -> &ArkheMcpConfig {

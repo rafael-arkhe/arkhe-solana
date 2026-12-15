@@ -59,6 +59,16 @@ pub struct VerifyProvenanceResponse {
     pub solana_tx_signatures: Vec<String>,
     pub bridge_receipt_id: Option<String>,
     #[serde(default)]
+    pub solana_tx_count: u64,
+    #[serde(default)]
+    pub solana_tx_signatures: Vec<String>,
+    #[serde(default)]
+    pub bridge_protocol: Option<SettlementProtocol>,
+    #[serde(default)]
+    pub bridge_tx_count: u64,
+    #[serde(default)]
+    pub bridge_receipt_id: Option<String>,
+    #[serde(default)]
     pub runtime_evidence_digest: Option<String>,
     #[serde(default)]
     pub runtime_evidence_kind: Option<String>,
@@ -160,7 +170,7 @@ impl ProvenanceService {
     pub fn with_settlement_and_runtime(
         ledger: Arc<dyn UsageLedgerPort>,
         preflight: Arc<dyn PreflightPort>,
-        settlement: Arc<dyn SolanaSettlementPort>,
+        solana_settlement: Arc<dyn SolanaSettlementPort>,
         runtime_evidence: Arc<dyn RuntimeEvidencePort>,
     ) -> Self {
         Self::with_full_settlement_and_runtime(
@@ -769,11 +779,34 @@ mod tests {
         let mut preflight = MockPreflightPort::new();
         preflight.expect_verify().times(0);
 
-        let dispatcher = Arc::new(BridgeSettlementDispatcher::new());
-        let service = ProvenanceService::with_bridge_settlement(
+        let mut anchor = MockSolanaSettlementPort::new();
+        anchor.expect_is_enabled().times(1).returning(|| true);
+        anchor.expect_anchor_evidence().times(1).returning(|_| {
+            Ok(Some(SolanaAnchorReceipt {
+                tx_signature: "5eykt4UsFv8P8NJdTREpY1vzqKqZKvdpKuc147dw2N9d".into(),
+                slot: 312_440_125,
+                program_id: crate::settlement::DEFAULT_SOLANA_PROGRAM_ID.into(),
+                commitment: "finalized".into(),
+            }))
+        });
+
+        let mut bridge = crate::settlement::MockSettlementAnchorPort::new();
+        bridge.expect_anchor_and_dispatch().times(1).returning(|_| {
+            Ok(AnchorSettlementOutcome {
+                onchain_write: true,
+                solana_tx_count: 1,
+                solana_tx_signatures: vec!["3Bxs4h24hYamQz9G1V8S6rW1uN4T2w9c2y7P5x8K9mLq".into()],
+                bridge_protocol: Some(SettlementProtocol::CircleCctp),
+                bridge_tx_count: 1,
+                bridge_receipt_id: Some("cctp-nonce-001".into()),
+            })
+        });
+
+        let service = ProvenanceService::with_full_settlement(
             Arc::new(ledger),
             Arc::new(preflight),
-            dispatcher.clone(),
+            Arc::new(anchor),
+            Arc::new(bridge),
             "phase-b-settlement-v1",
             None,
         );

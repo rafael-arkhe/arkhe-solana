@@ -328,6 +328,15 @@ pub struct VerifiedSolanaAnchor {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct SolanaRoyaltySettlementRequest {
+    pub record_hash: [u8; 32],
+    pub amount_lamports: u64,
+    pub recipient: Pubkey,
+    pub settlement_id: [u8; 32],
+    pub expiry_slot_window: Option<u64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct OnChainRoyaltyAccount {
     pub account_address: String,
     pub work_key: String,
@@ -344,6 +353,28 @@ pub struct OnChainRoyaltyAccount {
     pub slot: u64,
 }
 
+/// Decoded on-chain `Work` Anchor account (`programs/arkhe-verify/src/lib.rs`).
+#[derive(Debug, Clone, PartialEq, Eq, BorshDeserialize)]
+pub struct OnChainWorkAccount {
+    pub authority: [u8; 32],
+    pub record_hash: [u8; 32],
+    pub metadata_uri: String,
+    pub anchored_at_slot: u64,
+    pub bump: u8,
+}
+
+/// Decoded on-chain `RoyaltyReceipt` Anchor account (`programs/arkhe-verify/src/lib.rs`).
+#[derive(Debug, Clone, PartialEq, Eq, BorshDeserialize)]
+pub struct OnChainRoyaltyReceiptAccount {
+    pub settlement_id: [u8; 32],
+    pub record_hash: [u8; 32],
+    pub payer: [u8; 32],
+    pub recipient: [u8; 32],
+    pub amount: u64,
+    pub settled_at_slot: u64,
+    pub bump: u8,
+}
+
 /// Cross-chain or native settlement transport protocol.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -351,6 +382,25 @@ pub enum SettlementProtocol {
     SolanaNative,
     CircleCctp,
     WormholeNtt,
+}
+
+impl SettlementProtocol {
+    pub fn as_db_str(self) -> &'static str {
+        match self {
+            Self::SolanaNative => "solana_native",
+            Self::CircleCctp => "circle_cctp",
+            Self::WormholeNtt => "wormhole_ntt",
+        }
+    }
+
+    pub fn from_db_str(value: &str) -> Option<Self> {
+        match value {
+            "solana_native" => Some(Self::SolanaNative),
+            "circle_cctp" => Some(Self::CircleCctp),
+            "wormhole_ntt" => Some(Self::WormholeNtt),
+            _ => None,
+        }
+    }
 }
 
 /// Optional cross-chain bridge dispatch parameters embedded in a provenance report.
@@ -371,6 +421,18 @@ pub struct BridgeDispatchSpec {
     pub splits: Vec<RoyaltySplit>,
     #[serde(default)]
     pub ntt_mode: Option<NttMode>,
+    /// Circle CCTP message hash (required for live Circle Iris attestation lookup).
+    #[serde(default)]
+    pub message_hash: Option<String>,
+    /// Optional hex-encoded Circle CCTP message bytes.
+    #[serde(default)]
+    pub message_bytes_hex: Option<String>,
+    /// Base64-encoded binary Wormhole VAA (required for live Wormhole NTT relay).
+    #[serde(default)]
+    pub raw_vaa_base64: Option<String>,
+    /// Optional explicit provenance hash bound inside the CCTP event or Wormhole VAA.
+    #[serde(default)]
+    pub provenance_hash: Option<String>,
 }
 
 /// Request passed to `SettlementAnchorPort`.
@@ -447,6 +509,329 @@ pub enum SettlementError {
     DispatchFailed(String),
 }
 
+/// Computes an 8-byte Anchor discriminator `sha256("<namespace>:<name>")[0..8]`.
+pub fn anchor_discriminator(namespace: &str, name: &str) -> [u8; 8] {
+    let mut hasher = Sha256::new();
+    hasher.update(namespace.as_bytes());
+    hasher.update(b":");
+    hasher.update(name.as_bytes());
+    let digest = hasher.finalize();
+    let mut out = [0u8; 8];
+    out.copy_from_slice(&digest[..8]);
+    out
+}
+
+/// Converts a 64-character hex digest directly to `[u8; 32]`, or deterministically hashes a
+/// non-empty identifier with BLAKE3 into a non-zero 32-byte `record_hash`.
+pub fn derive_record_hash(input: &str) -> Result<[u8; 32], SettlementError> {
+    let trimmed = input.trim();
+    if trimmed.is_empty() {
+        return Err(SettlementError::InvalidBridgeSpec(
+            "record hash input must not be empty".into(),
+        ));
+    }
+    let hex_candidate = trimmed.strip_prefix("0x").unwrap_or(trimmed);
+    let out: [u8; 32] = if hex_candidate.len() == 64
+        && hex_candidate.bytes().all(|b| b.is_ascii_hexdigit())
+    {
+        let bytes = hex::decode(hex_candidate)
+            .map_err(|e| SettlementError::InvalidBridgeSpec(format!("invalid hex digest: {e}")))?;
+        bytes
+            .try_into()
+            .map_err(|_| SettlementError::InvalidBridgeSpec("expected 32-byte hex digest".into()))?
+    } else {
+        *blake3::hash(trimmed.as_bytes()).as_bytes()
+    };
+
+    if out == [0u8; 32] {
+        return Err(SettlementError::InvalidBridgeSpec(
+            "record_hash must not be all zeros".into(),
+        ));
+    }
+    Ok(out)
+}
+
+/// Derives the deterministic `Work` PDA (`[b"work", record_hash]`).
+pub fn derive_work_pda(program_id: &Pubkey, record_hash: &[u8; 32]) -> (Pubkey, u8) {
+    Pubkey::find_program_address(&[WORK_SEED, record_hash.as_ref()], program_id)
+}
+
+/// Derives the deterministic `RoyaltyReceipt` PDA (`[b"receipt", settlement_id]`).
+pub fn derive_receipt_pda(program_id: &Pubkey, settlement_id: &[u8; 32]) -> (Pubkey, u8) {
+    Pubkey::find_program_address(&[RECEIPT_SEED, settlement_id.as_ref()], program_id)
+}
+
+/// Derives the singleton `MmrRootCheckpoint` PDA (`[b"mmr_root"]`).
+pub fn derive_checkpoint_pda(program_id: &Pubkey) -> (Pubkey, u8) {
+    Pubkey::find_program_address(&[MMR_ROOT_SEED], program_id)
+}
+
+/// Builds the canonical 160-byte message signed by `checkpoint.authority` for `settle_royalty`.
+pub fn build_settlement_voucher_message(
+    program_id: &Pubkey,
+    record_hash: &[u8; 32],
+    recipient: &Pubkey,
+    amount: u64,
+    settlement_id: &[u8; 32],
+    expiry_slot: u64,
+) -> [u8; ROYALTY_VOUCHER_MESSAGE_LEN] {
+    let mut message = [0u8; ROYALTY_VOUCHER_MESSAGE_LEN];
+    message[0..16].copy_from_slice(ROYALTY_VOUCHER_DOMAIN);
+    message[16..48].copy_from_slice(program_id.as_ref());
+    message[48..80].copy_from_slice(record_hash);
+    message[80..112].copy_from_slice(recipient.as_ref());
+    message[112..120].copy_from_slice(&amount.to_le_bytes());
+    message[120..152].copy_from_slice(settlement_id);
+    message[152..160].copy_from_slice(&expiry_slot.to_le_bytes());
+    message
+}
+
+/// Builds the inline `Ed25519SigVerify` precompile instruction required immediately prior to
+/// `arkhe_verify::settle_royalty` (zero cross-instruction offset indirection).
+pub fn build_ed25519_voucher_instruction(
+    authority_pubkey: &Pubkey,
+    signature: &[u8; 64],
+    message: &[u8],
+) -> Result<Instruction, SettlementError> {
+    let ed25519_program_id = Pubkey::from_str(ED25519_PROGRAM_ID_STR)
+        .map_err(|e| SettlementError::InvalidConfig(e.to_string()))?;
+
+    let public_key_offset: u16 = 16;
+    let signature_offset: u16 = 48;
+    let message_data_offset: u16 = 112;
+    let message_data_size = u16::try_from(message.len())
+        .map_err(|_| SettlementError::InvalidBridgeSpec("voucher message too large".into()))?;
+
+    let mut data = Vec::with_capacity(112 + message.len());
+    data.push(1u8); // num_signatures
+    data.push(0u8); // padding
+    data.extend_from_slice(&signature_offset.to_le_bytes());
+    data.extend_from_slice(&u16::MAX.to_le_bytes());
+    data.extend_from_slice(&public_key_offset.to_le_bytes());
+    data.extend_from_slice(&u16::MAX.to_le_bytes());
+    data.extend_from_slice(&message_data_offset.to_le_bytes());
+    data.extend_from_slice(&message_data_size.to_le_bytes());
+    data.extend_from_slice(&u16::MAX.to_le_bytes());
+    data.extend_from_slice(authority_pubkey.as_ref());
+    data.extend_from_slice(signature);
+    data.extend_from_slice(message);
+
+    Ok(Instruction {
+        program_id: ed25519_program_id,
+        accounts: Vec::new(),
+        data,
+    })
+}
+
+/// Builds an `arkhe_verify::anchor_record` Anchor instruction.
+pub fn build_anchor_record_instruction(
+    program_id: &Pubkey,
+    authority: &Pubkey,
+    record_hash: [u8; 32],
+    metadata_uri: &str,
+) -> Result<Instruction, SettlementError> {
+    if record_hash == [0u8; 32] {
+        return Err(SettlementError::InvalidBridgeSpec(
+            "record_hash must not be zero".into(),
+        ));
+    }
+    let trimmed = metadata_uri.trim();
+    if trimmed.is_empty() || trimmed.len() > MAX_METADATA_URI_LEN {
+        return Err(SettlementError::InvalidBridgeSpec(format!(
+            "metadata_uri must be 1..={MAX_METADATA_URI_LEN} UTF-8 bytes"
+        )));
+    }
+    if trimmed.chars().any(|c| c.is_control()) {
+        return Err(SettlementError::InvalidBridgeSpec(
+            "metadata_uri must not contain control characters".into(),
+        ));
+    }
+
+    let (work_pda, _) = derive_work_pda(program_id, &record_hash);
+    let discriminator = anchor_discriminator("global", "anchor_record");
+    let uri_bytes = trimmed.as_bytes();
+    let uri_len = u32::try_from(uri_bytes.len())
+        .map_err(|_| SettlementError::InvalidBridgeSpec("metadata_uri length overflow".into()))?;
+
+    let mut data = Vec::with_capacity(8 + 32 + 4 + uri_bytes.len());
+    data.extend_from_slice(&discriminator);
+    data.extend_from_slice(&record_hash);
+    data.extend_from_slice(&uri_len.to_le_bytes());
+    data.extend_from_slice(uri_bytes);
+
+    Ok(Instruction {
+        program_id: *program_id,
+        accounts: vec![
+            AccountMeta::new(work_pda, false),
+            AccountMeta::new(*authority, true),
+            AccountMeta::new_readonly(SYSTEM_PROGRAM_ID, false),
+        ],
+        data,
+    })
+}
+
+/// Builds an `arkhe_verify::settle_royalty` Anchor instruction.
+pub fn build_settle_royalty_instruction(
+    program_id: &Pubkey,
+    payer: &Pubkey,
+    recipient: &Pubkey,
+    record_hash: [u8; 32],
+    amount: u64,
+    settlement_id: [u8; 32],
+    expiry_slot: u64,
+) -> Result<Instruction, SettlementError> {
+    if amount == 0 {
+        return Err(SettlementError::InvalidBridgeSpec(
+            "royalty amount must be positive".into(),
+        ));
+    }
+    if record_hash == [0u8; 32] || settlement_id == [0u8; 32] {
+        return Err(SettlementError::InvalidBridgeSpec(
+            "record_hash and settlement_id must be non-zero".into(),
+        ));
+    }
+
+    let instructions_sysvar_id = Pubkey::from_str(INSTRUCTIONS_SYSVAR_ID_STR)
+        .map_err(|e| SettlementError::InvalidConfig(e.to_string()))?;
+    let (checkpoint_pda, _) = derive_checkpoint_pda(program_id);
+    let (work_pda, _) = derive_work_pda(program_id, &record_hash);
+    let (receipt_pda, _) = derive_receipt_pda(program_id, &settlement_id);
+
+    let discriminator = anchor_discriminator("global", "settle_royalty");
+    let mut data = Vec::with_capacity(8 + 32 + 8 + 32 + 8);
+    data.extend_from_slice(&discriminator);
+    data.extend_from_slice(&record_hash);
+    data.extend_from_slice(&amount.to_le_bytes());
+    data.extend_from_slice(&settlement_id);
+    data.extend_from_slice(&expiry_slot.to_le_bytes());
+
+    Ok(Instruction {
+        program_id: *program_id,
+        accounts: vec![
+            AccountMeta::new_readonly(checkpoint_pda, false),
+            AccountMeta::new_readonly(work_pda, false),
+            AccountMeta::new(receipt_pda, false),
+            AccountMeta::new(*payer, true),
+            AccountMeta::new(*recipient, false),
+            AccountMeta::new_readonly(instructions_sysvar_id, false),
+            AccountMeta::new_readonly(SYSTEM_PROGRAM_ID, false),
+        ],
+        data,
+    })
+}
+
+/// Strictly verifies an 8-byte Anchor account discriminator and Borsh-deserializes the account data.
+pub fn decode_anchor_account<T: BorshDeserialize>(
+    data: &[u8],
+    account_name: &str,
+) -> Result<T, SettlementError> {
+    if data.len() < 8 {
+        return Err(SettlementError::Rpc(format!(
+            "account {account_name} data shorter than 8-byte Anchor discriminator"
+        )));
+    }
+    let expected = anchor_discriminator("account", account_name);
+    if data[..8] != expected {
+        return Err(SettlementError::Rpc(format!(
+            "account {account_name} discriminator mismatch"
+        )));
+    }
+    let mut slice = &data[8..];
+    T::deserialize(&mut slice).map_err(|e| {
+        SettlementError::Rpc(format!(
+            "failed to Borsh-deserialize Anchor account {account_name}: {e}"
+        ))
+    })
+}
+
+/// Parses an Ed25519 Solana keypair from a JSON byte array, base58 keypair, or file path.
+/// Never echoes key material in error messages.
+pub fn parse_signer_keypair(raw: &str) -> Result<SigningKey, SettlementError> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err(SettlementError::InvalidConfig(
+            "Solana signer keypair must not be empty".into(),
+        ));
+    }
+
+    let content = if !trimmed.starts_with('[') && Path::new(trimmed).exists() {
+        std::fs::read_to_string(trimmed).map_err(|_| {
+            SettlementError::InvalidConfig("failed to read Solana signer keypair file".into())
+        })?
+    } else {
+        trimmed.to_owned()
+    };
+
+    let content = content.trim();
+    let bytes: Vec<u8> = if content.starts_with('[') {
+        serde_json::from_str(content).map_err(|_| {
+            SettlementError::InvalidConfig(
+                "invalid JSON byte array for Solana signer keypair".into(),
+            )
+        })?
+    } else {
+        bs58::decode(content).into_vec().map_err(|_| {
+            SettlementError::InvalidConfig("invalid base58 Solana signer keypair".into())
+        })?
+    };
+
+    match bytes.len() {
+        32 => {
+            let secret: [u8; 32] = bytes.try_into().map_err(|_| {
+                SettlementError::InvalidConfig("invalid 32-byte Ed25519 seed".into())
+            })?;
+            Ok(SigningKey::from_bytes(&secret))
+        }
+        64 => {
+            let secret: [u8; 32] = bytes[..32].try_into().map_err(|_| {
+                SettlementError::InvalidConfig("invalid 64-byte Ed25519 keypair".into())
+            })?;
+            let signing_key = SigningKey::from_bytes(&secret);
+            if signing_key.verifying_key().as_bytes() != &bytes[32..64] {
+                return Err(SettlementError::InvalidConfig(
+                    "Solana keypair public key does not match secret seed".into(),
+                ));
+            }
+            Ok(signing_key)
+        }
+        _ => Err(SettlementError::InvalidConfig(
+            "Solana signer keypair must be 32 or 64 bytes".into(),
+        )),
+    }
+}
+
+/// Compiles, signs, and serializes a single-signer legacy Solana transaction.
+/// Returns `(base58_tx_signature, serialized_tx_bytes)`.
+pub fn sign_and_serialize_legacy_transaction(
+    instructions: &[Instruction],
+    payer: &SigningKey,
+    recent_blockhash: Hash,
+) -> Result<(String, Vec<u8>), SettlementError> {
+    let payer_pubkey = Pubkey::new_from_array(payer.verifying_key().to_bytes());
+    let mut message = Message::new(instructions, Some(&payer_pubkey));
+    message.recent_blockhash = recent_blockhash;
+
+    if message.header.num_required_signatures != 1 {
+        return Err(SettlementError::InvalidConfig(format!(
+            "expected exactly 1 transaction signer, got {}",
+            message.header.num_required_signatures
+        )));
+    }
+
+    let message_bytes = message.serialize();
+    let signature = payer.sign(&message_bytes);
+    let sig_bytes = signature.to_bytes();
+
+    // Legacy wire format: compact-u16 signature count (1) + 64-byte signature + serialized message.
+    let mut tx_bytes = Vec::with_capacity(1 + 64 + message_bytes.len());
+    tx_bytes.push(1u8);
+    tx_bytes.extend_from_slice(&sig_bytes);
+    tx_bytes.extend_from_slice(&message_bytes);
+
+    let sig_base58 = bs58::encode(&sig_bytes).into_string();
+    Ok((sig_base58, tx_bytes))
+}
+
 #[cfg_attr(test, mockall::automock)]
 #[async_trait]
 pub trait SolanaSettlementPort: Send + Sync {
@@ -513,12 +898,37 @@ pub struct RpcSolanaSettlement {
     rpc_url: String,
     program_id: Pubkey,
     client: Client,
+    signer: Option<Arc<SigningKey>>,
+    voucher_authority: Option<Arc<SigningKey>>,
+}
+
+impl std::fmt::Debug for RpcSolanaSettlement {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("RpcSolanaSettlement")
+            .field("rpc_url", &self.rpc_url)
+            .field("program_id", &self.program_id)
+            .field("signer_configured", &self.signer.is_some())
+            .field(
+                "voucher_authority_configured",
+                &self.voucher_authority.is_some(),
+            )
+            .finish()
+    }
 }
 
 impl RpcSolanaSettlement {
     pub fn new(
         rpc_url: impl Into<String>,
         program_id: impl Into<String>,
+    ) -> Result<Self, SettlementError> {
+        Self::with_signers(rpc_url, program_id, None, None)
+    }
+
+    pub fn with_signers(
+        rpc_url: impl Into<String>,
+        program_id: impl Into<String>,
+        signer: Option<Arc<SigningKey>>,
+        voucher_authority: Option<Arc<SigningKey>>,
     ) -> Result<Self, SettlementError> {
         let rpc_url = rpc_url.into();
         let program_id_raw = program_id.into();
@@ -543,6 +953,8 @@ impl RpcSolanaSettlement {
             rpc_url,
             program_id,
             client,
+            signer,
+            voucher_authority,
         })
     }
 
@@ -657,10 +1069,27 @@ impl RpcSolanaSettlement {
     }
 }
 
-#[async_trait]
-impl SolanaSettlementPort for RpcSolanaSettlement {
-    fn is_enabled(&self) -> bool {
-        true
+    async fn fetch_latest_blockhash(&self) -> Result<(Hash, u64), SettlementError> {
+        let result = self
+            .rpc_call(
+                "getLatestBlockhash",
+                serde_json::json!([{"commitment": "finalized"}]),
+            )
+            .await?;
+
+        let blockhash_str = result
+            .pointer("/value/blockhash")
+            .and_then(|v| v.as_str())
+            .ok_or_else(|| {
+                SettlementError::Rpc("missing blockhash in getLatestBlockhash response".into())
+            })?;
+        let slot = result
+            .pointer("/context/slot")
+            .and_then(|v| v.as_u64())
+            .unwrap_or(0);
+        let hash = Hash::from_str(blockhash_str)
+            .map_err(|e| SettlementError::Rpc(format!("invalid blockhash from Solana RPC: {e}")))?;
+        Ok((hash, slot))
     }
 
     async fn prepare_anchor_transaction(
@@ -876,7 +1305,140 @@ impl BridgeSettlementDispatcher {
 }
 
 #[async_trait]
-impl SettlementAnchorPort for BridgeSettlementDispatcher {
+impl SolanaNttPort for RpcWormholeSolanaPort {
+    async fn complete_ntt_settlement(
+        &self,
+        vaa: &VerifiedVaa,
+        deterministic_nonce: &str,
+    ) -> Result<String, WormholeNttError> {
+        let record_hash = derive_record_hash(&vaa.payload.provenance_hash)
+            .map_err(|e| WormholeNttError::InvalidRequest(e.to_string()))?;
+        let settlement_id = derive_record_hash(deterministic_nonce)
+            .map_err(|e| WormholeNttError::InvalidRequest(e.to_string()))?;
+        let recipient = Pubkey::from_str(vaa.payload.recipient.trim()).map_err(|e| {
+            WormholeNttError::InvalidRequest(format!("invalid Solana recipient: {e}"))
+        })?;
+
+        let receipt = self
+            .rpc
+            .settle_royalty(SolanaRoyaltySettlementRequest {
+                record_hash,
+                amount_lamports: vaa.payload.amount_minor_units,
+                recipient,
+                settlement_id,
+                expiry_slot_window: None,
+            })
+            .await
+            .map_err(|e| WormholeNttError::SolanaDispatch(e.to_string()))?;
+
+        Ok(receipt.tx_signature)
+    }
+}
+
+/// Configuration for live bridge relayers. Unconfigured protocols fail closed.
+#[derive(Debug, Clone, Default)]
+pub struct BridgeRelayerConfig {
+    pub circle_iris_base_url: Option<String>,
+    pub wormhole_trusted_emitters: HashMap<u16, String>,
+    pub wormhole_min_guardian_quorum: Option<usize>,
+}
+
+/// Durable PostgreSQL + Solana RPC dispatcher wiring live `CctpRelayer` and `WormholeNttRelayer`.
+/// Fails closed if an unconfigured bridge protocol is requested.
+#[derive(Clone)]
+pub struct DurableBridgeSettlementDispatcher {
+    solana_rpc: Option<Arc<RpcSolanaSettlement>>,
+    cctp_relayer: Option<CctpRelayer>,
+    ntt_relayer: Option<WormholeNttRelayer>,
+    receipt_store: PgCrossChainReceiptStore,
+}
+
+impl DurableBridgeSettlementDispatcher {
+    pub fn from_config(
+        pool: PgPool,
+        solana_rpc: Option<Arc<RpcSolanaSettlement>>,
+        config: &BridgeRelayerConfig,
+    ) -> Result<Self, SettlementError> {
+        let receipt_store = PgCrossChainReceiptStore::new(pool.clone());
+        let live_rpc = solana_rpc.filter(|rpc| rpc.has_signer());
+
+        let cctp_relayer = match (
+            config
+                .circle_iris_base_url
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty()),
+            &live_rpc,
+        ) {
+            (Some(iris_url), Some(rpc)) => {
+                let iris = CircleIrisClient::new(iris_url)
+                    .map_err(|e| SettlementError::InvalidConfig(e.to_string()))?;
+                let solana_port = RpcCctpSolanaPort::new(Arc::clone(rpc));
+                let nonce_store = PgSettlementNonceStore::new(pool.clone());
+                Some(CctpRelayer::new(
+                    Arc::new(iris),
+                    Arc::new(solana_port),
+                    Arc::new(nonce_store),
+                ))
+            }
+            _ => None,
+        };
+
+        let ntt_relayer = match (
+            !config.wormhole_trusted_emitters.is_empty(),
+            config.wormhole_min_guardian_quorum.filter(|&q| q > 0),
+            &live_rpc,
+        ) {
+            (true, Some(quorum), Some(rpc)) => {
+                let solana_port = RpcWormholeSolanaPort::new(Arc::clone(rpc));
+                let vaa_store = PgVaaReplayStore::new(pool);
+                Some(WormholeNttRelayer::new(
+                    Arc::new(solana_port),
+                    Arc::new(vaa_store),
+                    config.wormhole_trusted_emitters.clone(),
+                    quorum,
+                ))
+            }
+            _ => None,
+        };
+
+        Ok(Self {
+            solana_rpc: live_rpc,
+            cctp_relayer,
+            ntt_relayer,
+            receipt_store,
+        })
+    }
+
+    pub fn from_parts(
+        solana_rpc: Option<Arc<RpcSolanaSettlement>>,
+        cctp_relayer: Option<CctpRelayer>,
+        ntt_relayer: Option<WormholeNttRelayer>,
+        receipt_store: PgCrossChainReceiptStore,
+    ) -> Self {
+        Self {
+            solana_rpc,
+            cctp_relayer,
+            ntt_relayer,
+            receipt_store,
+        }
+    }
+
+    pub fn receipt_store(&self) -> &PgCrossChainReceiptStore {
+        &self.receipt_store
+    }
+
+    pub fn cctp_enabled(&self) -> bool {
+        self.cctp_relayer.is_some()
+    }
+
+    pub fn wormhole_ntt_enabled(&self) -> bool {
+        self.ntt_relayer.is_some()
+    }
+}
+
+#[async_trait]
+impl SettlementAnchorPort for DurableBridgeSettlementDispatcher {
     async fn anchor_and_dispatch(
         &self,
         input: AnchorSettlementInput,
