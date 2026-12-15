@@ -732,6 +732,15 @@ pub struct PostMmrRoot<'info> {
 }
 
 #[derive(Accounts)]
+pub struct VerifyMmrInclusion<'info> {
+    #[account(
+        seeds = [MMR_ROOT_SEED],
+        bump = checkpoint.bump,
+    )]
+    pub checkpoint: Account<'info, MmrRootCheckpoint>,
+}
+
+#[derive(Accounts)]
 #[instruction(record_hash: [u8; 32])]
 pub struct AnchorRecord<'info> {
     #[account(
@@ -844,6 +853,15 @@ pub struct AuthorityAcceptedEvent {
 pub struct MmrRootPostedEvent {
     pub authority: Pubkey,
     pub root: [u8; 32],
+    pub leaf_count: u64,
+    pub slot: u64,
+}
+
+#[event]
+pub struct MmrInclusionVerifiedEvent {
+    pub root: [u8; 32],
+    pub leaf: [u8; 32],
+    pub leaf_index: u64,
     pub leaf_count: u64,
     pub slot: u64,
 }
@@ -1300,6 +1318,88 @@ mod tests {
         .data();
         // 8-byte discriminator + 32-byte record_hash + 8-byte u64 amount + 32-byte settlement_id + 8-byte u64 expiry_slot
         assert_eq!(settle_data.len(), 88);
+
+        let verify_mmr_data = crate::instruction::VerifyMmrInclusion {
+            leaf: [0x11u8; 32],
+            leaf_index: 2,
+            hashes: vec![[0x22u8; 32]],
+            directions: vec!["right".to_string()],
+        }
+        .data();
+        assert!(verify_mmr_data.len() > 8 + 32 + 8);
+    }
+
+    fn decode_hex_32(s: &str) -> [u8; 32] {
+        assert_eq!(s.len(), 64);
+        let bytes = s.as_bytes();
+        let mut out = [0u8; 32];
+        for i in 0..32 {
+            let hi = (bytes[i * 2] as char).to_digit(16).unwrap() as u8;
+            let lo = (bytes[i * 2 + 1] as char).to_digit(16).unwrap() as u8;
+            out[i] = (hi << 4) | lo;
+        }
+        out
+    }
+
+    #[test]
+    fn verify_mmr_inclusion_v2_matches_federated_conformance_vector_and_fails_closed() {
+        const FEDERATED_JSON: &str =
+            include_str!("../../../tests/vectors/akg_federated_conformance_v1.json");
+        let root_hex = "ee920177eec7fb7222df7ad4bfd2b7296ed9701d40d752a4353347ec723bee93";
+        let leaf_hex = "4e72da1ba1c323826d500e3c935fd26029f01e6e3b250f2bcd3ef56e00289b2c";
+        let h0_hex = "3759cff88a5531cd47ebd9fa8e0cdb3e662567186fa09744ac9001020e7e987d";
+        let h1_hex = "97c1d540abddca22d7f7c6296dbb92d8245c959cd4ecb0e2536791f027eb9401";
+        let h2_hex = "12536b7e56c823b404f4d73e4aa68a1bbcf785d7148166def4cd58220ad4d743";
+        assert!(FEDERATED_JSON.contains(root_hex));
+        assert!(FEDERATED_JSON.contains(leaf_hex));
+
+        let root = decode_hex_32(root_hex);
+        let leaf = decode_hex_32(leaf_hex);
+        let hashes = vec![
+            decode_hex_32(h0_hex),
+            decode_hex_32(h1_hex),
+            decode_hex_32(h2_hex),
+        ];
+        let directions = vec![
+            "right".to_string(),
+            "left".to_string(),
+            "bag_peak_1".to_string(),
+        ];
+
+        // Valid multi-peak AKG-MMR-v2 inclusion proof passes
+        assert!(verify_mmr_inclusion_v2(&leaf, 2, 5, &hashes, &directions, &root).is_ok());
+
+        // Tampered leaf fails closed
+        let mut bad_leaf = leaf;
+        bad_leaf[0] ^= 0xff;
+        assert!(verify_mmr_inclusion_v2(&bad_leaf, 2, 5, &hashes, &directions, &root).is_err());
+
+        // Tampered root fails closed
+        let mut bad_root = root;
+        bad_root[0] ^= 0xff;
+        assert!(verify_mmr_inclusion_v2(&leaf, 2, 5, &hashes, &directions, &bad_root).is_err());
+
+        // Out-of-bounds leaf index fails closed
+        assert!(verify_mmr_inclusion_v2(&leaf, 5, 5, &hashes, &directions, &root).is_err());
+
+        // Mismatched hashes/directions length fails closed
+        assert!(verify_mmr_inclusion_v2(&leaf, 2, 5, &hashes[..2], &directions, &root).is_err());
+
+        // Invalid direction fails closed
+        let bad_dirs = vec![
+            "right".to_string(),
+            "up".to_string(),
+            "bag_peak_1".to_string(),
+        ];
+        assert!(verify_mmr_inclusion_v2(&leaf, 2, 5, &hashes, &bad_dirs, &root).is_err());
+
+        // Duplicate peak index fails closed
+        let dup_peak_dirs = vec![
+            "right".to_string(),
+            "left".to_string(),
+            "bag_peak_0".to_string(),
+        ];
+        assert!(verify_mmr_inclusion_v2(&leaf, 2, 5, &hashes, &dup_peak_dirs, &root).is_err());
     }
 
     /// Constrói uma árvore `AKG-MMR-v2` de referência em memória e gera `(root, MmrInclusionProofArgs)`
