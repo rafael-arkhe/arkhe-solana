@@ -12,8 +12,10 @@ use uuid::Uuid;
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct RoyaltyStatusArgs {
-    /// Metering identity. Phase A accepts a caller-supplied tenant; OAuth replaces this later.
-    pub tenant_id: String,
+    /// Deprecated and untrusted. Tenant identity is always derived from the verified Bearer JWT;
+    /// if supplied and mismatched against the verified token tenant, the call is rejected.
+    #[serde(default)]
+    pub tenant_id: Option<String>,
     /// Caller-generated idempotency key. Reuse is rejected.
     pub idempotency_key: String,
     /// Work UUID or 64-hex BLAKE3 hash.
@@ -269,7 +271,7 @@ impl RoyaltyStore {
         }
     }
 
-    pub async fn get(&self, work_id: &str) -> Result<RoyaltyStatus, sqlx::Error> {
+    pub async fn get(&self, work_id: &str, tenant_id: &str) -> Result<RoyaltyStatus, sqlx::Error> {
         let row = if let Ok(id) = Uuid::parse_str(work_id) {
             sqlx::query(
                 r#"
@@ -277,11 +279,12 @@ impl RoyaltyStore {
                        r.updated_at::text AS updated_at
                 FROM works w
                 LEFT JOIN royalty_status r ON r.work_uuid = w.uuid
-                WHERE w.uuid = $1
+                WHERE w.uuid = $1 AND w.tenant_id = $2
                 LIMIT 1
                 "#,
             )
             .bind(id)
+            .bind(tenant_id)
             .fetch_optional(&self.pool)
             .await?
         } else {
@@ -291,11 +294,12 @@ impl RoyaltyStore {
                        r.updated_at::text AS updated_at
                 FROM works w
                 LEFT JOIN royalty_status r ON r.work_uuid = w.uuid
-                WHERE w.blake3_hash = $1
+                WHERE w.blake3_hash = $1 AND w.tenant_id = $2
                 LIMIT 1
                 "#,
             )
             .bind(work_id)
+            .bind(tenant_id)
             .fetch_optional(&self.pool)
             .await?
         };
@@ -322,7 +326,7 @@ impl RoyaltyStore {
                 bridge_receipts: Vec::new(),
             }
         } else {
-            RoyaltyStatus {
+            return Ok(RoyaltyStatus {
                 found: false,
                 work_uuid: None,
                 blake3_hash: None,
@@ -339,7 +343,7 @@ impl RoyaltyStore {
                 discrepancy_detected: false,
                 solana_receipts: Vec::new(),
                 bridge_receipts: Vec::new(),
-            }
+            });
         };
 
         let reconciled = reconcile_with_settlement_port(db_status, self.settlement.as_ref()).await;

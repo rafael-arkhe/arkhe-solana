@@ -1,3 +1,4 @@
+use crate::auth::AuthenticatedTenant;
 use crate::metering::{MeteringError, UsageEvent, UsageLedgerPort};
 use crate::preflight::{PreflightError, PreflightPort, PreflightRequest, VerifiedPreflight};
 use crate::runtime_client::{
@@ -24,7 +25,10 @@ const PRICING_RULE_ID: &str = "phase-a-free-verify";
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, schemars::JsonSchema)]
 pub struct VerifyProvenanceRequest {
-    pub tenant_id: String,
+    /// Deprecated and untrusted. Tenant identity is derived from the verified Bearer JWT;
+    /// if provided and mismatched against the verified token tenant, the request is rejected.
+    #[serde(default)]
+    pub tenant_id: Option<String>,
     pub idempotency_key: String,
     pub report: serde_json::Value,
     pub mode: String,
@@ -48,6 +52,12 @@ pub struct VerifyProvenanceResponse {
     pub onchain_write: bool,
     pub solana_tx_signature: Option<String>,
     #[serde(default)]
+    pub solana_tx_count: u64,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub solana_tx_signatures: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bridge_receipt_id: Option<String>,
+    #[serde(default)]
     pub runtime_evidence_digest: Option<String>,
     #[serde(default)]
     pub runtime_evidence_kind: Option<String>,
@@ -55,6 +65,8 @@ pub struct VerifyProvenanceResponse {
 
 #[derive(Debug, Error)]
 pub enum ProvenanceError {
+    #[error("unauthorized: {0}")]
+    Unauthorized(String),
     #[error("invalid request: {0}")]
     InvalidRequest(String),
     #[error("duplicate idempotency key")]
@@ -74,7 +86,10 @@ pub struct ProvenanceService {
     ledger: Arc<dyn UsageLedgerPort>,
     preflight: Arc<dyn PreflightPort>,
     settlement: Arc<dyn SolanaSettlementPort>,
+    bridge_settlement: Arc<dyn SettlementAnchorPort>,
     runtime_evidence: Arc<dyn RuntimeEvidencePort>,
+    price_book_version: String,
+    estimated_cost_usd: Option<Decimal>,
 }
 
 impl ProvenanceService {
@@ -129,11 +144,14 @@ impl ProvenanceService {
         price_book_version: impl Into<String>,
         estimated_cost_usd: Option<Decimal>,
     ) -> Self {
-        Self::with_settlement_and_runtime(
+        Self::with_full_settlement_and_runtime(
             ledger,
             preflight,
-            settlement,
+            solana_settlement,
+            bridge_settlement,
             Arc::new(NoopRuntimeEvidenceClient),
+            price_book_version,
+            estimated_cost_usd,
         )
     }
 
@@ -143,18 +161,57 @@ impl ProvenanceService {
         settlement: Arc<dyn SolanaSettlementPort>,
         runtime_evidence: Arc<dyn RuntimeEvidencePort>,
     ) -> Self {
+        Self::with_full_settlement_and_runtime(
+            ledger,
+            preflight,
+            settlement,
+            Arc::new(NoopSettlementAnchor),
+            runtime_evidence,
+            DEFAULT_PRICE_BOOK_VERSION,
+            None,
+        )
+    }
+
+    pub fn with_full_settlement_and_runtime(
+        ledger: Arc<dyn UsageLedgerPort>,
+        preflight: Arc<dyn PreflightPort>,
+        settlement: Arc<dyn SolanaSettlementPort>,
+        bridge_settlement: Arc<dyn SettlementAnchorPort>,
+        runtime_evidence: Arc<dyn RuntimeEvidencePort>,
+        price_book_version: impl Into<String>,
+        estimated_cost_usd: Option<Decimal>,
+    ) -> Self {
         Self {
             ledger,
             preflight,
             settlement,
+            bridge_settlement,
             runtime_evidence,
+            price_book_version: price_book_version.into(),
+            estimated_cost_usd,
         }
     }
 
     pub async fn verify(
         &self,
+        auth: &AuthenticatedTenant,
         request: VerifyProvenanceRequest,
     ) -> Result<VerifyProvenanceResponse, ProvenanceError> {
+        let verified_tenant_id = auth.tenant_id.trim();
+        if verified_tenant_id.is_empty() {
+            return Err(ProvenanceError::Unauthorized(
+                "missing authenticated tenant_id".into(),
+            ));
+        }
+        if let Some(supplied) = request.tenant_id.as_deref() {
+            let supplied = supplied.trim();
+            if !supplied.is_empty() && supplied != verified_tenant_id {
+                return Err(ProvenanceError::Unauthorized(
+                    "caller-supplied tenant_id does not match authenticated tenant".into(),
+                ));
+            }
+        }
+
         validate_request(&request)?;
 
         let bridge_spec = parse_optional_bridge_spec(&request.report)?;
@@ -162,7 +219,7 @@ impl ProvenanceService {
 
         if self
             .ledger
-            .find_idempotency(&request.tenant_id, &request.idempotency_key)
+            .find_idempotency(verified_tenant_id, &request.idempotency_key)
             .await?
             .is_some()
         {
@@ -229,8 +286,27 @@ impl ProvenanceService {
             self.settlement
                 .anchor_evidence(SolanaAnchorRequest {
                     request_id,
-                    tenant_id: request.tenant_id.clone(),
+                    tenant_id: verified_tenant_id.to_owned(),
                     evidence_hash: evidence_hash.clone(),
+                    content_hash: verified.evidence.content_hash.clone(),
+                    envelope_hash: verified.evidence.envelope_hash.clone(),
+                })
+                .await?
+        } else {
+            None
+        };
+
+        let bridge_outcome = if verified.evidence.result == "PASS" {
+            let work_id = request
+                .report
+                .get("work_id")
+                .and_then(|v| v.as_str())
+                .map(ToOwned::to_owned)
+                .or_else(|| bridge_spec.as_ref().map(|s| s.work_id.clone()))
+                .unwrap_or_else(|| verified.evidence.content_hash.clone());
+            self.bridge_settlement
+                .anchor_and_dispatch(AnchorSettlementInput {
+                    work_id,
                     content_hash: verified.evidence.content_hash.clone(),
                     evidence_hash: evidence_hash.clone(),
                     idempotency_key: request.idempotency_key.clone(),
@@ -271,7 +347,8 @@ impl ProvenanceService {
             request_id,
             evidence_hash.clone(),
             &verified,
-            anchor_receipt.as_ref(),
+            primary_signature.as_deref(),
+            &combined_outcome,
             runtime_evidence_verified
                 .as_ref()
                 .map(|(envelope, _)| envelope),
@@ -283,17 +360,25 @@ impl ProvenanceService {
         let mut metadata = match &anchor_receipt {
             Some(receipt) => serde_json::json!({
                 "phase": "B",
-                "onchain_write": true,
-                "solana_tx_count": solana_tx_count,
+                "onchain_write": combined_outcome.onchain_write,
+                "solana_tx_count": combined_outcome.solana_tx_count,
+                "solana_tx_signatures": combined_outcome.solana_tx_signatures,
                 "solana_tx_signature": receipt.tx_signature,
                 "solana_slot": receipt.slot,
                 "solana_program_id": receipt.program_id,
                 "solana_commitment": receipt.commitment,
+                "bridge_protocol": combined_outcome.bridge_protocol,
+                "bridge_tx_count": combined_outcome.bridge_tx_count,
+                "bridge_receipt_id": combined_outcome.bridge_receipt_id,
             }),
             None => serde_json::json!({
-                "phase": "A",
-                "onchain_write": false,
-                "solana_tx_count": 0,
+                "phase": if combined_outcome.onchain_write { "B" } else { "A" },
+                "onchain_write": combined_outcome.onchain_write,
+                "solana_tx_count": combined_outcome.solana_tx_count,
+                "solana_tx_signatures": combined_outcome.solana_tx_signatures,
+                "bridge_protocol": combined_outcome.bridge_protocol,
+                "bridge_tx_count": combined_outcome.bridge_tx_count,
+                "bridge_receipt_id": combined_outcome.bridge_receipt_id,
             }),
         };
 
@@ -318,7 +403,7 @@ impl ProvenanceService {
             request_id,
             idempotency_key: request.idempotency_key,
             request_digest,
-            tenant_id: request.tenant_id,
+            tenant_id: verified_tenant_id.to_owned(),
             tool: TOOL_NAME.to_owned(),
             tool_version: TOOL_VERSION.to_owned(),
             price_book_version: self.price_book_version.clone(),
@@ -334,7 +419,7 @@ impl ProvenanceService {
             billable_units: 1,
             billable_amount_usd: Decimal::ZERO,
             evidence_hash: Some(evidence_hash),
-            metadata: meta,
+            metadata,
         };
 
         // A1/A7 enforcement point: no successful domain response is released
@@ -357,9 +442,6 @@ fn parse_optional_bridge_spec(
 }
 
 fn validate_request(request: &VerifyProvenanceRequest) -> Result<(), ProvenanceError> {
-    if request.tenant_id.trim().is_empty() {
-        return Err(ProvenanceError::InvalidRequest("empty tenant_id".into()));
-    }
     if request.idempotency_key.trim().is_empty() {
         return Err(ProvenanceError::InvalidRequest(
             "empty idempotency_key".into(),
@@ -390,7 +472,8 @@ fn response_from_verified(
     request_id: Uuid,
     evidence_hash: String,
     verified: &VerifiedPreflight,
-    anchor: Option<&SolanaAnchorReceipt>,
+    primary_signature: Option<&str>,
+    outcome: &AnchorSettlementOutcome,
     runtime_evidence: Option<&RuntimeEvidenceEnvelope>,
 ) -> VerifyProvenanceResponse {
     VerifyProvenanceResponse {
@@ -400,8 +483,11 @@ fn response_from_verified(
         evidence_hash,
         content_hash: verified.evidence.content_hash.clone(),
         envelope_hash: verified.evidence.envelope_hash.clone(),
-        onchain_write: anchor.is_some(),
-        solana_tx_signature: anchor.map(|a| a.tx_signature.clone()),
+        onchain_write: outcome.onchain_write,
+        solana_tx_signature: primary_signature.map(ToOwned::to_owned),
+        solana_tx_count: outcome.solana_tx_count,
+        solana_tx_signatures: outcome.solana_tx_signatures.clone(),
+        bridge_receipt_id: outcome.bridge_receipt_id.clone(),
         runtime_evidence_digest: runtime_evidence.map(|e| e.record_hash.clone()),
         runtime_evidence_kind: runtime_evidence.map(|e| e.kind.clone()),
     }
@@ -418,12 +504,19 @@ mod tests {
     use crate::metering::{MockUsageLedgerPort, UsageEvent};
     use crate::preflight::{MockPreflightPort, PreflightCheck, PreflightEvidence};
     use crate::runtime_client::{MockRuntimeEvidencePort, RuntimeObjectRecord};
-    use crate::settlement::MockSolanaSettlementPort;
+    use crate::settlement::{
+        BridgeSettlementDispatcher, MockSolanaSettlementPort, SettlementProtocol,
+        SolanaAnchorReceipt,
+    };
     use mockall::predicate;
+
+    fn auth_tenant() -> AuthenticatedTenant {
+        AuthenticatedTenant::new("tenant-test", Vec::<String>::new())
+    }
 
     fn request() -> VerifyProvenanceRequest {
         VerifyProvenanceRequest {
-            tenant_id: "tenant-test".into(),
+            tenant_id: None,
             idempotency_key: "idem-1".into(),
             report: serde_json::json!({"content_hash": "abc"}),
             mode: "release".into(),
@@ -480,7 +573,7 @@ mod tests {
             .returning(|_| Ok(verified_pass()));
 
         let service = ProvenanceService::new(Arc::new(ledger), Arc::new(preflight));
-        let response = service.verify(request()).await.unwrap();
+        let response = service.verify(&auth_tenant(), request()).await.unwrap();
         assert_eq!(response.result, "PASS");
         assert!(!response.onchain_write);
         assert!(response.solana_tx_signature.is_none());
@@ -527,7 +620,7 @@ mod tests {
             Arc::new(preflight),
             Arc::new(settlement),
         );
-        let response = service.verify(request()).await.unwrap();
+        let response = service.verify(&auth_tenant(), request()).await.unwrap();
         assert_eq!(response.result, "PASS");
         assert!(response.onchain_write);
         assert_eq!(
@@ -551,7 +644,7 @@ mod tests {
         preflight.expect_verify().times(0);
 
         let service = ProvenanceService::new(Arc::new(ledger), Arc::new(preflight));
-        let error = service.verify(request()).await.unwrap_err();
+        let error = service.verify(&auth_tenant(), request()).await.unwrap_err();
         assert!(matches!(error, ProvenanceError::DuplicateRequest));
     }
 
@@ -574,7 +667,7 @@ mod tests {
             .returning(|_| Ok(verified_pass()));
 
         let service = ProvenanceService::new(Arc::new(ledger), Arc::new(preflight));
-        let error = service.verify(request()).await.unwrap_err();
+        let error = service.verify(&auth_tenant(), request()).await.unwrap_err();
         assert!(matches!(error, ProvenanceError::Metering(_)));
     }
 
@@ -591,7 +684,7 @@ mod tests {
         preflight.expect_verify().times(0);
 
         let service = ProvenanceService::new(Arc::new(ledger), Arc::new(preflight));
-        let error = service.verify(req).await.unwrap_err();
+        let error = service.verify(&auth_tenant(), req).await.unwrap_err();
         assert!(matches!(error, ProvenanceError::InvalidRequest(_)));
     }
 
@@ -650,7 +743,7 @@ mod tests {
             None,
         );
 
-        let response = service.verify(req).await.unwrap();
+        let response = service.verify(&auth_tenant(), req).await.unwrap();
         assert!(response.onchain_write);
         assert_eq!(response.solana_tx_count, 2);
         assert_eq!(response.solana_tx_signatures.len(), 2);
@@ -669,8 +762,14 @@ mod tests {
     fn evidence_hash_is_sha256_of_exact_raw_preflight_bytes() {
         let verified = verified_pass();
         let expected = sha256_hex(&verified.raw_response);
-        let response =
-            response_from_verified(Uuid::new_v4(), expected.clone(), &verified, None, None);
+        let response = response_from_verified(
+            Uuid::new_v4(),
+            expected.clone(),
+            &verified,
+            None,
+            &AnchorSettlementOutcome::none(),
+            None,
+        );
         assert_eq!(response.evidence_hash, expected);
     }
 
@@ -756,8 +855,11 @@ mod tests {
             Arc::new(settlement),
             Arc::new(runtime),
         );
-        let response = service.verify(req).await.unwrap();
-        assert_eq!(response.runtime_evidence_digest.as_deref(), Some(digest.as_str()));
+        let response = service.verify(&auth_tenant(), req).await.unwrap();
+        assert_eq!(
+            response.runtime_evidence_digest.as_deref(),
+            Some(digest.as_str())
+        );
         assert_eq!(
             response.runtime_evidence_kind.as_deref(),
             Some("EvidenceEnvelope")
@@ -796,8 +898,25 @@ mod tests {
             Arc::new(settlement),
             Arc::new(runtime),
         );
-        let err = service.verify(request()).await.unwrap_err();
+        let err = service.verify(&auth_tenant(), request()).await.unwrap_err();
         assert!(matches!(err, ProvenanceError::RuntimeEvidence(_)));
+    }
+
+    #[tokio::test]
+    async fn mismatched_caller_tenant_id_is_rejected_without_side_effects() {
+        let mut req = request();
+        req.tenant_id = Some("victim-tenant".into());
+
+        let mut ledger = MockUsageLedgerPort::new();
+        ledger.expect_find_idempotency().times(0);
+        ledger.expect_append().times(0);
+
+        let mut preflight = MockPreflightPort::new();
+        preflight.expect_verify().times(0);
+
+        let service = ProvenanceService::new(Arc::new(ledger), Arc::new(preflight));
+        let err = service.verify(&auth_tenant(), req).await.unwrap_err();
+        assert!(matches!(err, ProvenanceError::Unauthorized(_)));
     }
 
     #[test]

@@ -1,3 +1,4 @@
+use arkhe_provenance_mcp::auth::AuthenticatedTenant;
 use arkhe_provenance_mcp::metering::{ExistingUsage, MeteringError, UsageEvent, UsageLedgerPort};
 use arkhe_provenance_mcp::preflight::{
     PreflightCheck, PreflightError, PreflightEvidence, PreflightPort, PreflightRequest,
@@ -134,9 +135,13 @@ impl PreflightPort for FakePreflight {
     }
 }
 
+fn auth_tenant() -> AuthenticatedTenant {
+    AuthenticatedTenant::new("integration-tenant", Vec::<String>::new())
+}
+
 fn request() -> VerifyProvenanceRequest {
     VerifyProvenanceRequest {
-        tenant_id: "integration-tenant".into(),
+        tenant_id: None,
         idempotency_key: "integration-idem".into(),
         report: serde_json::json!({"content_hash": "abc"}),
         mode: "release".into(),
@@ -154,7 +159,7 @@ async fn public_behavior_success_commits_usage_event() {
     let preflight = FakePreflight::default();
     let service = ProvenanceService::new(Arc::new(ledger.clone()), Arc::new(preflight.clone()));
 
-    let response = service.verify(request()).await.unwrap();
+    let response = service.verify(&auth_tenant(), request()).await.unwrap();
 
     assert_eq!(response.result, "PASS");
     assert_eq!(ledger.appended_count(), 1);
@@ -167,7 +172,7 @@ async fn public_behavior_metering_failure_is_fail_closed() {
     let preflight = FakePreflight::default();
     let service = ProvenanceService::new(Arc::new(ledger), Arc::new(preflight));
 
-    let result = service.verify(request()).await;
+    let result = service.verify(&auth_tenant(), request()).await;
 
     assert!(matches!(result, Err(ProvenanceError::Metering(_))));
 }
@@ -178,7 +183,7 @@ async fn public_behavior_duplicate_idempotency_does_not_execute_preflight() {
     let preflight = FakePreflight::default();
     let service = ProvenanceService::new(Arc::new(ledger), Arc::new(preflight.clone()));
 
-    let result = service.verify(request()).await;
+    let result = service.verify(&auth_tenant(), request()).await;
 
     assert!(matches!(result, Err(ProvenanceError::DuplicateRequest)));
     assert_eq!(preflight.calls(), 0);
@@ -232,7 +237,7 @@ async fn verify_provenance_records_solana_signature_and_tx_count_when_anchoring_
         Arc::new(preflight),
         Arc::new(settlement),
     );
-    let response = service.verify(request()).await.unwrap();
+    let response = service.verify(&auth_tenant(), request()).await.unwrap();
 
     assert!(response.onchain_write);
     assert_eq!(
