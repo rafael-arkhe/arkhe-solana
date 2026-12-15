@@ -84,7 +84,7 @@ pub enum ProvenanceError {
 pub struct ProvenanceService {
     ledger: Arc<dyn UsageLedgerPort>,
     preflight: Arc<dyn PreflightPort>,
-    settlement: Arc<dyn SolanaSettlementPort>,
+    solana_settlement: Arc<dyn SolanaSettlementPort>,
     bridge_settlement: Arc<dyn SettlementAnchorPort>,
     runtime_evidence: Arc<dyn RuntimeEvidencePort>,
     price_book_version: String,
@@ -174,7 +174,7 @@ impl ProvenanceService {
     pub fn with_full_settlement_and_runtime(
         ledger: Arc<dyn UsageLedgerPort>,
         preflight: Arc<dyn PreflightPort>,
-        settlement: Arc<dyn SolanaSettlementPort>,
+        solana_settlement: Arc<dyn SolanaSettlementPort>,
         bridge_settlement: Arc<dyn SettlementAnchorPort>,
         runtime_evidence: Arc<dyn RuntimeEvidencePort>,
         price_book_version: impl Into<String>,
@@ -183,7 +183,7 @@ impl ProvenanceService {
         Self {
             ledger,
             preflight,
-            settlement,
+            solana_settlement,
             bridge_settlement,
             runtime_evidence,
             price_book_version: price_book_version.into(),
@@ -271,26 +271,32 @@ impl ProvenanceService {
             None
         };
 
-        let anchor_receipt = if verified.evidence.result == "PASS" && self.settlement.is_enabled() {
-            self.settlement
-                .anchor_evidence(SolanaAnchorRequest {
-                    request_id,
-                    tenant_id: request.tenant_id.clone(),
-                    evidence_hash: evidence_hash.clone(),
-                    content_hash: verified.evidence.content_hash.clone(),
-                    envelope_hash: verified.evidence.envelope_hash.clone(),
-                })
-                .await?
-        } else {
-            None
-        };
+        let anchor_receipt =
+            if verified.evidence.result == "PASS" && self.solana_settlement.is_enabled() {
+                self.solana_settlement
+                    .anchor_evidence(SolanaAnchorRequest {
+                        request_id,
+                        tenant_id: request.tenant_id.clone(),
+                        evidence_hash: evidence_hash.clone(),
+                        content_hash: verified.evidence.content_hash.clone(),
+                        envelope_hash: verified.evidence.envelope_hash.clone(),
+                    })
+                    .await?
+            } else {
+                None
+            };
 
         let bridge_outcome = if verified.evidence.result == "PASS" {
-            let work_id = request
-                .report
-                .get("work_id")
-                .and_then(serde_json::Value::as_str)
-                .map(ToOwned::to_owned)
+            let work_id = bridge_spec
+                .as_ref()
+                .map(|b| b.work_id.clone())
+                .or_else(|| {
+                    request
+                        .report
+                        .get("work_id")
+                        .and_then(serde_json::Value::as_str)
+                        .map(ToOwned::to_owned)
+                })
                 .unwrap_or_else(|| verified.evidence.content_hash.clone());
             self.bridge_settlement
                 .anchor_and_dispatch(AnchorSettlementInput {
@@ -335,7 +341,7 @@ impl ProvenanceService {
             request_id,
             evidence_hash.clone(),
             &verified,
-            primary_signature,
+            primary_signature.clone(),
             &combined_outcome,
             runtime_evidence_verified
                 .as_ref()
@@ -345,33 +351,31 @@ impl ProvenanceService {
             .map_err(|e| ProvenanceError::InvalidRequest(e.to_string()))?
             .len() as i64;
 
-        let mut metadata = match &anchor_receipt {
-            Some(receipt) => serde_json::json!({
-                "phase": "B",
-                "onchain_write": combined_outcome.onchain_write,
-                "solana_tx_count": combined_outcome.solana_tx_count,
-                "solana_tx_signature": receipt.tx_signature,
-                "solana_tx_signatures": combined_outcome.solana_tx_signatures,
-                "solana_slot": receipt.slot,
-                "solana_program_id": receipt.program_id,
-                "solana_commitment": receipt.commitment,
-                "bridge_protocol": combined_outcome.bridge_protocol,
-                "bridge_tx_count": combined_outcome.bridge_tx_count,
-                "bridge_receipt_id": combined_outcome.bridge_receipt_id,
-            }),
-            None => serde_json::json!({
-                "phase": if combined_outcome.onchain_write { "B" } else { "A" },
-                "onchain_write": combined_outcome.onchain_write,
-                "solana_tx_count": combined_outcome.solana_tx_count,
-                "solana_tx_signatures": combined_outcome.solana_tx_signatures,
-                "bridge_protocol": combined_outcome.bridge_protocol,
-                "bridge_tx_count": combined_outcome.bridge_tx_count,
-                "bridge_receipt_id": combined_outcome.bridge_receipt_id,
-            }),
-        };
-
-        if let Some((envelope, object_verified)) = &runtime_evidence_verified {
-            if let Some(obj) = metadata.as_object_mut() {
+        let mut metadata = serde_json::json!({
+            "phase": if combined_outcome.onchain_write { "B" } else { "A" },
+            "onchain_write": combined_outcome.onchain_write,
+            "solana_tx_count": combined_outcome.solana_tx_count,
+            "solana_tx_signatures": combined_outcome.solana_tx_signatures,
+            "bridge_protocol": combined_outcome.bridge_protocol,
+            "bridge_tx_count": combined_outcome.bridge_tx_count,
+            "bridge_receipt_id": combined_outcome.bridge_receipt_id,
+        });
+        if let Some(obj) = metadata.as_object_mut() {
+            if let Some(sig) = primary_signature {
+                obj.insert("solana_tx_signature".into(), serde_json::json!(sig));
+            }
+            if let Some(receipt) = &anchor_receipt {
+                obj.insert("solana_slot".into(), serde_json::json!(receipt.slot));
+                obj.insert(
+                    "solana_program_id".into(),
+                    serde_json::json!(receipt.program_id),
+                );
+                obj.insert(
+                    "solana_commitment".into(),
+                    serde_json::json!(receipt.commitment),
+                );
+            }
+            if let Some((envelope, object_verified)) = &runtime_evidence_verified {
                 obj.insert(
                     "runtime_evidence_digest".into(),
                     serde_json::json!(envelope.record_hash),

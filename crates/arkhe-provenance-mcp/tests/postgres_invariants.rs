@@ -121,7 +121,7 @@ async fn rls_and_royalty_store_block_cross_tenant_reads_and_billing_spoofing() -
 
     // Apply RLS migration on top of 003_phase_a_metering.sql.
     sqlx::raw_sql(include_str!(
-        "../../../database/migrations/004_tenant_rls.sql"
+        "../../../database/migrations/005_tenant_rls.sql"
     ))
     .execute(&admin_pool)
     .await?;

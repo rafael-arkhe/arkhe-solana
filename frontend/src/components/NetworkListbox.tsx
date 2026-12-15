@@ -1,10 +1,7 @@
-import { useEffect, useId, useRef, useState, type KeyboardEvent } from 'react';
 import { Check, ChevronDown, Radio } from 'lucide-react';
+import { type KeyboardEvent, useEffect, useId, useRef, useState } from 'react';
 import type { NetworkOption, SolanaNetworkId } from '../solana/config';
-import {
-  resolveListboxKeyAction,
-  resolveTriggerKeyAction,
-} from './networkListboxKeyboard';
+import { resolveListboxKeyAction, resolveTriggerKeyAction } from './networkListboxKeyboard';
 
 export interface NetworkListboxProps {
   network: SolanaNetworkId;
@@ -39,7 +36,7 @@ export function NetworkListbox({
   }
   const selectedIndex = Math.max(
     0,
-    options.findIndex((opt) => opt.id === network)
+    options.findIndex((opt) => opt.id === network),
   );
   const [activeIndex, setActiveIndex] = useState(selectedIndex);
 
@@ -159,10 +156,7 @@ export function NetworkListbox({
         }`}
       >
         {!disabled && (
-          <span
-            aria-hidden="true"
-            className={`w-2 h-2 rounded-full shrink-0 ${statusDotClass}`}
-          />
+          <span aria-hidden="true" className={`w-2 h-2 rounded-full shrink-0 ${statusDotClass}`} />
         )}
         {disabled ? (
           <span className="font-code-sm text-xs text-outline whitespace-nowrap">
