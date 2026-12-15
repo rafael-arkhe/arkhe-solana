@@ -114,7 +114,9 @@ class RepoHygieneTests(unittest.TestCase):
                 '[workspace]\nresolver = "2"\nmembers = ["crates/good"]\n',
             )
             _track(root, "crates/good/Cargo.toml", '[package]\nname = "good"\nversion = "0.1.0"\n')
-            _track(root, "bridge/orphan/Cargo.toml", '[package]\nname = "orphan"\nversion = "0.1.0"\n')
+            _track(
+                root, "bridge/orphan/Cargo.toml", '[package]\nname = "orphan"\nversion = "0.1.0"\n'
+            )
 
             res = hygiene.check_repo(root)
             self.assertEqual(res["orphaned_manifests"], ["bridge/orphan/Cargo.toml"])

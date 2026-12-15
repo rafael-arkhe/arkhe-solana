@@ -4,46 +4,42 @@
  * Zero external dependencies (Node.js built-ins only).
  */
 
-import fs from "node:fs";
-import path from "node:path";
-import { fileURLToPath } from "node:url";
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
-const REPO_ROOT = path.resolve(__dirname, "..");
+const REPO_ROOT = path.resolve(__dirname, '..');
 
-const CATALOG_DIRS = [
-  "arkhe-agi-p2p/packages/mcp-server/locales",
-];
+const CATALOG_DIRS = ['arkhe-agi-p2p/packages/mcp-server/locales'];
 
-const SOURCE_DIRS = [
-  "arkhe-agi-p2p/packages/mcp-server/src",
-];
+const SOURCE_DIRS = ['arkhe-agi-p2p/packages/mcp-server/src'];
 
 const FORBIDDEN_PT_PT_TERMS = {
-  consola: "console",
-  paragem: "parada",
-  "ecrã": "tela",
-  registo: "registro",
-  artefacto: "artefato",
-  ficheiro: "arquivo",
-  ficheiros: "arquivos",
-  utilizador: "usuário",
-  "secção": "seção",
-  "acção": "ação",
-  "actualização": "atualização",
-  actualizar: "atualizar",
-  "canónico": "canônico",
-  "monotónico": "monotônico",
-  descodificado: "decodificado",
-  descodificados: "decodificados",
-  "de facto": "de fato",
-  controlo: "controle",
-  registado: "registrado",
+  consola: 'console',
+  paragem: 'parada',
+  ecrã: 'tela',
+  registo: 'registro',
+  artefacto: 'artefato',
+  ficheiro: 'arquivo',
+  ficheiros: 'arquivos',
+  utilizador: 'usuário',
+  secção: 'seção',
+  acção: 'ação',
+  actualização: 'atualização',
+  actualizar: 'atualizar',
+  canónico: 'canônico',
+  monotónico: 'monotônico',
+  descodificado: 'decodificado',
+  descodificados: 'decodificados',
+  'de facto': 'de fato',
+  controlo: 'controle',
+  registado: 'registrado',
 };
 
 function escapeRegex(str) {
-  return str.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  return str.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
 function extractPlaceholders(str) {
@@ -66,13 +62,9 @@ function collectSourceFiles(dirPath, out = []) {
 
 function extractReferencedKeys(source) {
   const keys = new Set();
-  const patterns = [
-    /\bt\(\s*"([^"]+)"/g,
-    /\btFmt\(\s*"([^"]+)"/g,
-  ];
+  const patterns = [/\bt\(\s*"([^"]+)"/g, /\btFmt\(\s*"([^"]+)"/g];
   for (const re of patterns) {
-    let m;
-    while ((m = re.exec(source)) !== null) {
+    for (const m of source.matchAll(re)) {
       keys.add(m[1]);
     }
   }
@@ -84,8 +76,8 @@ function main() {
   const allKeys = new Set();
 
   for (const relDir of CATALOG_DIRS) {
-    const ptPath = path.join(REPO_ROOT, relDir, "pt-BR.json");
-    const enPath = path.join(REPO_ROOT, relDir, "en-US.json");
+    const ptPath = path.join(REPO_ROOT, relDir, 'pt-BR.json');
+    const enPath = path.join(REPO_ROOT, relDir, 'en-US.json');
 
     if (!fs.existsSync(ptPath)) {
       errors.push(`Missing pt-BR catalog: ${relDir}/pt-BR.json`);
@@ -96,8 +88,8 @@ function main() {
       continue;
     }
 
-    const pt = JSON.parse(fs.readFileSync(ptPath, "utf8"));
-    const en = JSON.parse(fs.readFileSync(enPath, "utf8"));
+    const pt = JSON.parse(fs.readFileSync(ptPath, 'utf8'));
+    const en = JSON.parse(fs.readFileSync(enPath, 'utf8'));
 
     for (const k of Object.keys(pt)) {
       allKeys.add(k);
@@ -113,20 +105,24 @@ function main() {
 
     for (const k of Object.keys(pt)) {
       if (!(k in en)) continue;
-      if (typeof pt[k] !== "string" || pt[k].trim() === "") {
+      if (typeof pt[k] !== 'string' || pt[k].trim() === '') {
         errors.push(`[${relDir}] Empty pt-BR value for "${k}"`);
       }
-      if (typeof en[k] !== "string" || en[k].trim() === "") {
+      if (typeof en[k] !== 'string' || en[k].trim() === '') {
         errors.push(`[${relDir}] Empty en-US value for "${k}"`);
       }
-      if (JSON.stringify(extractPlaceholders(pt[k])) !== JSON.stringify(extractPlaceholders(en[k]))) {
+      if (
+        JSON.stringify(extractPlaceholders(pt[k])) !== JSON.stringify(extractPlaceholders(en[k]))
+      ) {
         errors.push(`[${relDir}] Placeholder mismatch for "${k}"`);
       }
       for (const [term, replacement] of Object.entries(FORBIDDEN_PT_PT_TERMS)) {
-        const re = new RegExp(`(?<![\\p{L}\\p{N}_])${escapeRegex(term)}(?![\\p{L}\\p{N}_])`, "iu");
+        const re = new RegExp(`(?<![\\p{L}\\p{N}_])${escapeRegex(term)}(?![\\p{L}\\p{N}_])`, 'iu');
         const m = re.exec(pt[k]);
         if (m) {
-          errors.push(`[${relDir}] Forbidden pt-PT term "${m[0]}" in pt-BR key "${k}"; use "${replacement}"`);
+          errors.push(
+            `[${relDir}] Forbidden pt-PT term "${m[0]}" in pt-BR key "${k}"; use "${replacement}"`,
+          );
         }
       }
     }
@@ -134,7 +130,7 @@ function main() {
 
   for (const relDir of SOURCE_DIRS) {
     for (const filePath of collectSourceFiles(path.join(REPO_ROOT, relDir))) {
-      const content = fs.readFileSync(filePath, "utf8");
+      const content = fs.readFileSync(filePath, 'utf8');
       for (const key of extractReferencedKeys(content)) {
         if (!allKeys.has(key)) {
           errors.push(`[${path.relative(REPO_ROOT, filePath)}] Missing i18n key "${key}"`);
@@ -148,7 +144,9 @@ function main() {
     for (const err of errors) console.error(`  - ${err}`);
     process.exit(1);
   }
-  console.log(`i18n catalog check PASSED: ${allKeys.size} key(s) verified with 100% pt-BR/en-US parity and 0 pt-PT terms.`);
+  console.log(
+    `i18n catalog check PASSED: ${allKeys.size} key(s) verified with 100% pt-BR/en-US parity and 0 pt-PT terms.`,
+  );
 }
 
 main();

@@ -1,21 +1,15 @@
-import { useState, type FormEvent } from 'react';
 import { useWallet } from '@solana/wallet-adapter-react';
 import { LAMPORTS_PER_SOL, PublicKey } from '@solana/web3.js';
-import {
-  Banknote,
-  Coins,
-  Loader2,
-  Send,
-  ShieldAlert,
-} from 'lucide-react';
+import { Banknote, Coins, Loader2, Send, ShieldAlert } from 'lucide-react';
+import { type FormEvent, useState } from 'react';
 import { buildSettleRoyaltyTx } from '../anchor/client';
-import { hexToBytes, truncateAddress } from '../solana/config';
-import { useSolanaWorkspace } from '../solana/SolanaWorkspaceContext';
 import { ActivityFeedPanel } from '../components/ActivityFeedPanel';
-import { ConnectWalletBanner } from '../components/WalletPromptBanner';
 import { FormField } from '../components/FormField';
 import { getFormControlClassName } from '../components/formStyles';
 import { StatusBanner } from '../components/StatusBanner';
+import { ConnectWalletBanner } from '../components/WalletPromptBanner';
+import { hexToBytes, truncateAddress } from '../solana/config';
+import { useSolanaWorkspace } from '../solana/SolanaWorkspaceContext';
 
 export default function RoyaltiesSolanaBlinks() {
   const { connected, publicKey } = useWallet();
@@ -54,13 +48,11 @@ export default function RoyaltiesSolanaBlinks() {
       recordHash = hexToBytes(recordHashInput);
       if (recordHash.length !== 32) {
         throw new Error(
-          'O resumo BLAKE3 da obra deve conter exatamente 32 bytes (64 caracteres hexadecimais).'
+          'O resumo BLAKE3 da obra deve conter exatamente 32 bytes (64 caracteres hexadecimais).',
         );
       }
     } catch (err) {
-      setFormError(
-        err instanceof Error ? err.message : 'Resumo BLAKE3 da obra inválido.'
-      );
+      setFormError(err instanceof Error ? err.message : 'Resumo BLAKE3 da obra inválido.');
       return;
     }
 
@@ -104,13 +96,11 @@ export default function RoyaltiesSolanaBlinks() {
       settlementId = hexToBytes(settlementIdInput);
       if (settlementId.length !== 32) {
         throw new Error(
-          'O identificador de liquidação deve conter exatamente 32 bytes (64 caracteres hexadecimais).'
+          'O identificador de liquidação deve conter exatamente 32 bytes (64 caracteres hexadecimais).',
         );
       }
     } catch (err) {
-      setFormError(
-        err instanceof Error ? err.message : 'Identificador de liquidação inválido.'
-      );
+      setFormError(err instanceof Error ? err.message : 'Identificador de liquidação inválido.');
       return;
     }
 
@@ -122,9 +112,7 @@ export default function RoyaltiesSolanaBlinks() {
       }
       expirySlot = BigInt(trimmedSlot);
     } catch (err) {
-      setFormError(
-        err instanceof Error ? err.message : 'Slot de expiração inválido.'
-      );
+      setFormError(err instanceof Error ? err.message : 'Slot de expiração inválido.');
       return;
     }
 
@@ -133,13 +121,11 @@ export default function RoyaltiesSolanaBlinks() {
       voucherSignature = hexToBytes(voucherSignatureInput);
       if (voucherSignature.length !== 64) {
         throw new Error(
-          'A assinatura Ed25519 do voucher deve conter exatamente 64 bytes (128 caracteres hexadecimais).'
+          'A assinatura Ed25519 do voucher deve conter exatamente 64 bytes (128 caracteres hexadecimais).',
         );
       }
     } catch (err) {
-      setFormError(
-        err instanceof Error ? err.message : 'Assinatura Ed25519 do voucher inválida.'
-      );
+      setFormError(err instanceof Error ? err.message : 'Assinatura Ed25519 do voucher inválida.');
       return;
     }
 
@@ -169,7 +155,7 @@ export default function RoyaltiesSolanaBlinks() {
       });
       if (!result) {
         setFormError(
-          'A instrução settleRoyalty não foi confirmada. Consulte o painel Atividade Anchor & RPC ao lado.'
+          'A instrução settleRoyalty não foi confirmada. Consulte o painel Atividade Anchor & RPC ao lado.',
         );
       }
     } finally {
@@ -284,7 +270,10 @@ export default function RoyaltiesSolanaBlinks() {
                 step="0.001"
                 value={amountSol}
                 onChange={(e) => setAmountSol(e.target.value)}
-                className={getFormControlClassName('primary', 'w-full px-3.5 py-2.5 font-code-sm tabular-nums')}
+                className={getFormControlClassName(
+                  'primary',
+                  'w-full px-3.5 py-2.5 font-code-sm tabular-nums',
+                )}
               />
             </FormField>
           </div>
@@ -306,7 +295,10 @@ export default function RoyaltiesSolanaBlinks() {
                     value={voucherAuthorityInput}
                     onChange={(e) => setVoucherAuthorityInput(e.target.value)}
                     placeholder="Chave pública configurada em MmrRootCheckpoint..."
-                    className={getFormControlClassName('primary', 'w-full px-3.5 py-2.5 font-code-sm')}
+                    className={getFormControlClassName(
+                      'primary',
+                      'w-full px-3.5 py-2.5 font-code-sm',
+                    )}
                   />
                 </FormField>
                 <FormField id="voucher-expiry-slot" label="Slot de Expiração">
@@ -319,7 +311,7 @@ export default function RoyaltiesSolanaBlinks() {
                     placeholder="295000000"
                     className={getFormControlClassName(
                       'primary',
-                      'w-full px-3.5 py-2.5 font-code-sm tabular-nums'
+                      'w-full px-3.5 py-2.5 font-code-sm tabular-nums',
                     )}
                   />
                 </FormField>
@@ -334,7 +326,10 @@ export default function RoyaltiesSolanaBlinks() {
                   value={settlementIdInput}
                   onChange={(e) => setSettlementIdInput(e.target.value)}
                   placeholder="0123456789abcdef..."
-                  className={getFormControlClassName('primary', 'w-full px-3.5 py-2.5 font-code-sm')}
+                  className={getFormControlClassName(
+                    'primary',
+                    'w-full px-3.5 py-2.5 font-code-sm',
+                  )}
                 />
               </FormField>
               <FormField
@@ -347,7 +342,10 @@ export default function RoyaltiesSolanaBlinks() {
                   value={voucherSignatureInput}
                   onChange={(e) => setVoucherSignatureInput(e.target.value)}
                   placeholder="Assinatura Ed25519 de 64 bytes em hexadecimal..."
-                  className={getFormControlClassName('primary', 'w-full px-3.5 py-2.5 font-code-sm')}
+                  className={getFormControlClassName(
+                    'primary',
+                    'w-full px-3.5 py-2.5 font-code-sm',
+                  )}
                 />
               </FormField>
             </div>

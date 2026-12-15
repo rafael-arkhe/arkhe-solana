@@ -1,4 +1,4 @@
-@import '@arkhe/design-system/tokens.css';
+@import "@arkhe/design-system/tokens.css";
 
 /* Scoped local token overrides for arkhe-solana/frontend.
  * Keeps @arkhe/design-system/tokens.css as the sole external token import (no @arkhe/ui/theme.css)
@@ -24,7 +24,7 @@
   --border-control: #64748b;
 }
 
-[data-theme='dark'] {
+[data-theme="dark"] {
   /* Dark-mode Solana semantic accents (preserves dark-mode brand aesthetics, >= 4.5:1 contrast) */
   --solana-secondary-accent: #56ffa8;
   --solana-tertiary-accent: #00dbe9;
@@ -107,21 +107,21 @@
 
   /* Typography — aligned with bundled offline fonts and @arkhe/design-system stacks */
   --font-sans: var(--arkhe-font-sans);
-  --font-mono: 'JetBrains Mono', var(--arkhe-font-mono);
+  --font-mono: "JetBrains Mono", var(--arkhe-font-mono);
   --font-body-sm: var(--arkhe-font-sans);
   --font-body-md: var(--arkhe-font-sans);
   --font-body-lg: var(--arkhe-font-sans);
-  --font-display-lg: 'Space Grotesk', var(--arkhe-font-display);
-  --font-display-lg-mobile: 'Space Grotesk', var(--arkhe-font-display);
-  --font-headline-sm: 'Space Grotesk', var(--arkhe-font-display);
-  --font-headline-md: 'Space Grotesk', var(--arkhe-font-display);
-  --font-headline-lg: 'Space Grotesk', var(--arkhe-font-display);
-  --font-headline-lg-mobile: 'Space Grotesk', var(--arkhe-font-display);
-  --font-label-sm: 'JetBrains Mono', var(--arkhe-font-mono);
-  --font-label-md: 'JetBrains Mono', var(--arkhe-font-mono);
-  --font-code-sm: 'JetBrains Mono', var(--arkhe-font-mono);
-  --font-code-md: 'JetBrains Mono', var(--arkhe-font-mono);
-  --font-code-lg: 'JetBrains Mono', var(--arkhe-font-mono);
+  --font-display-lg: "Space Grotesk", var(--arkhe-font-display);
+  --font-display-lg-mobile: "Space Grotesk", var(--arkhe-font-display);
+  --font-headline-sm: "Space Grotesk", var(--arkhe-font-display);
+  --font-headline-md: "Space Grotesk", var(--arkhe-font-display);
+  --font-headline-lg: "Space Grotesk", var(--arkhe-font-display);
+  --font-headline-lg-mobile: "Space Grotesk", var(--arkhe-font-display);
+  --font-label-sm: "JetBrains Mono", var(--arkhe-font-mono);
+  --font-label-md: "JetBrains Mono", var(--arkhe-font-mono);
+  --font-code-sm: "JetBrains Mono", var(--arkhe-font-mono);
+  --font-code-md: "JetBrains Mono", var(--arkhe-font-mono);
+  --font-code-lg: "JetBrains Mono", var(--arkhe-font-mono);
 
   /* Type scale */
   --text-label-md: 0.75rem;

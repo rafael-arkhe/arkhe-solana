@@ -1,12 +1,13 @@
 // @vitest-environment jsdom
-import { useState } from 'react';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
 import { cleanup, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
+import { useState } from 'react';
 import { MemoryRouter, Route, Routes, useNavigate } from 'react-router-dom';
-import { AppShell } from './AppShell';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { getNetworkOptions, type SolanaNetworkId } from '../solana/config';
 import type { WorkspaceMode } from '../solana/SolanaWorkspaceContext';
+import { AppShell } from './AppShell';
 
 const mockSetNetwork = vi.fn();
 const mockSetMode = vi.fn();
@@ -173,7 +174,7 @@ describe('AppShell accessibility', () => {
     await user.keyboard('solana l');
     await waitFor(() => {
       expect(reopenedListbox.getAttribute('aria-activedescendant')).toBe(
-        reopenedOptions[1].getAttribute('id')
+        reopenedOptions[1].getAttribute('id'),
       );
     });
 

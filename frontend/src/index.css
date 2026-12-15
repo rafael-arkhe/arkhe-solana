@@ -1,5 +1,5 @@
-@import 'tailwindcss';
-@import './tokens/arkhe-bridge.css';
+@import "tailwindcss";
+@import "./tokens/arkhe-bridge.css";
 
 @layer base {
   html,
@@ -49,7 +49,9 @@
   font-weight: 500 !important;
   line-height: 16px !important;
   border: 1px solid var(--border-strong) !important;
-  transition: background-color 150ms ease, border-color 150ms ease !important;
+  transition:
+    background-color 150ms ease,
+    border-color 150ms ease !important;
 }
 
 .arkhe-wallet-btn.wallet-adapter-button-trigger:hover,
@@ -65,22 +67,22 @@
 }
 
 /* Scoped @arkhe/ui ThemeToggle styling backed by local arkhe-bridge.css aliases */
-[data-slot='theme-toggle'] {
+[data-slot="theme-toggle"] {
   background-color: var(--arkhe-surface-low);
   border: 1px solid var(--border-control);
 }
 
-[data-slot='theme-toggle'] > button {
+[data-slot="theme-toggle"] > button {
   color: var(--arkhe-on-surface-variant);
   border: 1px solid transparent;
 }
 
-[data-slot='theme-toggle'] > button:hover {
+[data-slot="theme-toggle"] > button:hover {
   background-color: var(--control);
   color: var(--arkhe-on-surface);
 }
 
-[data-slot='theme-toggle'] > button[aria-pressed='true'] {
+[data-slot="theme-toggle"] > button[aria-pressed="true"] {
   background-color: var(--arkhe-surface-lowest);
   border-color: var(--border-strong);
   color: var(--arkhe-on-surface);
@@ -88,7 +90,7 @@
   box-shadow: var(--arkhe-shadow-sm);
 }
 
-[data-slot='theme-toggle'] > button:focus-visible {
+[data-slot="theme-toggle"] > button:focus-visible {
   outline: 2px solid var(--focus-ring, var(--arkhe-focus-ring));
   outline-offset: 2px;
 }

@@ -1,5 +1,5 @@
 import { useWalletModal } from '@solana/wallet-adapter-react-ui';
-import { Wallet, AlertCircle, RotateCcw } from 'lucide-react';
+import { AlertCircle, RotateCcw, Wallet } from 'lucide-react';
 import { useSolanaWorkspace } from '../solana/SolanaWorkspaceContext';
 import { StatusBanner } from './StatusBanner';
 

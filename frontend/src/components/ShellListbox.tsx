@@ -1,10 +1,5 @@
-import { type ReactNode } from 'react';
-import {
-  Listbox,
-  ListboxButton,
-  ListboxOption,
-  ListboxOptions,
-} from '@headlessui/react';
+import { Listbox, ListboxButton, ListboxOption, ListboxOptions } from '@headlessui/react';
+import type { ReactNode } from 'react';
 
 export interface ShellListboxOption<T extends string> {
   value: T;
@@ -25,7 +20,7 @@ export interface ShellListboxProps<T extends string> {
   renderButton: (state: { open: boolean }) => ReactNode;
   renderOption: (
     option: ShellListboxOption<T>,
-    state: { selected: boolean; focus: boolean }
+    state: { selected: boolean; focus: boolean },
   ) => ReactNode;
 }
 

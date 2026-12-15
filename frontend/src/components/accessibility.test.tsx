@@ -1,16 +1,16 @@
-import { describe, expect, it, vi } from 'vitest';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { MemoryRouter } from 'react-router-dom';
-import { StatusBanner } from './StatusBanner';
+import { describe, expect, it, vi } from 'vitest';
+import ProvenanceWormgraph from '../pages/ProvenanceWormgraph';
+import RoyaltiesSolanaBlinks from '../pages/RoyaltiesSolanaBlinks';
+import WorkRegistrationC2Pa from '../pages/WorkRegistrationC2Pa';
+import HashBenchmarkUI from '../ui/components/HashBenchmarkUI';
+import { ActivityFeedPanel } from './ActivityFeedPanel';
 import { FileDropzone } from './FileDropzone';
 import { FormField } from './FormField';
 import { getFormControlClassName } from './formStyles';
+import { StatusBanner } from './StatusBanner';
 import { ConnectWalletBanner, RpcErrorBanner } from './WalletPromptBanner';
-import { ActivityFeedPanel } from './ActivityFeedPanel';
-import HashBenchmarkUI from '../ui/components/HashBenchmarkUI';
-import ProvenanceWormgraph from '../pages/ProvenanceWormgraph';
-import WorkRegistrationC2Pa from '../pages/WorkRegistrationC2Pa';
-import RoyaltiesSolanaBlinks from '../pages/RoyaltiesSolanaBlinks';
 
 vi.mock('@solana/wallet-adapter-react', () => ({
   useWallet: () => ({
@@ -102,7 +102,7 @@ function resolveCssColor(value: string, vars: Record<string, string>, depth = 0)
 
 function extractTailwindColors(
   bridgeCss: string,
-  designTokensCss: string
+  designTokensCss: string,
 ): {
   colors: Record<string, string>;
   lightColors: Record<string, string>;
@@ -121,7 +121,6 @@ function extractTailwindColors(
   const bridgeLightVars = bridgeLightMatch ? extractCssVars(bridgeLightMatch[1]) : {};
   const bridgeDarkMatch = bridgeCss.match(/\[data-theme=['"]dark['"]\]\s*\{([^}]*)\}/);
   const bridgeDarkVars = bridgeDarkMatch ? extractCssVars(bridgeDarkMatch[1]) : {};
-
   const themeBlockMatch = bridgeCss.match(/@theme\s+inline\s*\{([^}]*)\}/);
   const themeVars = themeBlockMatch ? extractCssVars(themeBlockMatch[1]) : {};
 
@@ -168,7 +167,7 @@ async function loadThemeTokens(): Promise<{
   const bridgeCss = readFileSync(new URL('../tokens/arkhe-bridge.css', import.meta.url), 'utf-8');
   const designTokensCss = readFileSync(
     new URL('../../node_modules/@arkhe/design-system/styles/tokens.css', import.meta.url),
-    'utf-8'
+    'utf-8',
   );
   const indexCssRaw = readFileSync(new URL('../index.css', import.meta.url), 'utf-8');
   return {
@@ -253,14 +252,14 @@ describe('WCAG 2.2 border token and focus indicator contrast', () => {
       expect(contrastRatio(lightColors.tertiary, surface)).toBeGreaterThanOrEqual(4.5);
       expect(contrastRatio(lightColors['solana-warning'], surface)).toBeGreaterThanOrEqual(4.5);
       expect(
-        contrastRatio(resolveCssColor(bridgeLightVars['--focus-ring'], lightVars), surface)
+        contrastRatio(resolveCssColor(bridgeLightVars['--focus-ring'], lightVars), surface),
       ).toBeGreaterThanOrEqual(3);
       expect(
-        contrastRatio(resolveCssColor(bridgeLightVars['--border-control'], lightVars), surface)
+        contrastRatio(resolveCssColor(bridgeLightVars['--border-control'], lightVars), surface),
       ).toBeGreaterThanOrEqual(3);
     }
     expect(
-      contrastRatio(lightColors['solana-warning'], lightColors['solana-warning-soft'])
+      contrastRatio(lightColors['solana-warning'], lightColors['solana-warning-soft']),
     ).toBeGreaterThanOrEqual(4.5);
 
     for (const surface of darkSurfaces) {
@@ -268,62 +267,70 @@ describe('WCAG 2.2 border token and focus indicator contrast', () => {
       expect(contrastRatio(colors.tertiary, surface)).toBeGreaterThanOrEqual(4.5);
       expect(contrastRatio(colors['solana-warning'], surface)).toBeGreaterThanOrEqual(4.5);
       expect(
-        contrastRatio(resolveCssColor(bridgeDarkVars['--focus-ring'], darkVars), surface)
+        contrastRatio(resolveCssColor(bridgeDarkVars['--focus-ring'], darkVars), surface),
       ).toBeGreaterThanOrEqual(3);
       expect(
-        contrastRatio(resolveCssColor(bridgeDarkVars['--border-control'], darkVars), surface)
+        contrastRatio(resolveCssColor(bridgeDarkVars['--border-control'], darkVars), surface),
       ).toBeGreaterThanOrEqual(3);
     }
     expect(
-      contrastRatio(colors['solana-warning'], colors['solana-warning-soft'])
+      contrastRatio(colors['solana-warning'], colors['solana-warning-soft']),
     ).toBeGreaterThanOrEqual(4.5);
 
     expect(indexCssRaw).toContain(
-      'outline: 2px solid var(--focus-ring, var(--arkhe-focus-ring)) !important;'
+      'outline: 2px solid var(--focus-ring, var(--arkhe-focus-ring)) !important;',
     );
-    expect(indexCssRaw).toContain("outline-offset: 2px !important;");
-    expect(indexCssRaw).toContain("[data-slot='theme-toggle']");
+    expect(indexCssRaw).toContain('outline-offset: 2px !important;');
+    expect(indexCssRaw).toMatch(/\[data-slot=['"]theme-toggle['"]\]/);
   });
 
   it('uses >= 3:1 border colors for wallet adapter modal overrides in index.css', async () => {
     const { colors, darkVars, indexCssRaw } = await loadThemeTokens();
     const modalWrapperMatch = indexCssRaw.match(/\.wallet-adapter-modal-wrapper\s*\{[^}]*\}/);
     const modalButtonMatch = indexCssRaw.match(
-      /\.wallet-adapter-modal-list\s+\.wallet-adapter-button\s*\{[^}]*\}/
+      /\.wallet-adapter-modal-list\s+\.wallet-adapter-button\s*\{[^}]*\}/,
     );
 
     expect(modalWrapperMatch?.[0]).toBeTruthy();
     expect(modalButtonMatch?.[0]).toBeTruthy();
 
-    const wrapperBorderRaw = modalWrapperMatch?.[0].match(
-      /border:\s*1px solid ([^;!]+?)(?:\s*!important)?;/
-    )?.[1]?.trim();
-    const buttonBorderRaw = modalButtonMatch?.[0].match(
-      /border:\s*1px solid ([^;!]+?)(?:\s*!important)?;/
-    )?.[1]?.trim();
+    const wrapperBorderRaw = modalWrapperMatch?.[0]
+      .match(/border:\s*1px solid ([^;!]+?)(?:\s*!important)?;/)?.[1]
+      ?.trim();
+    const buttonBorderRaw = modalButtonMatch?.[0]
+      .match(/border:\s*1px solid ([^;!]+?)(?:\s*!important)?;/)?.[1]
+      ?.trim();
 
-    const wrapperBorderHex = wrapperBorderRaw ? resolveCssColor(wrapperBorderRaw, darkVars) : undefined;
-    const buttonBorderHex = buttonBorderRaw ? resolveCssColor(buttonBorderRaw, darkVars) : undefined;
+    const wrapperBorderHex = wrapperBorderRaw
+      ? resolveCssColor(wrapperBorderRaw, darkVars)
+      : undefined;
+    const buttonBorderHex = buttonBorderRaw
+      ? resolveCssColor(buttonBorderRaw, darkVars)
+      : undefined;
 
     expect(wrapperBorderHex).toMatch(/^#[0-9a-fA-F]{6}$/);
     expect(buttonBorderHex).toMatch(/^#[0-9a-fA-F]{6}$/);
-    expect(contrastRatio(wrapperBorderHex!, colors['surface-container-low'])).toBeGreaterThanOrEqual(3);
+    expect(
+      contrastRatio(wrapperBorderHex!, colors['surface-container-low']),
+    ).toBeGreaterThanOrEqual(3);
     expect(contrastRatio(buttonBorderHex!, colors['surface-container'])).toBeGreaterThanOrEqual(3);
-    expect(contrastRatio(buttonBorderHex!, colors['surface-container-high'])).toBeGreaterThanOrEqual(3);
+    expect(
+      contrastRatio(buttonBorderHex!, colors['surface-container-high']),
+    ).toBeGreaterThanOrEqual(3);
   });
 });
 
 describe('Accessible shared primitives', () => {
   it('StatusBanner maps error to role="alert" and status/success/info to role="status" with aria-live="polite"', () => {
     const errorHtml = renderToStaticMarkup(
-      <StatusBanner variant="error">Erro de validação</StatusBanner>
+      <StatusBanner variant="error">Erro de validação</StatusBanner>,
     );
     expect(errorHtml).toContain('role="alert"');
     expect(errorHtml).not.toContain('aria-live="polite"');
 
     for (const variant of ['success', 'status', 'info'] as const) {
       const html = renderToStaticMarkup(
-        <StatusBanner variant={variant}>Operação concluída</StatusBanner>
+        <StatusBanner variant={variant}>Operação concluída</StatusBanner>,
       );
       expect(html).toContain('role="status"');
       expect(html).toContain('aria-live="polite"');
@@ -337,7 +344,7 @@ describe('Accessible shared primitives', () => {
         onChange={() => {}}
         title="Selecionar arquivo"
         description="Apenas hash local"
-      />
+      />,
     );
 
     expect(html).toContain('for="test-file-input"');
@@ -353,7 +360,7 @@ describe('Accessible shared primitives', () => {
     const html = renderToStaticMarkup(
       <FormField id="sample-field" label="Campo de teste">
         <input id="sample-field" type="text" className={getFormControlClassName('tertiary')} />
-      </FormField>
+      </FormField>,
     );
 
     expect(html).toContain('<label for="sample-field"');
@@ -367,13 +374,13 @@ describe('Accessible shared primitives', () => {
 describe('Component and page accessibility integration', () => {
   it('WalletPromptBanner uses status and alert roles appropriately', () => {
     const connectHtml = renderToStaticMarkup(
-      <ConnectWalletBanner actionLabel="assinar transações" />
+      <ConnectWalletBanner actionLabel="assinar transações" />,
     );
     expect(connectHtml).toContain('role="status"');
     expect(connectHtml).toContain('aria-live="polite"');
 
     const errorHtml = renderToStaticMarkup(
-      <RpcErrorBanner message="Timeout RPC" onRetry={() => {}} />
+      <RpcErrorBanner message="Timeout RPC" onRetry={() => {}} />,
     );
     expect(errorHtml).toContain('role="alert"');
   });
@@ -398,7 +405,7 @@ describe('Component and page accessibility integration', () => {
     const html = renderToStaticMarkup(
       <MemoryRouter>
         <ProvenanceWormgraph />
-      </MemoryRouter>
+      </MemoryRouter>,
     );
 
     for (const id of ['wormgraph-lookup', 'verify-hash', 'verify-root', 'verify-proof']) {
@@ -412,7 +419,7 @@ describe('Component and page accessibility integration', () => {
     const html = renderToStaticMarkup(
       <MemoryRouter>
         <WorkRegistrationC2Pa />
-      </MemoryRouter>
+      </MemoryRouter>,
     );
 
     for (const id of ['c2pa-file-upload', 'payload-text', 'metadata-uri']) {
@@ -427,7 +434,7 @@ describe('Component and page accessibility integration', () => {
     const html = renderToStaticMarkup(
       <MemoryRouter>
         <RoyaltiesSolanaBlinks />
-      </MemoryRouter>
+      </MemoryRouter>,
     );
 
     const allInputIds = [
