@@ -22,7 +22,7 @@ ArkheOS é uma distribuição Linux cuja função primária não é executar apl
 | Camada | Alteração face à v2 |
 | --- | --- |
 | L0 — Hardware | Inalterada (TPM 2.0, TEE, GPU TEE) |
-| L1 — Boot | Política PCR[0,4,7,11] com systemd-pcrlock primário; re-selagem pós-actualização |
+| L1 — Boot | Política PCR[0,4,7,11] com systemd-pcrlock primário; re-selagem pós-atualização |
 | L2 — Kernel Arkhe | MMR baseado em tari_mmr com extensão BLAKE3; arkhe-gate como daemon + BPF LSM |
 | L3 — Base | bootc + composefs + fs-verity em vez de “ostree A/B”; systemd ≥ 258 e Landlock ABI ≥ 11 |
 | L4 — Verificação | Gate 3.5 (Rekor body consistency); bundle auto-contido; arkhe-verify-host alinhado com sigstore-verifier |

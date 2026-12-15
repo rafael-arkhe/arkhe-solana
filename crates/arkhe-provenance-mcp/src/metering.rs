@@ -65,6 +65,32 @@ impl UsageLedger {
     pub fn new(pool: PgPool) -> Self {
         Self { pool }
     }
+
+    /// Localiza o evento de uso mais recente associado a um `evidence_hash`.
+    pub async fn find_by_evidence_hash(
+        &self,
+        evidence_hash: &str,
+    ) -> Result<Option<crate::runtime_evidence::UsageEventReference>, MeteringError> {
+        let row = sqlx::query(
+            r#"
+            SELECT request_id, domain_outcome, execution_status
+            FROM usage_events
+            WHERE evidence_hash = $1
+            ORDER BY started_at DESC
+            LIMIT 1
+            "#,
+        )
+        .bind(evidence_hash)
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(|e| MeteringError::Unavailable(e.to_string()))?;
+
+        Ok(row.map(|row| crate::runtime_evidence::UsageEventReference {
+            request_id: row.get("request_id"),
+            domain_outcome: row.get("domain_outcome"),
+            execution_status: row.get("execution_status"),
+        }))
+    }
 }
 
 #[async_trait]

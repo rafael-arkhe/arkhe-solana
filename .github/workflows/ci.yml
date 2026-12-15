@@ -26,6 +26,24 @@ jobs:
         run: python3 tools/scripts/check_zero_byte_files.py
       - name: Run repository hygiene guard
         run: python3 tools/scripts/check_repo_hygiene.py
+      - name: Run repository hygiene unit tests
+        run: python3 -m unittest tools/scripts/test_check_repo_hygiene.py -v
+
+  bridge-contracts:
+    name: Solidity Bridge Contracts (Circle CCTP & Wormhole NTT)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "22"
+      - name: Install bridge contract dependencies
+        working-directory: bridge
+        run: npm ci
+      - name: Compile and test Circle CCTP & Wormhole NTT gateways
+        working-directory: bridge
+        run: npm test
 
   build_and_test:
     runs-on: ubuntu-latest
@@ -55,6 +73,9 @@ jobs:
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
       - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
@@ -69,13 +90,38 @@ jobs:
           cargo clippy --manifest-path programs/arkhe-verify/Cargo.toml --all-targets -- -D warnings
           cargo fmt --manifest-path programs/arkhe-verify/Cargo.toml -- --check
 
-      - name: Run frontend Anchor client tests
+      - name: Run frontend Anchor client lint & tests
         working-directory: frontend
         env:
           NODE_AUTH_TOKEN: ""
         run: |
           npm ci
+          npm run lint
           npm test -- --run
+
+      - name: Check Prettier formatting on changed JS/TS files
+        if: github.event_name == 'pull_request'
+        env:
+          BASE_REF: ${{ github.base_ref }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          NODE_AUTH_TOKEN: ""
+        run: |
+          set -euo pipefail
+          if git rev-parse --verify "origin/${BASE_REF}" >/dev/null 2>&1; then
+            DIFF_RANGE="origin/${BASE_REF}...HEAD"
+          else
+            DIFF_RANGE="${BASE_SHA}...HEAD"
+          fi
+          mapfile -d '' -t CHANGED_FILES < <(
+            git diff -z --name-only --diff-filter=ACMR "${DIFF_RANGE}" -- '*.js' '*.ts'
+          )
+          if [ "${#CHANGED_FILES[@]}" -eq 0 ]; then
+            echo "No changed .js or .ts files to check with Prettier."
+            exit 0
+          fi
+          printf 'Checking %d changed JS/TS file(s) with Prettier:\n' "${#CHANGED_FILES[@]}"
+          printf '  %s\n' "${CHANGED_FILES[@]}"
+          npx --yes prettier@3.5.3 --check "${CHANGED_FILES[@]}"
 
       - name: Install Solana CLI & Anchor CLI 0.30.1
         run: |
@@ -130,6 +176,36 @@ jobs:
         with:
           node-version: "22"
       - run: node scripts/check-pt-br-localization.mjs
+
+  js-ts-lint:
+    name: JS/TS Lint (Prettier, oxlint & preflight-verifier)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "22"
+      - name: Check root JS/TS formatting with Prettier
+        env:
+          NODE_AUTH_TOKEN: ""
+        run: |
+          yarn install --frozen-lockfile
+          npm run lint
+      - name: Lint frontend with oxlint
+        working-directory: frontend
+        env:
+          NODE_AUTH_TOKEN: ""
+        run: |
+          npm ci
+          npm run lint
+      - name: Lint arkhe-preflight-verifier
+        working-directory: arkhe-preflight-verifier
+        run: |
+          npm ci
+          npm run lint
 
   pre-commit-validate:
     name: "Validate .pre-commit-config.yaml & SHA pinning"

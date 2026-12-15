@@ -6,9 +6,12 @@ publish = false
 
 [dependencies]
 anyhow = "1"
+arkhe-runtime-client = { git = "https://github.com/rafael-arkhe/arkhe-chain", rev = "7623b034ced26f5d6f2ee1d8a5a85e565b51cbc2" }
 async-trait = "0.1"
 axum = "0.8.9"
 chrono = { version = "0.4", features = ["serde"] }
+circle-gateway = { path = "../../bridge/circle-gateway" }
+hex = "0.4"
 reqwest = { version = "0.12", default-features = true, features = ["json"] }
 rmcp = { version = "3.5.1", features = ["server", "transport-streamable-http-server", "transport-streamable-http-server-session", "schemars"] }
 rust_decimal = { version = "1", features = ["serde"] }
@@ -29,6 +32,7 @@ tokio-util = "0.7.20"
 tracing = "0.1.44"
 tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }
 uuid = { version = "1", features = ["serde", "v4"] }
+wormhole-ntt = { path = "../../bridge/wormhole-ntt" }
 
 [dev-dependencies]
 anyhow = "1"

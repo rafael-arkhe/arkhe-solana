@@ -1,5 +1,6 @@
-import react from '@vitejs/plugin-react'
-import { defineConfig, type Plugin } from 'vite'
+import tailwindcss from "@tailwindcss/vite";
+import react from "@vitejs/plugin-react";
+import { defineConfig, type Plugin } from "vite";
 
 /**
  * Remove diretivas `@import url(...)` de CDNs de fontes remotas embutidas por
@@ -7,31 +8,31 @@ import { defineConfig, type Plugin } from 'vite'
  * preservando CSP estrita (`font-src 'self'`) e zero requisições externas.
  */
 function stripRemoteFontImports(): Plugin {
-  const remoteFontImportRe =
-    /@import\s+(?:url\(\s*["']?https?:\/\/(?:fonts\.googleapis\.com|fonts\.gstatic\.com)[^)]*\)|["']https?:\/\/(?:fonts\.googleapis\.com|fonts\.gstatic\.com)[^"']*["'])\s*;\s*/gi
-  return {
-    name: 'arkhe-strip-remote-font-imports',
-    enforce: 'pre',
-    transform(code, id) {
-      if (!id.endsWith('.css')) {
-        return null
-      }
-      const next = code.replace(remoteFontImportRe, '')
-      if (next === code) {
-        return null
-      }
-      return {
-        code: next,
-        map: null,
-      }
-    },
-  }
+    const remoteFontImportRe =
+        /@import\s+(?:url\(\s*["']?https?:\/\/(?:fonts\.googleapis\.com|fonts\.gstatic\.com)[^)]*\)|["']https?:\/\/(?:fonts\.googleapis\.com|fonts\.gstatic\.com)[^"']*["'])\s*;\s*/gi;
+    return {
+        name: "arkhe-strip-remote-font-imports",
+        enforce: "pre",
+        transform(code, id) {
+            if (!id.endsWith(".css")) {
+                return null;
+            }
+            const next = code.replace(remoteFontImportRe, "");
+            if (next === code) {
+                return null;
+            }
+            return {
+                code: next,
+                map: null,
+            };
+        },
+    };
 }
 
 // https://vite.dev/config/
 export default defineConfig({
-  plugins: [stripRemoteFontImports(), react()],
-  build: {
-    assetsInlineLimit: 0,
-  },
-})
+    plugins: [stripRemoteFontImports(), react(), tailwindcss()],
+    build: {
+        assetsInlineLimit: 0,
+    },
+});
