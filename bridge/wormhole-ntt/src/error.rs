@@ -9,14 +9,26 @@ pub enum WormholeNttError {
     #[error("malformed VAA: {0}")]
     MalformedVaa(String),
 
+    #[error("unknown guardian set index {guardian_set_index}")]
+    UnknownGuardianSet { guardian_set_index: u32 },
+
+    #[error("invalid guardian signature for index {guardian_index}: {reason}")]
+    InvalidSignature { guardian_index: u8, reason: String },
+
     #[error("insufficient guardian quorum: got {actual} signatures, need at least {required}")]
     InsufficientQuorum { actual: usize, required: usize },
 
-    #[error("guardian set index mismatch: expected {expected}, got {actual}")]
-    InvalidGuardianSet { expected: u32, actual: u32 },
-
     #[error("invalid guardian signature at index {guardian_index}: {reason}")]
-    InvalidSignature { guardian_index: u8, reason: String },
+    InvalidGuardianSignature { guardian_index: u8, reason: String },
+
+    #[error("unknown or expired guardian set {guardian_set_index}")]
+    UnknownGuardianSet { guardian_set_index: u32 },
+
+    #[error("failed to synchronize guardian set {guardian_set_index}: {reason}")]
+    GuardianSetSync {
+        guardian_set_index: u32,
+        reason: String,
+    },
 
     #[error("untrusted emitter chain {chain_id} address {emitter}")]
     UntrustedEmitter { chain_id: u16, emitter: String },
@@ -30,8 +42,8 @@ pub enum WormholeNttError {
     #[error("VAA {vaa_hash} already consumed; refusing to double-settle")]
     VaaAlreadyConsumed { vaa_hash: String },
 
-    #[error("wormhole NTT settlement is disabled until Phase 2 audit completes: {0}")]
-    SettlementDisabled(String),
+    #[error("replay store error: {0}")]
+    Storage(String),
 
     #[error("http transport error: {0}")]
     Transport(String),

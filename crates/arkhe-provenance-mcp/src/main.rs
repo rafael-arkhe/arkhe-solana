@@ -45,6 +45,7 @@ async fn main() -> anyhow::Result<()> {
         .as_deref()
         .is_some_and(|u| !u.trim().is_empty());
     let shared = ArkheMcp::new(pool, preflight_url, price_book_version, mcp_config)?;
+    let runtime_evidence_configured = shared.runtime_evidence_configured();
     tracing::info!(
         runtime_evidence_enabled = runtime_configured,
         "Initialized Arkhe provenance MCP service"
@@ -70,7 +71,7 @@ async fn main() -> anyhow::Result<()> {
     let listener = tokio::net::TcpListener::bind(addr).await?;
     tracing::info!(
         %addr,
-        runtime_client_configured = shared.runtime_client().is_some(),
+        runtime_client_configured = runtime_evidence_configured,
         "Arkhe metered MCP server listening"
     );
 

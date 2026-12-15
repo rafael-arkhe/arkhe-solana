@@ -8,14 +8,19 @@ pub mod vaa;
 
 pub use client::{VaaProvider, WormholescanClient};
 pub use error::WormholeNttError;
-pub use relayer::{InMemoryVaaStore, SolanaNttPort, VaaReplayStore, WormholeNttRelayer};
+#[cfg(any(test, feature = "in-memory-store"))]
+pub use relayer::InMemoryVaaStore;
+pub use relayer::{
+    PostgresVaaStore, SolanaNttPort, SolanaNttRpcConfig, SolanaRpcNttPort, VaaReplayStore,
+    WormholeNttRelayer,
+};
 pub use types::{
     deterministic_ntt_nonce, NttMode, NttRoyaltyPayload, NttSettlementReceipt, NttTransferRequest,
     VerifiedVaa, WormholeChainId, WormholeNttConfig,
 };
 pub use vaa::{
-    double_keccak256, encode_signed_vaa, encode_vaa, guardian_address_from_verifying_key,
-    parse_and_verify_vaa, GuardianSet, VaaEnvelopeParams,
+    compute_vaa_digest, encode_vaa, ethereum_address_from_verifying_key, parse_and_verify_vaa,
+    sign_vaa, GuardianSet, GuardianSetProvider, StaticGuardianSetProvider, VaaEnvelopeParams,
 };
 
 /// Embedded compiled ABI for `bridge/wormhole-ntt/contracts/ArkheRoyaltyGateway.sol`.

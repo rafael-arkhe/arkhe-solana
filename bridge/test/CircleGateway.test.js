@@ -3,10 +3,16 @@ const { ethers } = require("hardhat");
 
 describe("Circle CCTP ArkheRoyaltyGateway", function () {
     const SOLANA_DOMAIN = 5;
-    const ETHEREUM_DOMAIN = 0;
+    const EVM_DOMAIN = 0;
     const WORK_ID = ethers.keccak256(ethers.toUtf8Bytes("arkhe:work:001"));
     const PROVENANCE_HASH = ethers.keccak256(
         ethers.toUtf8Bytes("arkhe:provenance:blake3:001"),
+    );
+    const SPLITS_HASH = ethers.keccak256(
+        ethers.toUtf8Bytes("arkhe:splits:001"),
+    );
+    const ARKHE_CCTP_HOOK_TAG = ethers.keccak256(
+        ethers.toUtf8Bytes("ARKHE_CCTP_HOOK_V1"),
     );
     const MINT_RECIPIENT = ethers.zeroPadValue(
         "0x1111111111111111111111111111111111111111",
@@ -16,84 +22,149 @@ describe("Circle CCTP ArkheRoyaltyGateway", function () {
         "0x2222222222222222222222222222222222222222",
         32,
     );
+    const TRUSTED_REMOTE_GATEWAY = ethers.zeroPadValue(
+        "0x7777777777777777777777777777777777777777",
+        32,
+    );
     const ATTESTATION = ethers.toUtf8Bytes("circle-iris-valid-attestation-v1");
     const ATTESTATION_HASH = ethers.keccak256(ATTESTATION);
-    const ARKHE_CCTP_HOOK_TAG = ethers.keccak256(
-        ethers.toUtf8Bytes("ARKHE_CCTP_HOOK_V2"),
+    const ARKHE_HOOK_TAG = ethers.keccak256(
+        ethers.toUtf8Bytes("ARKHE_CCTP_PROVENANCE_HOOK_V2"),
     );
 
     function encodeCctpV2Message({
-        version = 1,
-        sourceDomain = SOLANA_DOMAIN,
-        destinationDomain = ETHEREUM_DOMAIN,
-        nonce = 1n,
-        sender = MINT_RECIPIENT,
-        recipient = DEST_CALLER,
-        destinationCaller = ethers.ZeroHash,
-        minFinalityThreshold = 0,
-        finalityThresholdExecuted = 0,
-        burnVersion = 1,
-        burnToken = ethers.ZeroHash,
-        mintRecipient,
+        sourceDomain,
+        destinationDomain = 0,
+        sourceNonce,
+        recipientAddress,
         amount,
-        messageSender = MINT_RECIPIENT,
-        maxFee = 0n,
-        feeExecuted = 0n,
-        expirationBlock = 0n,
-        hookTag = ARKHE_CCTP_HOOK_TAG,
+        workId,
+        provenanceHash,
+        splitsHash = ethers.ZeroHash,
+        clientNonce = ethers.ZeroHash,
+        hookTag = ARKHE_HOOK_TAG,
+    }) {
+        const abiCoder = ethers.AbiCoder.defaultAbiCoder();
+        const hookData = abiCoder.encode(
+            ["bytes32", "bytes32", "bytes32", "bytes32", "bytes32"],
+            [hookTag, workId, provenanceHash, splitsHash, clientNonce],
+        );
+
+        const header = ethers.solidityPacked(
+            [
+                "uint32", // version = 1 (CCTP V2)
+                "uint32", // sourceDomain
+                "uint32", // destinationDomain
+                "bytes32", // nonce
+                "bytes32", // sender
+                "bytes32", // recipient
+                "bytes32", // destinationCaller
+                "uint32", // minFinalityThreshold
+                "uint32", // finalityThresholdExecuted
+            ],
+            [
+                1,
+                sourceDomain,
+                destinationDomain,
+                ethers.zeroPadValue(ethers.toBeHex(sourceNonce), 32),
+                ethers.ZeroHash,
+                ethers.ZeroHash,
+                ethers.ZeroHash,
+                0,
+                0,
+            ],
+        );
+
+        const burnBodyHeader = ethers.solidityPacked(
+            [
+                "uint32", // burn message version = 1
+                "bytes32", // burnToken
+                "bytes32", // mintRecipient
+                "uint256", // amount
+                "bytes32", // messageSender
+                "uint256", // maxFee
+                "uint256", // feeExecuted
+                "uint256", // expirationBlock
+            ],
+            [
+                1,
+                ethers.ZeroHash,
+                ethers.zeroPadValue(recipientAddress, 32),
+                amount,
+                ethers.ZeroHash,
+                0n,
+                0n,
+                0n,
+            ],
+        );
+
+        return ethers.concat([header, burnBodyHeader, hookData]);
+    }
+
+    function buildCctpV2Message({
+        sourceDomain = SOLANA_DOMAIN,
+        destinationDomain = EVM_DOMAIN,
+        nonce = 1n,
+        mintRecipientAddress,
+        amount,
+        messageSender = TRUSTED_REMOTE_GATEWAY,
         workId = WORK_ID,
         provenanceHash = PROVENANCE_HASH,
-        splitsHash = ethers.keccak256(ethers.toUtf8Bytes("splits-001")),
+        splitsHash = SPLITS_HASH,
+        hookTag = ARKHE_CCTP_HOOK_TAG,
     }) {
         const hookData = ethers.AbiCoder.defaultAbiCoder().encode(
             ["bytes32", "bytes32", "bytes32", "bytes32"],
             [hookTag, workId, provenanceHash, splitsHash],
         );
-        const mintRecipientBytes32 =
-            mintRecipient.length === 66
-                ? mintRecipient
-                : ethers.zeroPadValue(mintRecipient, 32);
-
-        return ethers.solidityPacked(
+        const burnBody = ethers.solidityPacked(
             [
-                "uint32",
-                "uint32",
-                "uint32",
-                "bytes32",
-                "bytes32",
-                "bytes32",
-                "bytes32",
-                "uint32",
-                "uint32",
-                "uint32",
-                "bytes32",
-                "bytes32",
-                "uint256",
-                "bytes32",
-                "uint256",
-                "uint256",
-                "uint256",
-                "bytes",
+                "uint32", // burn version = 1
+                "bytes32", // burnToken
+                "bytes32", // mintRecipient
+                "uint256", // amount
+                "bytes32", // messageSender (remote gateway)
+                "uint256", // maxFee
+                "uint256", // feeExecuted
+                "uint256", // expirationBlock
+                "bytes", // hookData
             ],
             [
-                version,
-                sourceDomain,
-                destinationDomain,
-                ethers.zeroPadValue(ethers.toBeHex(nonce), 32),
-                sender,
-                recipient,
-                destinationCaller,
-                minFinalityThreshold,
-                finalityThresholdExecuted,
-                burnVersion,
-                burnToken,
-                mintRecipientBytes32,
+                1,
+                ethers.ZeroHash,
+                ethers.zeroPadValue(mintRecipientAddress, 32),
                 amount,
                 messageSender,
-                maxFee,
-                feeExecuted,
-                expirationBlock,
+                0n,
+                0n,
+                0n,
                 hookData,
+            ],
+        );
+        return ethers.solidityPacked(
+            [
+                "uint32", // message version = 1
+                "uint32", // sourceDomain
+                "uint32", // destinationDomain
+                "bytes32", // nonce
+                "bytes32", // sender (TokenMessenger)
+                "bytes32", // recipient
+                "bytes32", // destinationCaller
+                "uint32", // minFinalityThreshold
+                "uint32", // finalityThresholdExecuted
+                "bytes", // messageBody
+            ],
+            [
+                1,
+                sourceDomain,
+                destinationDomain,
+                ethers.toBeHex(nonce, 32),
+                ethers.ZeroHash,
+                ethers.ZeroHash,
+                ethers.ZeroHash,
+                2000,
+                2000,
+                burnBody,
             ],
         );
     }
@@ -129,6 +200,9 @@ describe("Circle CCTP ArkheRoyaltyGateway", function () {
 
         const RELAYER_ROLE = await gateway.RELAYER_ROLE();
         await gateway.connect(admin).grantRole(RELAYER_ROLE, relayer.address);
+        await gateway
+            .connect(admin)
+            .setTrustedRemoteGateway(SOLANA_DOMAIN, TRUSTED_REMOTE_GATEWAY);
 
         await usdc.mint(licensee.address, 10_000_000n);
         await usdc
@@ -148,7 +222,7 @@ describe("Circle CCTP ArkheRoyaltyGateway", function () {
         };
     }
 
-    it("burns USDC via CCTP, binds work ID & splits, and mints on completion", async function () {
+    it("burns USDC via CCTP V2 hook, binds work ID & splits, and mints on completion", async function () {
         const { licensee, relayer, creator, usdc, tokenMessenger, gateway } =
             await deployFixture();
 
@@ -156,6 +230,17 @@ describe("Circle CCTP ArkheRoyaltyGateway", function () {
             { recipient: MINT_RECIPIENT, bps: 8500 },
             { recipient: DEST_CALLER, bps: 1500 },
         ];
+        const expectedSplitsHash = ethers.keccak256(
+            ethers.AbiCoder.defaultAbiCoder().encode(
+                ["tuple(bytes32 recipient, uint16 bps)[]"],
+                [splits],
+            ),
+        );
+        const expectedHookData = await gateway.encodeHookData(
+            WORK_ID,
+            PROVENANCE_HASH,
+            expectedSplitsHash,
+        );
         const clientNonce = ethers.keccak256(ethers.toUtf8Bytes("nonce-001"));
         const amount = 2_500_000n;
 
@@ -193,34 +278,28 @@ describe("Circle CCTP ArkheRoyaltyGateway", function () {
                 MINT_RECIPIENT,
                 DEST_CALLER,
                 1n,
-                ethers.keccak256(
-                    ethers.AbiCoder.defaultAbiCoder().encode(
-                        ["tuple(bytes32 recipient, uint16 bps)[]"],
-                        [splits],
-                    ),
-                ),
+                expectedSplitsHash,
+            )
+            .and.to.emit(tokenMessenger, "BurnDepositedWithHook")
+            .withArgs(
+                1n,
+                amount,
+                SOLANA_DOMAIN,
+                MINT_RECIPIENT,
+                DEST_CALLER,
+                0n,
+                2000,
+                expectedHookData,
             );
 
         expect(await tokenMessenger.totalBurned()).to.equal(amount);
+        expect(await tokenMessenger.lastHookData()).to.equal(expectedHookData);
         expect(await usdc.balanceOf(licensee.address)).to.equal(7_500_000n);
 
-        const expectedSplitsHash = ethers.keccak256(
-            ethers.AbiCoder.defaultAbiCoder().encode(
-                ["tuple(bytes32 recipient, uint16 bps)[]"],
-                [splits],
-            ),
-        );
-        const expectedHookData = await gateway.encodeCctpHookData(
-            WORK_ID,
-            PROVENANCE_HASH,
-            expectedSplitsHash,
-        );
-        expect(await tokenMessenger.lastHookData()).to.equal(expectedHookData);
-
-        const cctpMessage = encodeCctpV2Message({
+        const cctpMessage = buildCctpV2Message({
             sourceDomain: SOLANA_DOMAIN,
             nonce: 1n,
-            mintRecipient: creator.address,
+            mintRecipientAddress: creator.address,
             amount,
             workId: WORK_ID,
             provenanceHash: PROVENANCE_HASH,
@@ -245,79 +324,72 @@ describe("Circle CCTP ArkheRoyaltyGateway", function () {
         expect(await usdc.balanceOf(creator.address)).to.equal(amount);
     });
 
-    it("rejects tampered calldata metadata and malformed CCTP V2 messages on completion", async function () {
+    it("reverts completeRoyaltySettlement when calldata disagrees with cctpMessage or sender is untrusted", async function () {
         const { relayer, creator, gateway } = await deployFixture();
         const amount = 1_500_000n;
         const sourceTxHash = ethers.keccak256(
-            ethers.toUtf8Bytes("evm-tx-tamper"),
+            ethers.toUtf8Bytes("tx-mismatch"),
         );
-
-        const validMessage = encodeCctpV2Message({
+        const validMsg = buildCctpV2Message({
             sourceDomain: SOLANA_DOMAIN,
-            nonce: 42n,
-            mintRecipient: creator.address,
+            nonce: 7n,
+            mintRecipientAddress: creator.address,
             amount,
-            workId: WORK_ID,
-            provenanceHash: PROVENANCE_HASH,
         });
 
-        // Tampered workId in calldata must revert
-        const tamperedWorkId = ethers.keccak256(
-            ethers.toUtf8Bytes("arkhe:work:tampered"),
+        // Mismatched workId
+        const wrongWorkId = ethers.keccak256(ethers.toUtf8Bytes("wrong-work"));
+        await expect(
+            gateway
+                .connect(relayer)
+                .completeRoyaltySettlement(
+                    validMsg,
+                    ATTESTATION,
+                    wrongWorkId,
+                    PROVENANCE_HASH,
+                    SOLANA_DOMAIN,
+                    7n,
+                    sourceTxHash,
+                ),
+        ).to.be.revertedWithCustomError(gateway, "CctpProvenanceMismatch");
+
+        // Mismatched provenanceHash
+        const wrongProv = ethers.keccak256(
+            ethers.toUtf8Bytes("wrong-provenance"),
         );
         await expect(
             gateway
                 .connect(relayer)
                 .completeRoyaltySettlement(
-                    validMessage,
-                    ATTESTATION,
-                    tamperedWorkId,
-                    PROVENANCE_HASH,
-                    SOLANA_DOMAIN,
-                    42n,
-                    sourceTxHash,
-                ),
-        ).to.be.revertedWithCustomError(gateway, "ProvenanceMetadataMismatch");
-
-        // Tampered provenanceHash in calldata must revert
-        const tamperedProv = ethers.keccak256(
-            ethers.toUtf8Bytes("arkhe:provenance:tampered"),
-        );
-        await expect(
-            gateway
-                .connect(relayer)
-                .completeRoyaltySettlement(
-                    validMessage,
+                    validMsg,
                     ATTESTATION,
                     WORK_ID,
-                    tamperedProv,
+                    wrongProv,
                     SOLANA_DOMAIN,
-                    42n,
+                    7n,
                     sourceTxHash,
                 ),
-        ).to.be.revertedWithCustomError(gateway, "ProvenanceMetadataMismatch");
+        ).to.be.revertedWithCustomError(gateway, "CctpProvenanceMismatch");
 
-        // Tampered sourceDomain in calldata must revert
+        // Mismatched sourceDomain
+        await expect(
+            gateway.connect(relayer).completeRoyaltySettlement(
+                validMsg,
+                ATTESTATION,
+                WORK_ID,
+                PROVENANCE_HASH,
+                6, // Base instead of Solana
+                7n,
+                sourceTxHash,
+            ),
+        ).to.be.revertedWithCustomError(gateway, "CctpSourceDomainMismatch");
+
+        // Mismatched sourceNonce
         await expect(
             gateway
                 .connect(relayer)
                 .completeRoyaltySettlement(
-                    validMessage,
-                    ATTESTATION,
-                    WORK_ID,
-                    PROVENANCE_HASH,
-                    ETHEREUM_DOMAIN,
-                    42n,
-                    sourceTxHash,
-                ),
-        ).to.be.revertedWithCustomError(gateway, "SourceDomainMismatch");
-
-        // Tampered sourceNonce in calldata must revert
-        await expect(
-            gateway
-                .connect(relayer)
-                .completeRoyaltySettlement(
-                    validMessage,
+                    validMsg,
                     ATTESTATION,
                     WORK_ID,
                     PROVENANCE_HASH,
@@ -325,45 +397,44 @@ describe("Circle CCTP ArkheRoyaltyGateway", function () {
                     99n,
                     sourceTxHash,
                 ),
-        ).to.be.revertedWithCustomError(gateway, "SourceNonceMismatch");
+        ).to.be.revertedWithCustomError(gateway, "CctpNonceMismatch");
 
-        // Invalid hook tag in cctpMessage must revert
-        const badHookTagMessage = encodeCctpV2Message({
+        // Untrusted remote gateway sender
+        const untrustedMsg = buildCctpV2Message({
             sourceDomain: SOLANA_DOMAIN,
-            nonce: 42n,
-            mintRecipient: creator.address,
+            nonce: 8n,
+            mintRecipientAddress: creator.address,
             amount,
-            hookTag: ethers.keccak256(ethers.toUtf8Bytes("WRONG_HOOK_TAG")),
+            messageSender: ethers.zeroPadValue(
+                "0x9999999999999999999999999999999999999999",
+                32,
+            ),
         });
         await expect(
             gateway
                 .connect(relayer)
                 .completeRoyaltySettlement(
-                    badHookTagMessage,
+                    untrustedMsg,
                     ATTESTATION,
                     WORK_ID,
                     PROVENANCE_HASH,
                     SOLANA_DOMAIN,
-                    42n,
+                    8n,
                     sourceTxHash,
                 ),
-        ).to.be.revertedWithCustomError(gateway, "InvalidCctpHookData");
+        ).to.be.revertedWithCustomError(gateway, "UntrustedRemoteGateway");
 
-        // Truncated / malformed message must revert
-        const truncatedMessage = ethers.AbiCoder.defaultAbiCoder().encode(
-            ["address", "uint256"],
-            [creator.address, amount],
-        );
+        // Truncated / malformed message
         await expect(
             gateway
                 .connect(relayer)
                 .completeRoyaltySettlement(
-                    truncatedMessage,
+                    "0x1234",
                     ATTESTATION,
                     WORK_ID,
                     PROVENANCE_HASH,
                     SOLANA_DOMAIN,
-                    42n,
+                    7n,
                     sourceTxHash,
                 ),
         ).to.be.revertedWithCustomError(gateway, "InvalidCctpMessage");
@@ -404,13 +475,11 @@ describe("Circle CCTP ArkheRoyaltyGateway", function () {
                 ),
         ).to.be.revertedWithCustomError(gateway, "DuplicateClientNonce");
 
-        const cctpMessage = encodeCctpV2Message({
+        const cctpMessage = buildCctpV2Message({
             sourceDomain: SOLANA_DOMAIN,
             nonce: 1n,
-            mintRecipient: creator.address,
+            mintRecipientAddress: creator.address,
             amount: 1_000_000n,
-            workId: WORK_ID,
-            provenanceHash: PROVENANCE_HASH,
         });
         const sourceTxHash = ethers.keccak256(ethers.toUtf8Bytes("tx-replay"));
 
@@ -444,13 +513,11 @@ describe("Circle CCTP ArkheRoyaltyGateway", function () {
     it("rejects unauthorized callers, invalid splits, disallowed domains, and paused state", async function () {
         const { admin, licensee, unauthorized, creator, gateway } =
             await deployFixture();
-        const cctpMessage = encodeCctpV2Message({
+        const cctpMessage = buildCctpV2Message({
             sourceDomain: SOLANA_DOMAIN,
             nonce: 1n,
-            mintRecipient: creator.address,
+            mintRecipientAddress: creator.address,
             amount: 1_000_000n,
-            workId: WORK_ID,
-            provenanceHash: PROVENANCE_HASH,
         });
 
         await expect(
