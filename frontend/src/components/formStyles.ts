@@ -2,7 +2,7 @@ export type FocusAccent = 'primary' | 'tertiary';
 
 export function getFormControlClassName(
   accent: FocusAccent = 'primary',
-  extraClassName = ''
+  extraClassName = '',
 ): string {
   const focusClasses =
     accent === 'tertiary'

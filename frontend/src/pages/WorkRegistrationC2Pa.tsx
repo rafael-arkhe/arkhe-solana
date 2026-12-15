@@ -1,38 +1,38 @@
-import { useMemo, useState, type ChangeEvent, type FormEvent } from 'react';
 import { useWallet } from '@solana/wallet-adapter-react';
 import { PublicKey } from '@solana/web3.js';
 import {
+  CheckCircle2,
   Cpu,
-  ShieldCheck,
+  ExternalLink,
   FileCode2,
   Loader2,
-  CheckCircle2,
   Send,
-  ExternalLink,
+  ShieldCheck,
 } from 'lucide-react';
-import { computeHash } from '../gpu/hash';
+import { type ChangeEvent, type FormEvent, useMemo, useState } from 'react';
 import {
   ARKHE_MEMO_VERSION,
+  buildAnchorRecordTx,
+  encodeArkheMemoPayload,
   MAX_METADATA_URI_BYTES,
   MAX_SPL_MEMO_BYTES,
   SOLANA_TX_PACKET_LIMIT_BYTES,
-  buildAnchorRecordTx,
-  encodeArkheMemoPayload,
 } from '../anchor/client';
-import {
-  SPL_MEMO_PROGRAM_ID,
-  bytesToHex,
-  getSolanaExplorerUrl,
-  truncateAddress,
-} from '../solana/config';
-import { useSolanaWorkspace } from '../solana/SolanaWorkspaceContext';
-import { DEMO_AUTHORITY_ADDRESS } from '../solana/demoWorkspace';
 import { ActivityFeedPanel } from '../components/ActivityFeedPanel';
-import { ConnectWalletBanner } from '../components/WalletPromptBanner';
 import { FileDropzone } from '../components/FileDropzone';
 import { FormField } from '../components/FormField';
 import { getFormControlClassName } from '../components/formStyles';
 import { StatusBanner } from '../components/StatusBanner';
+import { ConnectWalletBanner } from '../components/WalletPromptBanner';
+import { computeHash } from '../gpu/hash';
+import {
+  bytesToHex,
+  getSolanaExplorerUrl,
+  SPL_MEMO_PROGRAM_ID,
+  truncateAddress,
+} from '../solana/config';
+import { DEMO_AUTHORITY_ADDRESS } from '../solana/demoWorkspace';
+import { useSolanaWorkspace } from '../solana/SolanaWorkspaceContext';
 
 export default function WorkRegistrationC2Pa() {
   const { connected, publicKey } = useWallet();
@@ -40,7 +40,7 @@ export default function WorkRegistrationC2Pa() {
   const isDemo = mode === 'demo';
   const effectiveAuthority = useMemo(
     () => (isDemo ? new PublicKey(DEMO_AUTHORITY_ADDRESS) : publicKey),
-    [isDemo, publicKey]
+    [isDemo, publicKey],
   );
 
   const [selectedFileName, setSelectedFileName] = useState<string | null>(null);
@@ -94,7 +94,7 @@ export default function WorkRegistrationC2Pa() {
       setSelectedFileSize(bytes.byteLength);
     } catch (err) {
       setHashError(
-        err instanceof Error ? err.message : 'Falha ao calcular resumo BLAKE3 no navegador.'
+        err instanceof Error ? err.message : 'Falha ao calcular resumo BLAKE3 no navegador.',
       );
     } finally {
       setIsHashing(false);
@@ -110,7 +110,9 @@ export default function WorkRegistrationC2Pa() {
 
   const handleHashText = async () => {
     if (!textPayload.trim()) {
-      setHashError('Informe um conteúdo de texto ou selecione um arquivo para gerar o hash BLAKE3.');
+      setHashError(
+        'Informe um conteúdo de texto ou selecione um arquivo para gerar o hash BLAKE3.',
+      );
       return;
     }
     const bytes = new TextEncoder().encode(textPayload);
@@ -181,7 +183,7 @@ export default function WorkRegistrationC2Pa() {
       });
       if (!result) {
         setSubmitError(
-          'O registro da obra não foi confirmado. Consulte o painel Atividade da Carteira ao lado para detalhes ou tentar novamente.'
+          'O registro da obra não foi confirmado. Consulte o painel Atividade da Carteira ao lado para detalhes ou tentar novamente.',
         );
       }
     } finally {
@@ -290,7 +292,9 @@ export default function WorkRegistrationC2Pa() {
                   <code className="font-code-sm text-on-surface break-all">
                     {SPL_MEMO_PROGRAM_ID.toBase58()}
                   </code>
-                  <span className="text-secondary-fixed">· sem custo adicional de armazenamento</span>
+                  <span className="text-secondary-fixed">
+                    · sem custo adicional de armazenamento
+                  </span>
                 </div>
               </div>
             </StatusBanner>
@@ -379,7 +383,9 @@ export default function WorkRegistrationC2Pa() {
           <div className="flex items-center justify-end gap-3 pt-1">
             <button
               type="submit"
-              disabled={(!isDemo && !connected) || !hashBytes || isSubmitting || Boolean(memoPreview?.error)}
+              disabled={
+                (!isDemo && !connected) || !hashBytes || isSubmitting || Boolean(memoPreview?.error)
+              }
               className="px-4 py-2.5 rounded-lg bg-[#7c3aed] hover:bg-[#6d28d9] disabled:opacity-50 disabled:cursor-not-allowed text-white text-xs font-medium transition-colors inline-flex items-center gap-2"
             >
               {isSubmitting ? (

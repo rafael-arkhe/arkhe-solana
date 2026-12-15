@@ -4,7 +4,10 @@ let cachedBackend: BackendType | null = null;
 let cachedAdapter: GPUAdapter | null = null;
 let cachedDevice: GPUDevice | null = null;
 let adapterPromise: Promise<GPUAdapter | null> | null = null;
-let initPromise: Promise<{ device: GPUDevice; adapter: GPUAdapter } | null> | null = null;
+let initPromise: Promise<{
+  device: GPUDevice;
+  adapter: GPUAdapter;
+} | null> | null = null;
 let cacheGeneration = 0;
 
 export function resetBackendCache(): void {
@@ -78,7 +81,10 @@ export async function detectBackend(): Promise<BackendType> {
   return fallback;
 }
 
-export async function initWebGPU(): Promise<{ device: GPUDevice; adapter: GPUAdapter } | null> {
+export async function initWebGPU(): Promise<{
+  device: GPUDevice;
+  adapter: GPUAdapter;
+} | null> {
   if (cachedDevice && cachedAdapter) {
     return { device: cachedDevice, adapter: cachedAdapter };
   }

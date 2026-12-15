@@ -1,12 +1,12 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
-import { NavLink, Outlet, useLocation } from 'react-router-dom';
+import { ThemeToggle } from '@arkhe/ui/shell';
 import { useWallet } from '@solana/wallet-adapter-react';
 import { WalletMultiButton } from '@solana/wallet-adapter-react-ui';
-import { ThemeToggle } from '@arkhe/ui/shell';
 import { Box, Check, ChevronDown, Menu, Radio, RotateCcw, WifiOff, X } from 'lucide-react';
-import { useSolanaWorkspace, type WorkspaceMode } from '../solana/SolanaWorkspaceContext';
-import { buildUrlWithWorkspaceMode } from '../solana/demoWorkspace';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { NavLink, Outlet, useLocation } from 'react-router-dom';
 import { getNetworkOptions, type SolanaNetworkId } from '../solana/config';
+import { buildUrlWithWorkspaceMode } from '../solana/demoWorkspace';
+import { useSolanaWorkspace, type WorkspaceMode } from '../solana/SolanaWorkspaceContext';
 import { ErrorBoundary } from './ErrorBoundary';
 import { ShellListbox, type ShellListboxOption } from './ShellListbox';
 
@@ -118,7 +118,10 @@ export function AppShell({ defaultMobileNavOpen = false }: AppShellProps = {}) {
         <div className="max-w-[1440px] mx-auto px-4 sm:px-5 py-2 sm:py-0 sm:h-16 flex flex-wrap sm:flex-nowrap items-center justify-between gap-2 sm:gap-2.5">
           {/* Left: Brand & Horizontal Route Links */}
           <div className="flex items-center gap-3 xl:gap-4 min-w-0 order-1 sm:order-none">
-            <NavLink to={routeTarget('/creator')} className="flex items-center gap-2 shrink-0 group">
+            <NavLink
+              to={routeTarget('/creator')}
+              className="flex items-center gap-2 shrink-0 group"
+            >
               <div className="w-8 h-8 rounded-lg bg-[#7c3aed] flex items-center justify-center text-white shadow-sm">
                 <Box aria-hidden="true" className="w-4 h-4" />
               </div>
@@ -148,8 +151,7 @@ export function AppShell({ defaultMobileNavOpen = false }: AppShellProps = {}) {
           </div>
 
           {/* Center: Mode Switcher */}
-          <div
-            role="group"
+          <fieldset
             aria-label="Modo de operação"
             className="inline-flex items-center gap-1 p-1 rounded-full bg-surface-container-low border border-outline-variant order-3 sm:order-none"
           >
@@ -165,7 +167,10 @@ export function AppShell({ defaultMobileNavOpen = false }: AppShellProps = {}) {
               }`}
             >
               {!isDemo && (
-                <span aria-hidden="true" className="w-1.5 h-1.5 rounded-full bg-secondary-fixed shrink-0" />
+                <span
+                  aria-hidden="true"
+                  className="w-1.5 h-1.5 rounded-full bg-secondary-fixed shrink-0"
+                />
               )}
               <span>Solana Ao Vivo</span>
             </button>
@@ -181,11 +186,14 @@ export function AppShell({ defaultMobileNavOpen = false }: AppShellProps = {}) {
               }`}
             >
               {isDemo && (
-                <span aria-hidden="true" className="w-1.5 h-1.5 rounded-full bg-amber-400 shrink-0" />
+                <span
+                  aria-hidden="true"
+                  className="w-1.5 h-1.5 rounded-full bg-amber-400 shrink-0"
+                />
               )}
               <span>Demo Offline</span>
             </button>
-          </div>
+          </fieldset>
 
           {/* Right: Network Dropdown, Balance Pill, Single WalletMultiButton & Mobile Toggle */}
           <div className="flex items-center gap-2 shrink-0 order-2 sm:order-none">

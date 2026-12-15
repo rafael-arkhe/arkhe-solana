@@ -1,12 +1,3 @@
-import {
-  useMemo,
-  useRef,
-  useState,
-  type ChangeEvent,
-  type ClipboardEvent,
-  type DragEvent,
-  type FormEvent,
-} from 'react';
 import { useWallet } from '@solana/wallet-adapter-react';
 import { LAMPORTS_PER_SOL, PublicKey } from '@solana/web3.js';
 import {
@@ -19,15 +10,24 @@ import {
   ShieldAlert,
   Upload,
 } from 'lucide-react';
+import {
+  type ChangeEvent,
+  type ClipboardEvent,
+  type DragEvent,
+  type FormEvent,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
 import { buildSettleRoyaltyTx } from '../anchor/client';
-import { hexToBytes, truncateAddress } from '../solana/config';
-import { useSolanaWorkspace } from '../solana/SolanaWorkspaceContext';
-import { parseSignedVoucherJson, validateVoucherFields } from '../solana/voucherParser';
 import { ActivityFeedPanel } from '../components/ActivityFeedPanel';
-import { ConnectWalletBanner } from '../components/WalletPromptBanner';
 import { FormField } from '../components/FormField';
 import { getFormControlClassName } from '../components/formStyles';
 import { StatusBanner } from '../components/StatusBanner';
+import { ConnectWalletBanner } from '../components/WalletPromptBanner';
+import { hexToBytes, truncateAddress } from '../solana/config';
+import { useSolanaWorkspace } from '../solana/SolanaWorkspaceContext';
+import { parseSignedVoucherJson, validateVoucherFields } from '../solana/voucherParser';
 
 export default function RoyaltiesSolanaBlinks() {
   const { connected, publicKey } = useWallet();
@@ -82,7 +82,7 @@ export default function RoyaltiesSolanaBlinks() {
         expirySlot: expirySlotInput,
         signature: voucherSignatureInput,
       }),
-    [effectiveVoucherAuthority, settlementIdInput, expirySlotInput, voucherSignatureInput]
+    [effectiveVoucherAuthority, settlementIdInput, expirySlotInput, voucherSignatureInput],
   );
 
   const applyVoucherJson = (rawJson: string, sourceLabel: string) => {
@@ -122,7 +122,7 @@ export default function RoyaltiesSolanaBlinks() {
     event.target.value = '';
   };
 
-  const handleVoucherDrop = async (event: DragEvent<HTMLDivElement>) => {
+  const handleVoucherDrop = async (event: DragEvent<HTMLElement>) => {
     event.preventDefault();
     setIsDraggingVoucher(false);
     const file = event.dataTransfer.files?.[0];
@@ -136,7 +136,7 @@ export default function RoyaltiesSolanaBlinks() {
     }
   };
 
-  const handleDropzonePaste = (event: ClipboardEvent<HTMLDivElement>) => {
+  const handleDropzonePaste = (event: ClipboardEvent<HTMLElement>) => {
     const pasted = event.clipboardData.getData('text/plain');
     if (!pasted.trim()) return;
     event.preventDefault();
@@ -179,13 +179,11 @@ export default function RoyaltiesSolanaBlinks() {
       recordHash = hexToBytes(recordHashInput);
       if (recordHash.length !== 32) {
         throw new Error(
-          'O resumo BLAKE3 da obra deve conter exatamente 32 bytes (64 caracteres hexadecimais).'
+          'O resumo BLAKE3 da obra deve conter exatamente 32 bytes (64 caracteres hexadecimais).',
         );
       }
     } catch (err) {
-      setFormError(
-        err instanceof Error ? err.message : 'Resumo BLAKE3 da obra inválido.'
-      );
+      setFormError(err instanceof Error ? err.message : 'Resumo BLAKE3 da obra inválido.');
       return;
     }
 
@@ -249,7 +247,7 @@ export default function RoyaltiesSolanaBlinks() {
       });
       if (!result) {
         setFormError(
-          'A transferência de royalties não foi confirmada. Consulte o painel Atividade da Carteira ao lado.'
+          'A transferência de royalties não foi confirmada. Consulte o painel Atividade da Carteira ao lado.',
         );
       }
     } finally {
@@ -272,7 +270,10 @@ export default function RoyaltiesSolanaBlinks() {
         </div>
 
         <div className="bg-surface-container border border-secondary-fixed/25 rounded-xl p-4 flex items-start gap-3">
-          <ShieldAlert className="w-4 h-4 text-secondary-fixed shrink-0 mt-0.5" aria-hidden="true" />
+          <ShieldAlert
+            className="w-4 h-4 text-secondary-fixed shrink-0 mt-0.5"
+            aria-hidden="true"
+          />
           <p className="text-xs text-on-surface-variant leading-relaxed">
             Ambiente de testes em <strong className="text-on-surface">Devnet / Localnet</strong>.
             Transferências em Mainnet com ativos reais permanecem fora de escopo até a conclusão das
@@ -364,7 +365,10 @@ export default function RoyaltiesSolanaBlinks() {
                 step="0.001"
                 value={amountSol}
                 onChange={(e) => setAmountSol(e.target.value)}
-                className={getFormControlClassName('primary', 'w-full px-3.5 py-2.5 font-code-sm tabular-nums')}
+                className={getFormControlClassName(
+                  'primary',
+                  'w-full px-3.5 py-2.5 font-code-sm tabular-nums',
+                )}
               />
             </FormField>
           </div>
@@ -376,8 +380,9 @@ export default function RoyaltiesSolanaBlinks() {
               </h3>
 
               {/* JSON Voucher Dropzone & Paste Importer */}
-              <div
+              <section
                 data-testid="voucher-dropzone"
+                aria-label="Importar voucher assinado em JSON"
                 onDragOver={(e) => {
                   e.preventDefault();
                   setIsDraggingVoucher(true);
@@ -425,7 +430,7 @@ export default function RoyaltiesSolanaBlinks() {
                     <span>Colar JSON</span>
                   </button>
                 </div>
-              </div>
+              </section>
 
               {showPasteBox && (
                 <div className="rounded-xl border border-outline-variant bg-surface-container p-4 space-y-3">
@@ -448,7 +453,10 @@ export default function RoyaltiesSolanaBlinks() {
                         }
                       }}
                       placeholder='{"authority":"...","settlementId":"...","expirySlot":295000000,"signature":"..."}'
-                      className={getFormControlClassName('primary', 'w-full px-3 py-2 font-code-sm')}
+                      className={getFormControlClassName(
+                        'primary',
+                        'w-full px-3 py-2 font-code-sm',
+                      )}
                     />
                   </FormField>
                   <div className="flex items-center justify-end gap-2">
@@ -580,7 +588,10 @@ export default function RoyaltiesSolanaBlinks() {
                           setVoucherImportError(null);
                         }}
                         placeholder="Endereço público da autoridade do checkpoint..."
-                        className={getFormControlClassName('primary', 'w-full px-3.5 py-2.5 font-code-sm')}
+                        className={getFormControlClassName(
+                          'primary',
+                          'w-full px-3.5 py-2.5 font-code-sm',
+                        )}
                       />
                     </FormField>
 
@@ -595,7 +606,10 @@ export default function RoyaltiesSolanaBlinks() {
                           setVoucherImportError(null);
                         }}
                         placeholder="295000000"
-                        className={getFormControlClassName('primary', 'w-full px-3.5 py-2.5 font-code-sm tabular-nums')}
+                        className={getFormControlClassName(
+                          'primary',
+                          'w-full px-3.5 py-2.5 font-code-sm tabular-nums',
+                        )}
                       />
                     </FormField>
                   </div>
@@ -613,7 +627,10 @@ export default function RoyaltiesSolanaBlinks() {
                         setVoucherImportError(null);
                       }}
                       placeholder="0123456789abcdef..."
-                      className={getFormControlClassName('primary', 'w-full px-3.5 py-2.5 font-code-sm')}
+                      className={getFormControlClassName(
+                        'primary',
+                        'w-full px-3.5 py-2.5 font-code-sm',
+                      )}
                     />
                   </FormField>
 
@@ -630,7 +647,10 @@ export default function RoyaltiesSolanaBlinks() {
                         setVoucherImportError(null);
                       }}
                       placeholder="Assinatura Ed25519 de 64 bytes em hexadecimal..."
-                      className={getFormControlClassName('primary', 'w-full px-3.5 py-2.5 font-code-sm')}
+                      className={getFormControlClassName(
+                        'primary',
+                        'w-full px-3.5 py-2.5 font-code-sm',
+                      )}
                     />
                   </FormField>
                 </div>

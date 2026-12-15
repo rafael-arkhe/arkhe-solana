@@ -1,22 +1,22 @@
-import { useEffect, useRef, useState } from 'react';
 import { useWallet } from '@solana/wallet-adapter-react';
 import {
-  Banknote,
-  PlusCircle,
-  Layers,
   BadgeCheck,
-  Copy,
+  Banknote,
   Check,
-  FileCheck2,
+  Copy,
   ExternalLink,
+  FileCheck2,
   FolderOpen,
+  Layers,
+  PlusCircle,
 } from 'lucide-react';
-import { useSolanaWorkspace } from '../solana/SolanaWorkspaceContext';
-import { getSolanaExplorerUrl, truncateAddress } from '../solana/config';
+import { useEffect, useRef, useState } from 'react';
 import { ActivityFeedPanel } from '../components/ActivityFeedPanel';
 import { IconActionButton, IconActionLink } from '../components/IconAction';
 import { ConnectWalletBanner, RpcErrorBanner } from '../components/WalletPromptBanner';
 import { WorkspaceLink } from '../components/WorkspaceLink';
+import { getSolanaExplorerUrl, truncateAddress } from '../solana/config';
+import { useSolanaWorkspace } from '../solana/SolanaWorkspaceContext';
 
 function WorkRowSkeleton() {
   return (
@@ -94,12 +94,12 @@ export default function CreatorDashboard() {
               {!isDemo && connected && publicKey && (
                 <span>
                   · Autoridade{' '}
-                  <code className="text-secondary">{truncateAddress(publicKey.toBase58(), 6, 6)}</code>
+                  <code className="text-secondary">
+                    {truncateAddress(publicKey.toBase58(), 6, 6)}
+                  </code>
                 </span>
               )}
-              {isDemo && (
-                <span className="text-amber-300">· Workspace Local (Demo Offline)</span>
-              )}
+              {isDemo && <span className="text-amber-300">· Workspace Local (Demo Offline)</span>}
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2.5 shrink-0">
@@ -132,11 +132,14 @@ export default function CreatorDashboard() {
 
         {/* On-Chain SPL Memo Rows or Seeded Demo Work Cards */}
         {isLoadingWorks ? (
-          <div className="flex flex-col gap-3" aria-label="Carregando registros SPL Memo on-chain">
+          <output
+            className="flex flex-col gap-3"
+            aria-label="Carregando registros SPL Memo on-chain"
+          >
             <WorkRowSkeleton />
             <WorkRowSkeleton />
             <WorkRowSkeleton />
-          </div>
+          </output>
         ) : works.length === 0 ? (
           <div className="bg-surface-container-low border border-outline-variant rounded-xl p-8 text-center">
             <div className="w-12 h-12 rounded-xl bg-surface-container border border-outline-variant flex items-center justify-center mx-auto text-tertiary">
@@ -177,7 +180,9 @@ export default function CreatorDashboard() {
                   ? `0x${work.recordHashHex.slice(0, 12)}...${work.recordHashHex.slice(-8)}`
                   : `0x${work.recordHashHex}`;
               const displayTitle =
-                work.title || work.metadataUri || `SPL Memo ${truncateAddress(work.signature, 6, 6)}`;
+                work.title ||
+                work.metadataUri ||
+                `SPL Memo ${truncateAddress(work.signature, 6, 6)}`;
 
               return (
                 <article
@@ -201,7 +206,9 @@ export default function CreatorDashboard() {
                           )}
                           <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-secondary-fixed/10 border border-secondary-fixed/30 text-secondary-fixed text-xs font-medium shrink-0">
                             <BadgeCheck className="w-3.5 h-3.5" />
-                            <span>{work.isDemo ? 'C2PA Verificado' : `SPL Memo · ${work.version}`}</span>
+                            <span>
+                              {work.isDemo ? 'C2PA Verificado' : `SPL Memo · ${work.version}`}
+                            </span>
                           </span>
                         </div>
                         <div className="flex flex-wrap items-center gap-y-1.5 gap-x-4 text-xs">
@@ -214,7 +221,7 @@ export default function CreatorDashboard() {
                               onClick={() =>
                                 void handleCopy(
                                   work.recordHashHex,
-                                  `Hash BLAKE3 de ${displayTitle} copiado para a área de transferência.`
+                                  `Hash BLAKE3 de ${displayTitle} copiado para a área de transferência.`,
                                 )
                               }
                               aria-label="Copiar hash BLAKE3"
@@ -232,7 +239,10 @@ export default function CreatorDashboard() {
                           </div>
                           {work.isDemo && work.royaltyPercent !== undefined ? (
                             <div className="font-code-sm text-xs text-on-surface-variant">
-                              Royalty: <span className="text-on-surface">{work.royaltyPercent.toFixed(1)}%</span>
+                              Royalty:{' '}
+                              <span className="text-on-surface">
+                                {work.royaltyPercent.toFixed(1)}%
+                              </span>
                             </div>
                           ) : (
                             <div className="flex items-center gap-1.5 min-w-0">
@@ -244,7 +254,7 @@ export default function CreatorDashboard() {
                                 onClick={() =>
                                   void handleCopy(
                                     work.signature,
-                                    `Assinatura da transação de ${displayTitle} copiada para a área de transferência.`
+                                    `Assinatura da transação de ${displayTitle} copiada para a área de transferência.`,
                                   )
                                 }
                                 aria-label="Copiar assinatura da transação"

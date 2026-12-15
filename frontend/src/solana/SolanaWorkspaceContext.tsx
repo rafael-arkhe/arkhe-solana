@@ -1,26 +1,26 @@
+import { useConnection, useWallet } from '@solana/wallet-adapter-react';
+import { LAMPORTS_PER_SOL, type Transaction } from '@solana/web3.js';
 import {
   createContext,
+  type ReactNode,
   useCallback,
   useContext,
   useEffect,
   useMemo,
   useState,
-  type ReactNode,
 } from 'react';
-import { useConnection, useWallet } from '@solana/wallet-adapter-react';
 import {
+  type Location,
+  type NavigateFunction,
   useInRouterContext,
   useLocation,
   useNavigate,
-  type Location,
-  type NavigateFunction,
 } from 'react-router-dom';
-import { LAMPORTS_PER_SOL, type Transaction } from '@solana/web3.js';
 import {
+  type AnchorInstructionName,
   fetchAnchoredMemoRecords,
   fetchMmrRootCheckpoint,
   formatSolanaError,
-  type AnchorInstructionName,
   type MmrRootCheckpointAccount,
 } from '../anchor/client';
 import {
@@ -35,11 +35,11 @@ import {
   buildUrlWithWorkspaceMode,
   clearDemoWorkspaceState,
   loadDemoWorkspaceState,
+  type PersistedDemoWorkspaceState,
   parseWorkspaceModeFromSearch,
   saveDemoWorkspaceState,
   toDemoMmrCheckpoint,
   toWorkspaceWorkRecords,
-  type PersistedDemoWorkspaceState,
   type WorkspaceMode,
   type WorkspaceWorkRecord,
 } from './demoWorkspace';
@@ -79,10 +79,10 @@ export interface SolanaWorkspaceContextValue {
     title?: string;
     royaltyPercent?: number;
   }) => { signature: string; slot: number };
-  settleDemoRoyalty: (params: {
-    summary: string;
-    recordHashHex?: string;
-  }) => { signature: string; slot: number };
+  settleDemoRoyalty: (params: { summary: string; recordHashHex?: string }) => {
+    signature: string;
+    slot: number;
+  };
   network: SolanaNetworkId;
   networkOption: NetworkOption;
   setNetwork: (network: SolanaNetworkId) => void;
@@ -170,7 +170,7 @@ function SolanaWorkspaceProviderInner({
 
   // Strictly isolated localStorage-backed demo state
   const [demoState, setDemoState] = useState<PersistedDemoWorkspaceState>(() =>
-    loadDemoWorkspaceState()
+    loadDemoWorkspaceState(),
   );
 
   const syncModeFromSearch = useCallback((search: string) => {
@@ -209,7 +209,7 @@ function SolanaWorkspaceProviderInner({
         }));
       }
     },
-    [routerLocation, routerNavigate]
+    [routerLocation, routerNavigate],
   );
 
   const routerSearch = routerLocation?.search;
@@ -349,22 +349,19 @@ function SolanaWorkspaceProviderInner({
       });
       return result;
     },
-    []
+    [],
   );
 
-  const settleDemoRoyalty = useCallback(
-    (params: { summary: string; recordHashHex?: string }) => {
-      let result = { signature: '', slot: 0 };
-      setDemoState((prev) => {
-        const appended = appendDemoRoyaltyActivity(prev, params);
-        result = { signature: appended.signature, slot: appended.slot };
-        saveDemoWorkspaceState(appended.nextState);
-        return appended.nextState;
-      });
-      return result;
-    },
-    []
-  );
+  const settleDemoRoyalty = useCallback((params: { summary: string; recordHashHex?: string }) => {
+    let result = { signature: '', slot: 0 };
+    setDemoState((prev) => {
+      const appended = appendDemoRoyaltyActivity(prev, params);
+      result = { signature: appended.signature, slot: appended.slot };
+      saveDemoWorkspaceState(appended.nextState);
+      return appended.nextState;
+    });
+    return result;
+  }, []);
 
   const executeAnchorTransaction = useCallback(
     async (params: {
@@ -407,13 +404,11 @@ function SolanaWorkspaceProviderInner({
 
           const confirmation = await connection.confirmTransaction(
             { signature, blockhash, lastValidBlockHeight },
-            'confirmed'
+            'confirmed',
           );
 
           if (confirmation.value.err) {
-            throw new Error(
-              `Transação falhou on-chain: ${JSON.stringify(confirmation.value.err)}`
-            );
+            throw new Error(`Transação falhou on-chain: ${JSON.stringify(confirmation.value.err)}`);
           }
 
           const confirmedSlot = confirmation.context.slot;
@@ -429,8 +424,8 @@ function SolanaWorkspaceProviderInner({
                     errorMessage: undefined,
                     retry: undefined,
                   }
-                : item
-            )
+                : item,
+            ),
           );
 
           params.onConfirmed?.(signature, confirmedSlot);
@@ -453,8 +448,8 @@ function SolanaWorkspaceProviderInner({
                       await runTx();
                     },
                   }
-                : item
-            )
+                : item,
+            ),
           );
           return null;
         }
@@ -472,7 +467,7 @@ function SolanaWorkspaceProviderInner({
       refreshWorks,
       refreshMmrCheckpoint,
       refreshTelemetry,
-    ]
+    ],
   );
 
   const clearActivities = useCallback(() => {
@@ -487,15 +482,9 @@ function SolanaWorkspaceProviderInner({
     setLiveActivities([]);
   }, [mode]);
 
-  const demoWorks = useMemo(
-    () => toWorkspaceWorkRecords(demoState.works),
-    [demoState.works]
-  );
+  const demoWorks = useMemo(() => toWorkspaceWorkRecords(demoState.works), [demoState.works]);
 
-  const demoMmrCheckpoint = useMemo(
-    () => toDemoMmrCheckpoint(demoState),
-    [demoState]
-  );
+  const demoMmrCheckpoint = useMemo(() => toDemoMmrCheckpoint(demoState), [demoState]);
 
   const value = useMemo<SolanaWorkspaceContextValue>(
     () => ({
@@ -548,13 +537,11 @@ function SolanaWorkspaceProviderInner({
       liveActivities,
       executeAnchorTransaction,
       clearActivities,
-    ]
+    ],
   );
 
   return (
-    <SolanaWorkspaceContext.Provider value={value}>
-      {children}
-    </SolanaWorkspaceContext.Provider>
+    <SolanaWorkspaceContext.Provider value={value}>{children}</SolanaWorkspaceContext.Provider>
   );
 }
 

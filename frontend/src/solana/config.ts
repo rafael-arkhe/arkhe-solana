@@ -60,7 +60,7 @@ export function getArkheProgramId(): PublicKey {
 export function getSolanaExplorerUrl(
   kind: 'tx' | 'address',
   value: string,
-  network: SolanaNetworkId
+  network: SolanaNetworkId,
 ): string {
   const options = getNetworkOptions();
   const suffix = options[network].explorerClusterParam;
@@ -81,7 +81,9 @@ export function bytesToHex(bytes: Uint8Array): string {
 export function hexToBytes(hex: string): Uint8Array {
   const cleaned = hex.trim().replace(/^0x/i, '');
   if (cleaned.length === 0 || cleaned.length % 2 !== 0 || !/^[0-9a-fA-F]+$/.test(cleaned)) {
-    throw new Error('Hash hexadecimal inválido. Informe um valor par em formato hexadecimal (ex.: 64 caracteres para BLAKE3).');
+    throw new Error(
+      'Hash hexadecimal inválido. Informe um valor par em formato hexadecimal (ex.: 64 caracteres para BLAKE3).',
+    );
   }
   const out = new Uint8Array(cleaned.length / 2);
   for (let i = 0; i < out.length; i++) {

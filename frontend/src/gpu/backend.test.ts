@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { detectBackend, initWebGPU, resetBackendCache } from './backend';
 
 describe('detectBackend', () => {
@@ -11,10 +11,10 @@ describe('detectBackend', () => {
     Object.defineProperty(globalThis, 'navigator', {
       value: {
         gpu: {
-          requestAdapter: vi.fn().mockResolvedValue({})
-        }
+          requestAdapter: vi.fn().mockResolvedValue({}),
+        },
       },
-      writable: true
+      writable: true,
     });
 
     const backend = await detectBackend();
@@ -24,7 +24,7 @@ describe('detectBackend', () => {
   it('detects wasm if webgpu fails but WebAssembly exists', async () => {
     Object.defineProperty(globalThis, 'navigator', {
       value: { gpu: undefined },
-      writable: true
+      writable: true,
     });
 
     // We run in Node which has WebAssembly
@@ -42,7 +42,7 @@ describe('detectBackend', () => {
 
     Object.defineProperty(globalThis, 'navigator', {
       value: { gpu: { requestAdapter } },
-      writable: true
+      writable: true,
     });
 
     expect(await detectBackend()).toBe('webgpu');
@@ -88,7 +88,7 @@ describe('detectBackend', () => {
 
     Object.defineProperty(globalThis, 'navigator', {
       value: { gpu: { requestAdapter } },
-      writable: true
+      writable: true,
     });
 
     const initial = await initWebGPU();
@@ -96,7 +96,10 @@ describe('detectBackend', () => {
     expect(requestAdapter).toHaveBeenCalledTimes(1);
     expect(requestDevice).toHaveBeenCalledTimes(1);
 
-    resolveLost({ reason: 'unknown', message: 'GPU context lost' } as GPUDeviceLostInfo);
+    resolveLost({
+      reason: 'unknown',
+      message: 'GPU context lost',
+    } as GPUDeviceLostInfo);
     await Promise.resolve();
     await Promise.resolve();
 

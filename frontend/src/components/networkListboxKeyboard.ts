@@ -4,9 +4,7 @@ export type ListboxKeyAction =
   | { type: 'close'; restoreFocus: boolean }
   | { type: 'noop' };
 
-export type TriggerKeyAction =
-  | { type: 'open'; focusIndex: number }
-  | { type: 'noop' };
+export type TriggerKeyAction = { type: 'open'; focusIndex: number } | { type: 'noop' };
 
 /**
  * Pure keyboard state resolver for an open listbox's option list.
@@ -15,7 +13,7 @@ export type TriggerKeyAction =
 export function resolveListboxKeyAction(
   key: string,
   currentIndex: number,
-  optionCount: number
+  optionCount: number,
 ): ListboxKeyAction {
   if (optionCount <= 0) {
     return key === 'Escape' ? { type: 'close', restoreFocus: true } : { type: 'noop' };
@@ -25,9 +23,15 @@ export function resolveListboxKeyAction(
 
   switch (key) {
     case 'ArrowDown':
-      return { type: 'move', nextIndex: (clampedIndex + 1) % optionCount };
+      return {
+        type: 'move',
+        nextIndex: (clampedIndex + 1) % optionCount,
+      };
     case 'ArrowUp':
-      return { type: 'move', nextIndex: (clampedIndex - 1 + optionCount) % optionCount };
+      return {
+        type: 'move',
+        nextIndex: (clampedIndex - 1 + optionCount) % optionCount,
+      };
     case 'Home':
       return { type: 'move', nextIndex: 0 };
     case 'End':
@@ -50,7 +54,7 @@ export function resolveListboxKeyAction(
 export function resolveTriggerKeyAction(
   key: string,
   selectedIndex: number,
-  optionCount: number
+  optionCount: number,
 ): TriggerKeyAction {
   if (optionCount <= 0) {
     return { type: 'noop' };

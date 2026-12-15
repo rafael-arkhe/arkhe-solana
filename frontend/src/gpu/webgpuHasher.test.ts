@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, afterEach } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { resetWebGPUCache } from './backend';
 import {
   BLOCK_BYTE_LENGTH,
@@ -9,8 +9,7 @@ import {
 } from './webgpuHasher';
 
 const IV = new Uint32Array([
-  0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a,
-  0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19,
+  0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19,
 ]);
 
 function rotr(x: number, n: number): number {
@@ -46,8 +45,16 @@ function runWgslShaderReference(
   inputU32Count: number,
   workgroupCount: number,
 ): void {
-  const inputU32 = new Uint32Array(inputBytes.buffer, inputBytes.byteOffset, inputBytes.byteLength / 4);
-  const outputU32 = new Uint32Array(outputBytes.buffer, outputBytes.byteOffset, outputBytes.byteLength / 4);
+  const inputU32 = new Uint32Array(
+    inputBytes.buffer,
+    inputBytes.byteOffset,
+    inputBytes.byteLength / 4,
+  );
+  const outputU32 = new Uint32Array(
+    outputBytes.buffer,
+    outputBytes.byteOffset,
+    outputBytes.byteLength / 4,
+  );
   const maxThreads = workgroupCount * WORKGROUP_SIZE;
   const maxBlocks = Math.min(activeBlocks, Math.floor(outputU32.length / 8));
   const inputLimit = Math.min(inputU32Count, inputU32.length);
@@ -120,7 +127,11 @@ function createMockWebGPUDevice(options: MockWebGPUOptions = {}) {
 
   const createdBuffers: MockBuffer[] = [];
   const copySizes: number[] = [];
-  const dispatchCalls: { workgroups: number; activeBlocks: number; inputU32Count: number }[] = [];
+  const dispatchCalls: {
+    workgroups: number;
+    activeBlocks: number;
+    inputU32Count: number;
+  }[] = [];
   const timeline: string[] = [];
 
   let activeBindings: Map<number, MockBuffer> = new Map();
@@ -177,7 +188,9 @@ function createMockWebGPUDevice(options: MockWebGPUOptions = {}) {
     return buffer;
   });
 
-  const createShaderModule = vi.fn(({ code }: { code: string }) => ({ code }));
+  const createShaderModule = vi.fn(({ code }: { code: string }) => ({
+    code,
+  }));
   const createBindGroupLayout = vi.fn((desc: unknown) => ({ desc }));
   const createBindGroup = vi.fn(
     ({ entries }: { entries: { binding: number; resource: { buffer: MockBuffer } }[] }) => {
@@ -212,8 +225,19 @@ function createMockWebGPUDevice(options: MockWebGPUOptions = {}) {
   );
 
   type CommandOp =
-    | { type: 'dispatch'; workgroups: number; bindings: Map<number, MockBuffer> }
-    | { type: 'copy'; src: MockBuffer; srcOffset: number; dst: MockBuffer; dstOffset: number; size: number };
+    | {
+        type: 'dispatch';
+        workgroups: number;
+        bindings: Map<number, MockBuffer>;
+      }
+    | {
+        type: 'copy';
+        src: MockBuffer;
+        srcOffset: number;
+        dst: MockBuffer;
+        dstOffset: number;
+        size: number;
+      };
 
   const createCommandEncoder = vi.fn(() => {
     const ops: CommandOp[] = [];
@@ -225,7 +249,11 @@ function createMockWebGPUDevice(options: MockWebGPUOptions = {}) {
             activeBindings = bg.bindings;
           }),
           dispatchWorkgroups: vi.fn((workgroups: number) => {
-            ops.push({ type: 'dispatch', workgroups, bindings: activeBindings });
+            ops.push({
+              type: 'dispatch',
+              workgroups,
+              bindings: activeBindings,
+            });
           }),
           end: vi.fn(),
         };
@@ -233,7 +261,14 @@ function createMockWebGPUDevice(options: MockWebGPUOptions = {}) {
       copyBufferToBuffer: vi.fn(
         (src: MockBuffer, srcOffset: number, dst: MockBuffer, dstOffset: number, size: number) => {
           copySizes.push(size);
-          ops.push({ type: 'copy', src, srcOffset, dst, dstOffset, size });
+          ops.push({
+            type: 'copy',
+            src,
+            srcOffset,
+            dst,
+            dstOffset,
+            size,
+          });
         },
       ),
       finish: vi.fn(() => ({ ops })),
@@ -274,10 +309,7 @@ function createMockWebGPUDevice(options: MockWebGPUOptions = {}) {
             op.workgroups,
           );
         } else if (op.type === 'copy') {
-          op.dst.data.set(
-            op.src.data.subarray(op.srcOffset, op.srcOffset + op.size),
-            op.dstOffset,
-          );
+          op.dst.data.set(op.src.data.subarray(op.srcOffset, op.srcOffset + op.size), op.dstOffset);
         }
       }
     }

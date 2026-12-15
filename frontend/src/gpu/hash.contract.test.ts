@@ -1,5 +1,5 @@
-import { afterEach, describe, expect, it, vi } from 'vitest';
 import * as blake3Wasm from 'blake3-wasm-rs';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { resetBackendCache } from './backend';
 import { computeHash } from './hash';
 import type { Blake3Hasher, Hasher } from './hasher';
@@ -25,7 +25,7 @@ function bytesToHex(bytes: Uint8Array): string {
 
 const ZERO_HASH_HEX = '00'.repeat(32);
 
-export const OFFICIAL_BLAKE3_VECTORS: ReadonlyArray<{
+const OFFICIAL_BLAKE3_VECTORS: ReadonlyArray<{
   name: string;
   input: Uint8Array;
   expectedHex: string;
@@ -52,10 +52,7 @@ export const OFFICIAL_BLAKE3_VECTORS: ReadonlyArray<{
   },
 ];
 
-function describeBlake3HasherContract(
-  label: string,
-  createHasher: () => Hasher,
-): void {
+function describeBlake3HasherContract(label: string, createHasher: () => Hasher): void {
   describe(`Blake3Hasher contract: ${label}`, () => {
     for (const vector of OFFICIAL_BLAKE3_VECTORS) {
       it(`produces canonical 32-byte BLAKE3 digest for ${vector.name}`, async () => {

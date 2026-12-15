@@ -1,14 +1,15 @@
 // @vitest-environment jsdom
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+import { PublicKey } from '@solana/web3.js';
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter } from 'react-router-dom';
-import { PublicKey } from '@solana/web3.js';
-import RoyaltiesSolanaBlinks from './RoyaltiesSolanaBlinks';
-import ProvenanceWormgraph from './ProvenanceWormgraph';
-import WorkRegistrationC2Pa from './WorkRegistrationC2Pa';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ActivityFeedPanel } from '../components/ActivityFeedPanel';
 import { parseSignedVoucherJson } from '../solana/voucherParser';
+import ProvenanceWormgraph from './ProvenanceWormgraph';
+import RoyaltiesSolanaBlinks from './RoyaltiesSolanaBlinks';
+import WorkRegistrationC2Pa from './WorkRegistrationC2Pa';
 
 const VALID_AUTHORITY = new PublicKey(new Uint8Array(32).fill(9)).toBase58();
 const CHECKPOINT_AUTHORITY = new PublicKey(new Uint8Array(32).fill(3)).toBase58();
@@ -66,7 +67,9 @@ const mockWorkspaceState = {
   refreshWorks: vi.fn(),
   refreshTelemetry: vi.fn(),
   refreshMmrCheckpoint: vi.fn(),
-  executeAnchorTransaction: vi.fn().mockResolvedValue({ signature: 'tx-sig-123', slot: 295_000_001 }),
+  executeAnchorTransaction: vi
+    .fn()
+    .mockResolvedValue({ signature: 'tx-sig-123', slot: 295_000_001 }),
   registerDemoWork: vi.fn(),
   settleDemoRoyalty: vi.fn(),
   resetDemoWorkspace: vi.fn(),
@@ -114,8 +117,8 @@ describe('parseSignedVoucherJson strict client validation', () => {
           settlementId: VALID_SETTLEMENT_ID,
           expirySlot: 100,
           signature: VALID_SIGNATURE,
-        })
-      ).valid
+        }),
+      ).valid,
     ).toBe(false);
     expect(
       parseSignedVoucherJson(
@@ -124,8 +127,8 @@ describe('parseSignedVoucherJson strict client validation', () => {
           settlementId: 'abcd',
           expirySlot: 100,
           signature: VALID_SIGNATURE,
-        })
-      ).valid
+        }),
+      ).valid,
     ).toBe(false);
     expect(
       parseSignedVoucherJson(
@@ -134,8 +137,8 @@ describe('parseSignedVoucherJson strict client validation', () => {
           settlementId: VALID_SETTLEMENT_ID,
           expirySlot: 'abc',
           signature: VALID_SIGNATURE,
-        })
-      ).valid
+        }),
+      ).valid,
     ).toBe(false);
     expect(
       parseSignedVoucherJson(
@@ -144,8 +147,8 @@ describe('parseSignedVoucherJson strict client validation', () => {
           settlementId: VALID_SETTLEMENT_ID,
           expirySlot: 100,
           signature: '1234',
-        })
-      ).valid
+        }),
+      ).valid,
     ).toBe(false);
   });
 });
@@ -174,12 +177,10 @@ describe('RoyaltiesSolanaBlinks voucher import, auto-fill, and manual disclosure
     render(
       <MemoryRouter>
         <RoyaltiesSolanaBlinks />
-      </MemoryRouter>
+      </MemoryRouter>,
     );
 
-    expect(
-      screen.getByText(/Autoridade do checkpoint preenchida automaticamente/i)
-    ).toBeTruthy();
+    expect(screen.getByText(/Autoridade do checkpoint preenchida automaticamente/i)).toBeTruthy();
     expect(screen.queryByLabelText(/Autoridade do Checkpoint/i)).toBeNull();
 
     const submitBtn = screen.getByRole('button', { name: /Assinar e Transferir Royalties/i });
@@ -195,7 +196,7 @@ describe('RoyaltiesSolanaBlinks voucher import, auto-fill, and manual disclosure
     render(
       <MemoryRouter>
         <RoyaltiesSolanaBlinks />
-      </MemoryRouter>
+      </MemoryRouter>,
     );
 
     const dropzone = screen.getByTestId('voucher-dropzone');
@@ -217,16 +218,16 @@ describe('RoyaltiesSolanaBlinks voucher import, auto-fill, and manual disclosure
     // Open manual disclosure and verify all 4 imported fields are populated
     await user.click(screen.getByRole('button', { name: /Editar campos manuais/i }));
     expect((screen.getByLabelText(/Autoridade do Checkpoint/i) as HTMLInputElement).value).toBe(
-      VALID_AUTHORITY
+      VALID_AUTHORITY,
     );
     expect((screen.getByLabelText(/Slot de Expiração/i) as HTMLInputElement).value).toBe(
-      '295000123'
+      '295000123',
     );
     expect((screen.getByLabelText(/ID da Liquidação/i) as HTMLInputElement).value).toBe(
-      VALID_SETTLEMENT_ID
+      VALID_SETTLEMENT_ID,
     );
     expect((screen.getByLabelText(/Assinatura Ed25519/i) as HTMLInputElement).value).toBe(
-      VALID_SIGNATURE
+      VALID_SIGNATURE,
     );
   });
 
@@ -234,11 +235,11 @@ describe('RoyaltiesSolanaBlinks voucher import, auto-fill, and manual disclosure
     render(
       <MemoryRouter>
         <RoyaltiesSolanaBlinks />
-      </MemoryRouter>
+      </MemoryRouter>,
     );
 
     const fileInput = screen.getByLabelText(
-      /Selecionar arquivo JSON do voucher/i
+      /Selecionar arquivo JSON do voucher/i,
     ) as HTMLInputElement;
 
     const badFile = new File(['{"authority":"bad"}'], 'bad.json', { type: 'application/json' });
@@ -277,7 +278,7 @@ describe('RoyaltiesSolanaBlinks voucher import, auto-fill, and manual disclosure
           <ProvenanceWormgraph />
           <ActivityFeedPanel />
         </div>
-      </MemoryRouter>
+      </MemoryRouter>,
     );
 
     const text = container.textContent ?? '';

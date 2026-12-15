@@ -1,23 +1,18 @@
-import { Buffer } from 'buffer';
 import {
-  Connection,
+  type Connection,
   Ed25519Program,
+  type ParsedInstruction,
+  type ParsedTransactionWithMeta,
+  type PartiallyDecodedInstruction,
   PublicKey,
   SYSVAR_INSTRUCTIONS_PUBKEY,
   SystemProgram,
   Transaction,
   TransactionInstruction,
-  type ParsedInstruction,
-  type ParsedTransactionWithMeta,
-  type PartiallyDecodedInstruction,
 } from '@solana/web3.js';
+import { Buffer } from 'buffer';
+import { bytesToHex, getArkheProgramId, hexToBytes, SPL_MEMO_PROGRAM_ID } from '../solana/config';
 import { IDL } from './arkhe_verify';
-import {
-  SPL_MEMO_PROGRAM_ID,
-  bytesToHex,
-  getArkheProgramId,
-  hexToBytes,
-} from '../solana/config';
 
 export const ARKHE_MEMO_VERSION = 'arkhe-memo-v1' as const;
 export const ROYALTY_VOUCHER_DOMAIN = 'ARKHE-ROYALTY-V1' as const;
@@ -103,7 +98,7 @@ export function toSnakeCase(name: string): string {
  */
 export async function computeAnchorDiscriminator(
   namespace: 'global' | 'account',
-  name: string
+  name: string,
 ): Promise<Uint8Array> {
   const preimage = textEncoder.encode(`${namespace}:${name}`);
   const digest = await crypto.subtle.digest('SHA-256', preimage);
@@ -178,7 +173,7 @@ export function encodeArkheMemoPayload(params: {
   const uriBytes = textEncoder.encode(trimmedUri);
   if (uriBytes.byteLength > MAX_METADATA_URI_BYTES) {
     throw new Error(
-      `A URI de metadados excede o limite máximo de ${MAX_METADATA_URI_BYTES} bytes UTF-8 (${uriBytes.byteLength} bytes).`
+      `A URI de metadados excede o limite máximo de ${MAX_METADATA_URI_BYTES} bytes UTF-8 (${uriBytes.byteLength} bytes).`,
     );
   }
 
@@ -197,7 +192,7 @@ export function encodeArkheMemoPayload(params: {
   textDecoder.decode(bytes);
   if (bytes.byteLength > MAX_SPL_MEMO_BYTES) {
     throw new Error(
-      `Payload SPL Memo excede o limite seguro de ${MAX_SPL_MEMO_BYTES} bytes (${bytes.byteLength} bytes; limite de pacote Solana: ${SOLANA_TX_PACKET_LIMIT_BYTES} bytes).`
+      `Payload SPL Memo excede o limite seguro de ${MAX_SPL_MEMO_BYTES} bytes (${bytes.byteLength} bytes; limite de pacote Solana: ${SOLANA_TX_PACKET_LIMIT_BYTES} bytes).`,
     );
   }
 
@@ -225,7 +220,10 @@ export function parseArkheMemoPayload(rawMemo: string): ArkheMemoPayload | null 
 
   const candidate = parsed as Record<string, unknown>;
   if (candidate.v !== ARKHE_MEMO_VERSION) return null;
-  if (typeof candidate.record_hash !== 'string' || !/^[0-9a-fA-F]{64}$/.test(candidate.record_hash)) {
+  if (
+    typeof candidate.record_hash !== 'string' ||
+    !/^[0-9a-fA-F]{64}$/.test(candidate.record_hash)
+  ) {
     return null;
   }
   if (typeof candidate.metadata_uri !== 'string') return null;
@@ -289,7 +287,7 @@ export async function buildAnchorRecordTx(params: {
   const uriBytes = textEncoder.encode(payload.metadata_uri);
   if (uriBytes.byteLength > MAX_WORK_METADATA_URI_BYTES) {
     throw new Error(
-      `A URI de metadados C2PA excede o limite máximo de ${MAX_WORK_METADATA_URI_BYTES} bytes UTF-8.`
+      `A URI de metadados C2PA excede o limite máximo de ${MAX_WORK_METADATA_URI_BYTES} bytes UTF-8.`,
     );
   }
 
@@ -310,7 +308,11 @@ export async function buildAnchorRecordTx(params: {
     keys: [
       { pubkey: workPda, isSigner: false, isWritable: true },
       { pubkey: params.authority, isSigner: true, isWritable: true },
-      { pubkey: SystemProgram.programId, isSigner: false, isWritable: false },
+      {
+        pubkey: SystemProgram.programId,
+        isSigner: false,
+        isWritable: false,
+      },
     ],
     data: Buffer.from(data),
   });
@@ -327,7 +329,7 @@ export async function buildAnchorRecordTx(params: {
 }
 
 function isParsedInstruction(
-  ix: ParsedInstruction | PartiallyDecodedInstruction
+  ix: ParsedInstruction | PartiallyDecodedInstruction,
 ): ix is ParsedInstruction {
   return 'parsed' in ix;
 }
@@ -351,7 +353,7 @@ function extractMemoStringsFromParsedTx(tx: ParsedTransactionWithMeta): string[]
   if (candidates.length === 0 && tx.meta?.logMessages) {
     for (const line of tx.meta.logMessages) {
       const match = line.match(/^Program log: Memo \(len \d+\): "(.*)"$/);
-      if (match && match[1]) {
+      if (match?.[1]) {
         candidates.push(match[1].replace(/\\"/g, '"'));
       }
     }
@@ -366,14 +368,12 @@ function extractMemoStringsFromParsedTx(tx: ParsedTransactionWithMeta): string[]
  */
 export function extractAnchoredMemoFromParsedTx(
   signature: string,
-  tx: ParsedTransactionWithMeta | null
+  tx: ParsedTransactionWithMeta | null,
 ): AnchoredMemoRecord | null {
   if (!tx || tx.meta?.err) return null;
 
   const signers = new Set(
-    tx.transaction.message.accountKeys
-      .filter((k) => k.signer)
-      .map((k) => k.pubkey.toBase58())
+    tx.transaction.message.accountKeys.filter((k) => k.signer).map((k) => k.pubkey.toBase58()),
   );
 
   for (const rawMemo of extractMemoStringsFromParsedTx(tx)) {
@@ -402,7 +402,7 @@ export function extractAnchoredMemoFromParsedTx(
  */
 export async function fetchAnchoredMemoBySignature(
   connection: Connection,
-  signature: string
+  signature: string,
 ): Promise<AnchoredMemoRecord | null> {
   const trimmed = signature.trim();
   if (!trimmed) return null;
@@ -421,15 +421,11 @@ export async function fetchAnchoredMemoBySignature(
 export async function fetchAnchoredMemoRecords(
   connection: Connection,
   authority: PublicKey | null | undefined,
-  limit = 25
+  limit = 25,
 ): Promise<AnchoredMemoRecord[]> {
   if (!authority) return [];
 
-  const sigInfos = await connection.getSignaturesForAddress(
-    authority,
-    { limit },
-    'confirmed'
-  );
+  const sigInfos = await connection.getSignaturesForAddress(authority, { limit }, 'confirmed');
   const validSignatures = sigInfos.filter((s) => s.err === null).map((s) => s.signature);
   if (validSignatures.length === 0) return [];
 
@@ -453,9 +449,7 @@ export async function fetchAnchoredMemoRecords(
 /**
  * Derives the deterministic singleton `MmrRootCheckpoint` PDA: seeds = [b"mmr_root"].
  */
-export function deriveMmrRootPda(
-  programId: PublicKey = getArkheProgramId()
-): [PublicKey, number] {
+export function deriveMmrRootPda(programId: PublicKey = getArkheProgramId()): [PublicKey, number] {
   return PublicKey.findProgramAddressSync([MMR_ROOT_SEED], programId);
 }
 
@@ -464,7 +458,7 @@ export function deriveMmrRootPda(
  */
 export function deriveWorkPda(
   recordHash: Uint8Array,
-  programId: PublicKey = getArkheProgramId()
+  programId: PublicKey = getArkheProgramId(),
 ): [PublicKey, number] {
   assertValid32ByteHash(recordHash, 'Resumo BLAKE3 da obra');
   return PublicKey.findProgramAddressSync([WORK_SEED, recordHash], programId);
@@ -510,7 +504,7 @@ export function decodeWorkAccountData(pda: PublicKey, raw: Uint8Array): WorkAcco
  */
 export function deriveRoyaltyReceiptPda(
   settlementId: Uint8Array,
-  programId: PublicKey = getArkheProgramId()
+  programId: PublicKey = getArkheProgramId(),
 ): [PublicKey, number] {
   assertValid32ByteHash(settlementId, 'Identificador de liquidação');
   return PublicKey.findProgramAddressSync([RECEIPT_SEED, settlementId], programId);
@@ -561,7 +555,7 @@ export function buildSettlementVoucherMessage(params: {
  */
 export function decodeMmrRootCheckpointData(
   pda: PublicKey,
-  raw: Uint8Array
+  raw: Uint8Array,
 ): MmrRootCheckpointAccount {
   if (raw.length < MMR_ROOT_CHECKPOINT_BYTE_LEN) {
     throw new Error('Dados da conta MmrRootCheckpoint truncados ou inválidos.');
@@ -622,7 +616,7 @@ export async function encodeMmrRootCheckpointData(checkpoint: {
  */
 export async function fetchMmrRootCheckpoint(
   connection: Connection,
-  programId: PublicKey = getArkheProgramId()
+  programId: PublicKey = getArkheProgramId(),
 ): Promise<MmrRootCheckpointAccount | null> {
   const [checkpointPda] = deriveMmrRootPda(programId);
   const info = await connection.getAccountInfo(checkpointPda, 'confirmed');
@@ -645,7 +639,7 @@ function getIdlInstruction(
     | 'acceptAuthority'
     | 'postMmrRoot'
     | 'anchorRecord'
-    | 'settleRoyalty'
+    | 'settleRoyalty',
 ) {
   const ix = IDL.instructions.find((item) => item.name === name);
   if (!ix) {
@@ -663,7 +657,11 @@ export async function buildPostMmrRootTx(params: {
   root: Uint8Array;
   leafCount: bigint;
   programId?: PublicKey;
-}): Promise<{ transaction: Transaction; checkpointPda: PublicKey; bump: number }> {
+}): Promise<{
+  transaction: Transaction;
+  checkpointPda: PublicKey;
+  bump: number;
+}> {
   assertValid32ByteHash(params.root, 'Raiz MMR');
   if (params.leafCount <= 0n) {
     throw new Error('A contagem de folhas MMR deve ser maior que zero.');
@@ -762,8 +760,16 @@ export async function buildSettleRoyaltyTx(params: {
       { pubkey: receiptPda, isSigner: false, isWritable: true },
       { pubkey: params.payer, isSigner: true, isWritable: true },
       { pubkey: params.recipient, isSigner: false, isWritable: true },
-      { pubkey: SYSVAR_INSTRUCTIONS_PUBKEY, isSigner: false, isWritable: false },
-      { pubkey: SystemProgram.programId, isSigner: false, isWritable: false },
+      {
+        pubkey: SYSVAR_INSTRUCTIONS_PUBKEY,
+        isSigner: false,
+        isWritable: false,
+      },
+      {
+        pubkey: SystemProgram.programId,
+        isSigner: false,
+        isWritable: false,
+      },
     ],
     data: Buffer.from(data),
   });

@@ -1,12 +1,12 @@
-import { describe, expect, it } from 'vitest';
 import { PublicKey } from '@solana/web3.js';
+import { describe, expect, it } from 'vitest';
 import {
-  DEMO_AUTHORITY_ADDRESS,
-  DEMO_WORKSPACE_STORAGE_KEY,
   appendDemoRoyaltyActivity,
   appendDemoWork,
   buildUrlWithWorkspaceMode,
   createInitialDemoState,
+  DEMO_AUTHORITY_ADDRESS,
+  DEMO_WORKSPACE_STORAGE_KEY,
   parseWorkspaceModeFromSearch,
   toDemoMmrCheckpoint,
   toWorkspaceWorkRecords,
@@ -38,14 +38,18 @@ describe('demoWorkspace isolated offline state', () => {
     const initial = createInitialDemoState(1_700_000_000_000);
     const hash = 'ab'.repeat(32);
 
-    const { nextState: afterWork, signature: workSig, slot: workSlot } = appendDemoWork(
+    const {
+      nextState: afterWork,
+      signature: workSig,
+      slot: workSlot,
+    } = appendDemoWork(
       initial,
       {
         recordHashHex: hash,
         metadataUri: 'ipfs://bafybeidemo123',
         title: 'Obra de Teste Local',
       },
-      1_700_000_100_000
+      1_700_000_100_000,
     );
 
     expect(initial.works.length).toBe(2);
@@ -62,7 +66,7 @@ describe('demoWorkspace isolated offline state', () => {
         summary: 'Liquidação local de 0.15 SOL',
         recordHashHex: hash,
       },
-      1_700_000_200_000
+      1_700_000_200_000,
     );
 
     expect(afterRoyalty.activities.length).toBe(afterWork.activities.length + 1);
@@ -81,16 +85,16 @@ describe('demoWorkspace isolated offline state', () => {
 
   it('builds URLs adding or clearing ?mode=demo while preserving path, other params, and hash', () => {
     expect(buildUrlWithWorkspaceMode('http://localhost:5173/creator', 'demo')).toBe(
-      '/creator?mode=demo'
+      '/creator?mode=demo',
     );
     expect(buildUrlWithWorkspaceMode('http://localhost:5173/wormgraph?sig=123#top', 'demo')).toBe(
-      '/wormgraph?sig=123&mode=demo#top'
+      '/wormgraph?sig=123&mode=demo#top',
     );
     expect(buildUrlWithWorkspaceMode('http://localhost:5173/creator?mode=demo', 'live')).toBe(
-      '/creator'
+      '/creator',
     );
     expect(
-      buildUrlWithWorkspaceMode('http://localhost:5173/wormgraph?sig=123&mode=demo#top', 'live')
+      buildUrlWithWorkspaceMode('http://localhost:5173/wormgraph?sig=123&mode=demo#top', 'live'),
     ).toBe('/wormgraph?sig=123#top');
   });
 });

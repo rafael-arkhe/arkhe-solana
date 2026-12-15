@@ -1,8 +1,8 @@
 import { PublicKey } from '@solana/web3.js';
 import {
-  ARKHE_MEMO_VERSION,
-  type AnchorInstructionName,
   type AnchoredMemoRecord,
+  type AnchorInstructionName,
+  ARKHE_MEMO_VERSION,
   type MmrRootCheckpointAccount,
 } from '../anchor/client';
 import { hexToBytes } from './config';
@@ -205,9 +205,7 @@ export function toWorkspaceWorkRecords(works: PersistedDemoWork[]): WorkspaceWor
   }));
 }
 
-export function toDemoMmrCheckpoint(
-  state: PersistedDemoWorkspaceState
-): MmrRootCheckpointAccount {
+export function toDemoMmrCheckpoint(state: PersistedDemoWorkspaceState): MmrRootCheckpointAccount {
   return {
     pda: 'DemoMmrRootCheckpointPDA11111111111111111111',
     authority: DEMO_AUTHORITY_ADDRESS,
@@ -228,7 +226,7 @@ export function appendDemoWork(
     title?: string;
     royaltyPercent?: number;
   },
-  now = Date.now()
+  now = Date.now(),
 ): { nextState: PersistedDemoWorkspaceState; signature: string; slot: number } {
   const normalizedHex = params.recordHashHex.replace(/^0x/i, '').toLowerCase();
   const nextSlot = prev.checkpointSlot + 1;
@@ -282,7 +280,7 @@ export function appendDemoRoyaltyActivity(
     summary: string;
     recordHashHex?: string;
   },
-  now = Date.now()
+  now = Date.now(),
 ): { nextState: PersistedDemoWorkspaceState; signature: string; slot: number } {
   const nextSlot = prev.checkpointSlot + 1;
   const seed = (params.recordHashHex ?? prev.mmrRootHex).slice(0, 10);
