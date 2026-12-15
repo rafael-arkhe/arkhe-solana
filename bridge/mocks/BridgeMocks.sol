@@ -40,7 +40,8 @@ contract MockTokenMessenger {
         uint256 amount,
         uint32 destinationDomain,
         bytes32 mintRecipient,
-        bytes32 destinationCaller
+        bytes32 destinationCaller,
+        bytes hookData
     );
 
     event BurnDepositedWithHook(
@@ -60,7 +61,7 @@ contract MockTokenMessenger {
         bytes32 mintRecipient,
         address burnToken
     ) external returns (uint64 nonce) {
-        return _burn(amount, destinationDomain, mintRecipient, burnToken, bytes32(0));
+        return _burn(amount, destinationDomain, mintRecipient, burnToken, bytes32(0), "");
     }
 
     function depositForBurnWithCaller(
@@ -70,7 +71,20 @@ contract MockTokenMessenger {
         address burnToken,
         bytes32 destinationCaller
     ) external returns (uint64 nonce) {
-        return _burn(amount, destinationDomain, mintRecipient, burnToken, destinationCaller);
+        return _burn(amount, destinationDomain, mintRecipient, burnToken, destinationCaller, "");
+    }
+
+    function depositForBurnWithHook(
+        uint256 amount,
+        uint32 destinationDomain,
+        bytes32 mintRecipient,
+        address burnToken,
+        bytes32 destinationCaller,
+        uint256,
+        uint32,
+        bytes calldata hookData
+    ) external returns (uint64 nonce) {
+        return _burn(amount, destinationDomain, mintRecipient, burnToken, destinationCaller, hookData);
     }
 
     function depositForBurnWithHook(
@@ -104,7 +118,8 @@ contract MockTokenMessenger {
         uint32 destinationDomain,
         bytes32 mintRecipient,
         address burnToken,
-        bytes32 destinationCaller
+        bytes32 destinationCaller,
+        bytes memory hookData
     ) internal returns (uint64 nonce) {
         MockERC20(burnToken).transferFrom(msg.sender, address(this), amount);
         MockERC20(burnToken).burnFrom(address(this), amount);
@@ -114,8 +129,16 @@ contract MockTokenMessenger {
         lastMintRecipient = mintRecipient;
         lastDestinationCaller = destinationCaller;
         lastDestinationDomain = destinationDomain;
+        lastHookData = hookData;
 
-        emit BurnDeposited(nonce, amount, destinationDomain, mintRecipient, destinationCaller);
+        emit BurnDeposited(
+            nonce,
+            amount,
+            destinationDomain,
+            mintRecipient,
+            destinationCaller,
+            hookData
+        );
     }
 }
 
@@ -226,6 +249,17 @@ contract MockNttManager {
         lastInstructions = transceiverInstructions;
         msgId = nextSequence++;
         emit NttTransferInitiated(msgId, amount, recipientChain, recipient, shouldQueue);
+    }
+
+    event NttInboundCompleted(bytes32 indexed vaaHash, address indexed recipient, uint256 amount);
+
+    function completeInboundTransfer(
+        bytes32 vaaHash,
+        address recipient,
+        uint256 amount
+    ) external {
+        token.mint(recipient, amount);
+        emit NttInboundCompleted(vaaHash, recipient, amount);
     }
 }
 

@@ -43,6 +43,20 @@ impl SolanaNttPort for MockSolanaNtt {
     }
 }
 
+fn deterministic_guardian_keys(seed_offset: u8, count: usize) -> (Vec<SigningKey>, GuardianSet) {
+    let mut keys = Vec::with_capacity(count);
+    let mut addrs = Vec::with_capacity(count);
+    for i in 0..count {
+        let mut scalar = [0u8; 32];
+        scalar[31] = (i as u8).wrapping_add(1);
+        scalar[0] = seed_offset.wrapping_add(1);
+        let sk = SigningKey::from_slice(&scalar).expect("valid non-zero secp256k1 scalar");
+        addrs.push(guardian_address_from_signing_key(&sk));
+        keys.push(sk);
+    }
+    (keys, GuardianSet::new(4, addrs))
+}
+
 fn emitter_bytes() -> [u8; 32] {
     [0x44u8; 32]
 }
@@ -490,4 +504,82 @@ async fn solana_rpc_ntt_port_submits_signed_tx_and_confirms() {
     assert!(poll_count.load(Ordering::SeqCst) >= 2);
 
     server.abort();
+}
+
+struct RotatingGuardianProvider {
+    rotated_set: GuardianSet,
+    refreshes: AtomicUsize,
+}
+
+#[async_trait]
+impl GuardianSetProvider for RotatingGuardianProvider {
+    async fn get_guardian_set(
+        &self,
+        guardian_set_index: u32,
+    ) -> Result<GuardianSet, WormholeNttError> {
+        Err(WormholeNttError::UnknownGuardianSet { guardian_set_index })
+    }
+
+    async fn refresh_guardian_set(
+        &self,
+        guardian_set_index: u32,
+    ) -> Result<GuardianSet, WormholeNttError> {
+        self.refreshes.fetch_add(1, Ordering::SeqCst);
+        if guardian_set_index == self.rotated_set.index {
+            Ok(self.rotated_set.clone())
+        } else {
+            Err(WormholeNttError::UnknownGuardianSet { guardian_set_index })
+        }
+    }
+}
+
+#[tokio::test]
+async fn relayer_refreshes_guardian_set_on_rotation() {
+    let (signing_keys, mut guardian_set) = deterministic_guardian_keys(30, 4);
+    guardian_set.index = 5;
+
+    let provider = Arc::new(RotatingGuardianProvider {
+        rotated_set: guardian_set,
+        refreshes: AtomicUsize::new(0),
+    });
+    let solana = Arc::new(MockSolanaNtt::default());
+    let store = Arc::new(InMemoryVaaStore::default());
+    let relayer = WormholeNttRelayer::new(
+        solana.clone(),
+        store,
+        provider.clone(),
+        trusted_emitters_map(),
+        3,
+    );
+
+    let payload = sample_payload();
+    let signers: Vec<(u8, &SigningKey)> = signing_keys
+        .iter()
+        .take(3)
+        .enumerate()
+        .map(|(idx, sk)| (idx as u8, sk))
+        .collect();
+    let vaa = sign_vaa(
+        &VaaEnvelopeParams {
+            guardian_set_index: 5,
+            signature_count: 3,
+            timestamp: 1_700_000_123,
+            nonce: 9,
+            emitter_chain: WormholeChainId::Ethereum.id(),
+            emitter_address_32: emitter_bytes(),
+            sequence: 101,
+            consistency_level: 15,
+        },
+        &payload,
+        &signers,
+    )
+    .unwrap();
+
+    let receipt = relayer
+        .relay_vaa(&vaa, &payload.work_id, &payload.provenance_hash)
+        .await
+        .expect("rotated guardian set should be refreshed and accepted");
+    assert_eq!(receipt.sequence, 101);
+    assert_eq!(provider.refreshes.load(Ordering::SeqCst), 1);
+    assert_eq!(solana.calls.load(Ordering::SeqCst), 1);
 }

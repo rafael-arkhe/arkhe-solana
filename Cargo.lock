@@ -309,6 +309,32 @@ dependencies = [
 ]
 
 [[package]]
+name = "arkhe-bridge-relayer"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "async-trait",
+ "axum",
+ "base64 0.22.1",
+ "bs58",
+ "chrono",
+ "circle-gateway",
+ "ed25519-dalek",
+ "hex",
+ "k256",
+ "postgresql_embedded",
+ "reqwest 0.12.28",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "sqlx 0.8.6",
+ "thiserror 2.0.21",
+ "tokio",
+ "tracing",
+ "wormhole-ntt",
+]
+
+[[package]]
 name = "arkhe-core"
 version = "0.1.0"
 source = "git+https://github.com/rafael-arkhe/arkhe-chain?rev=7623b034ced26f5d6f2ee1d8a5a85e565b51cbc2#7623b034ced26f5d6f2ee1d8a5a85e565b51cbc2"

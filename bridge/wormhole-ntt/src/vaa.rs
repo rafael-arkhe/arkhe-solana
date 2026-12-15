@@ -3,6 +3,8 @@ use crate::types::{NttRoyaltyPayload, VerifiedVaa};
 use k256::ecdsa::{RecoveryId, Signature, SigningKey, VerifyingKey};
 use sha3::{Digest, Keccak256};
 use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
+use tokio::sync::RwLock;
 
 /// Size of a single Wormhole guardian signature entry (1-byte guardian index + 65-byte secp256k1 sig).
 const GUARDIAN_SIGNATURE_LEN: usize = 66;
@@ -98,15 +100,29 @@ pub fn parse_and_verify_vaa(
             "VAA shorter than 6-byte header".into(),
         ));
     }
-
     let version = raw_vaa[0];
     if version != 1 {
         return Err(WormholeNttError::MalformedVaa(format!(
             "unsupported VAA version {version}, expected 1"
         )));
     }
+    Ok(u32::from_be_bytes([
+        raw_vaa[1], raw_vaa[2], raw_vaa[3], raw_vaa[4],
+    ]))
+}
 
-    let guardian_set_index = u32::from_be_bytes([raw_vaa[1], raw_vaa[2], raw_vaa[3], raw_vaa[4]]);
+/// Parses a binary Wormhole VAA (version 1), computes the canonical double-Keccak-256 digest,
+/// recovers and verifies every guardian secp256k1 signature against `guardian_set`, validates
+/// quorum & guardian uniqueness, verifies the emitter against `trusted_emitters`, and decodes
+/// the Arkhe royalty payload.
+pub fn parse_and_verify_vaa(
+    raw_vaa: &[u8],
+    guardian_set: &GuardianSet,
+    min_guardian_quorum: usize,
+    trusted_emitters: &HashMap<u16, String>,
+) -> Result<VerifiedVaa, WormholeNttError> {
+    let guardian_set_index = peek_guardian_set_index(raw_vaa)?;
+    let version = raw_vaa[0];
     let signature_count = usize::from(raw_vaa[5]);
 
     let guardian_set = guardian_sets.get_guardian_set(guardian_set_index)?;
@@ -343,6 +359,25 @@ pub fn encode_vaa(
 ) -> Result<Vec<u8>, WormholeNttError> {
     let body = encode_vaa_body(params, payload)?;
 
+    for &(guardian_idx, signing_key) in guardian_signers {
+        let (signature, recovery_id) = signing_key
+            .sign_prehash_recoverable(&digest)
+            .map_err(|e| WormholeNttError::InvalidRequest(format!("signing VAA failed: {e}")))?;
+        out.push(guardian_idx);
+        out.extend_from_slice(&signature.to_bytes());
+        out.push(recovery_id.to_byte());
+    }
+
+    out.extend_from_slice(&body);
+    Ok(out)
+}
+
+/// Encodes an unsigned/synthetic binary Wormhole VAA for negative tests (forged signatures).
+pub fn encode_vaa(
+    params: &VaaEnvelopeParams,
+    payload: &NttRoyaltyPayload,
+) -> Result<Vec<u8>, WormholeNttError> {
+    let body = encode_vaa_body(params, payload)?;
     let mut out = Vec::with_capacity(
         6 + usize::from(params.signature_count) * GUARDIAN_SIGNATURE_LEN + body.len(),
     );
@@ -354,7 +389,7 @@ pub fn encode_vaa(
         out.push(idx);
         let mut sig = [0u8; 65];
         sig[0] = idx.wrapping_add(1);
-        sig[64] = 27;
+        sig[64] = 0;
         out.extend_from_slice(&sig);
     }
 

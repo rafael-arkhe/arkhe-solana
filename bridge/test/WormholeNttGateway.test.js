@@ -16,7 +16,7 @@ describe("Wormhole NTT ArkheRoyaltyGateway", function () {
         32,
     );
 
-    async function deployFixture() {
+    async function deployFixture(initialMode = 0) {
         const [admin, sender, relayer, unauthorized, creator] =
             await ethers.getSigners();
 
@@ -42,7 +42,7 @@ describe("Wormhole NTT ArkheRoyaltyGateway", function () {
             await token.getAddress(),
             await nttManager.getAddress(),
             await wormhole.getAddress(),
-            0, // LOCKING
+            initialMode,
         );
 
         const RELAYER_ROLE = await gateway.RELAYER_ROLE();
@@ -73,7 +73,7 @@ describe("Wormhole NTT ArkheRoyaltyGateway", function () {
     }
 
     it("bridges royalty tokens via Wormhole NTT with provenance binding", async function () {
-        const { sender, nttManager, gateway } = await deployFixture();
+        const { sender, nttManager, gateway } = await deployFixture(0);
         const clientNonce = ethers.keccak256(ethers.toUtf8Bytes("ntt-nonce-1"));
         const amount = 5_000_000_000n;
 
@@ -113,6 +113,24 @@ describe("Wormhole NTT ArkheRoyaltyGateway", function () {
             true,
         );
 
+        // Without gateway liquidity in LOCKING mode, settlement must revert instead of recording a phantom receipt
+        await expect(
+            gateway
+                .connect(relayer)
+                .verifyAndCompleteSettlement(
+                    encodedVm,
+                    WORK_ID,
+                    PROVENANCE_HASH,
+                ),
+        ).to.be.revertedWithCustomError(
+            gateway,
+            "InsufficientSettlementLiquidity",
+        );
+        expect(await token.balanceOf(creator.address)).to.equal(0n);
+
+        // Fund gateway liquidity for LOCKING mode release
+        await token.mint(await gateway.getAddress(), amount * 2n);
+
         // Unauthorized caller rejected
         await expect(
             gateway
@@ -147,7 +165,12 @@ describe("Wormhole NTT ArkheRoyaltyGateway", function () {
             balanceBefore + amount,
         );
 
-        // Replay rejected
+        expect(await token.balanceOf(creator.address)).to.equal(amount);
+        expect(await token.balanceOf(await gateway.getAddress())).to.equal(
+            amount,
+        );
+
+        // Replay rejected and balance unchanged
         await expect(
             gateway
                 .connect(relayer)
@@ -157,6 +180,7 @@ describe("Wormhole NTT ArkheRoyaltyGateway", function () {
                     PROVENANCE_HASH,
                 ),
         ).to.be.revertedWithCustomError(gateway, "VaaAlreadyConsumed");
+        expect(await token.balanceOf(creator.address)).to.equal(amount);
 
         // Untrusted emitter rejected
         const untrustedVm = await wormhole.encodeMockVm(
