@@ -12,7 +12,6 @@ export interface ShellListboxProps<T extends string> {
   value: T;
   onChange: (value: T) => void;
   options: ReadonlyArray<ShellListboxOption<T>>;
-  disabled?: boolean;
   ariaLabel: string;
   buttonAriaLabel?: string;
   buttonClassName?: string;
@@ -35,7 +34,6 @@ export function ShellListbox<T extends string>({
   value,
   onChange,
   options,
-  disabled = false,
   ariaLabel,
   buttonAriaLabel,
   buttonClassName,

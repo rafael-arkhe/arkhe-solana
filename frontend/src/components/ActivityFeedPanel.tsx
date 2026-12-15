@@ -1,4 +1,3 @@
-import { useState } from 'react';
 import {
   CheckCircle2,
   ExternalLink,
@@ -9,18 +8,10 @@ import {
   XCircle,
   Zap,
 } from 'lucide-react';
+import { useState } from 'react';
+import { getInstructionPlainLabel, useSolanaCopy } from '../i18n/solanaCopy';
 import { getSolanaExplorerUrl, truncateAddress } from '../solana/config';
 import { useSolanaWorkspace } from '../solana/SolanaWorkspaceContext';
-
-const INSTRUCTION_LABELS: Record<AnchorInstructionName, string> = {
-  anchorMemo: 'Registro de Obra',
-  anchorRecord: 'Registro de Obra',
-  initializeCheckpoint: 'Inicialização de Checkpoint',
-  proposeAuthority: 'Proposta de Autoridade',
-  acceptAuthority: 'Aceite de Autoridade',
-  postMmrRoot: 'Atualização de Checkpoint MMR',
-  settleRoyalty: 'Liquidação de Royalty',
-};
 
 function formatRelativeTime(timestamp: number): string {
   const diffSec = Math.max(0, Math.floor((Date.now() - timestamp) / 1000));
@@ -142,7 +133,9 @@ export function ActivityFeedPanel() {
                         aria-hidden="true"
                       />
                     )}
-                    {item.status === 'error' && <XCircle className="w-4 h-4 text-error shrink-0" />}
+                    {item.status === 'error' && (
+                      <XCircle className="w-4 h-4 text-error shrink-0" aria-hidden="true" />
+                    )}
                     <span
                       className={`text-sm font-medium truncate ${
                         item.status === 'error'
@@ -246,7 +239,10 @@ export function ActivityFeedPanel() {
       >
         <div className="flex items-center justify-between gap-3">
           <div role="status" aria-live="polite" className="flex items-center gap-2 min-w-0">
-            <span className={`w-2 h-2 rounded-full shrink-0 ${healthDotClass}`} aria-hidden="true" />
+            <span
+              className={`w-2 h-2 rounded-full shrink-0 ${healthDotClass}`}
+              aria-hidden="true"
+            />
             <span className="font-code-sm text-xs tabular-nums text-on-surface-variant truncate">
               {healthText}
             </span>
@@ -271,12 +267,15 @@ export function ActivityFeedPanel() {
             </button>
           )}
         </div>
-        {isDemo ? (
-          <PauseCircle
-            className="w-4 h-4 text-on-surface-variant shrink-0"
-            aria-label="RPC pausado"
-          />
-        ) : (
+
+        {/* Optional Technical Details Toggle */}
+        <div className="flex items-center justify-between pt-2.5 border-t border-outline-variant/60">
+          <label
+            htmlFor="activity-technical-details-toggle"
+            className="text-xs text-on-surface-variant cursor-pointer select-none"
+          >
+            {t('activity.technicalDetailsLabel')}
+          </label>
           <button
             id="activity-technical-details-toggle"
             type="button"
@@ -289,11 +288,12 @@ export function ActivityFeedPanel() {
                 : 'bg-surface-container-low border-outline-interactive'
             }`}
           >
-            <RefreshCw
-              className={`w-3.5 h-3.5 ${isLoadingWorks ? 'animate-spin' : ''}`}
+            <span
               aria-hidden="true"
+              className={`pointer-events-none inline-block h-3.5 w-3.5 rounded-full bg-on-surface shadow transition-transform duration-200 ${
+                showTechnicalDetails ? 'translate-x-4 bg-white' : 'translate-x-0.5'
+              }`}
             />
-            <span>Atualizar Contas</span>
           </button>
         </div>
       </div>

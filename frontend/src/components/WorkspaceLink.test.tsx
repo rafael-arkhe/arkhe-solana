@@ -1,12 +1,13 @@
 // @vitest-environment jsdom
-import { afterEach, describe, expect, it, vi } from 'vitest';
+
 import { cleanup, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import CreatorDashboard from '../pages/CreatorDashboard';
 import FullstackArchitecture from '../pages/FullstackArchitecture';
-import WebGPUBenchmarkPage from '../ui/pages/WebGPUBenchmarkPage';
 import { SolanaWorkspaceProvider, useSolanaWorkspace } from '../solana/SolanaWorkspaceContext';
+import WebGPUBenchmarkPage from '../ui/pages/WebGPUBenchmarkPage';
 import { WorkspaceLink } from './WorkspaceLink';
 
 const mockGetSlot = vi.fn().mockResolvedValue(312_000_000);
@@ -76,6 +77,7 @@ describe('WorkspaceLink and SolanaWorkspaceProvider mode persistence', () => {
     cleanup();
     vi.clearAllMocks();
     window.localStorage.clear();
+    window.sessionStorage.clear();
   });
 
   it('preserves ?mode=demo across all 5 in-page links on CreatorDashboard (seeded works + empty state)', () => {
@@ -84,7 +86,7 @@ describe('WorkspaceLink and SolanaWorkspaceProvider mode persistence', () => {
         <SolanaWorkspaceProvider network="devnet" setNetwork={vi.fn()}>
           <CreatorDashboard />
         </SolanaWorkspaceProvider>
-      </MemoryRouter>
+      </MemoryRouter>,
     );
 
     const royaltiesLink = screen.getByRole('link', { name: /Liquidar Royalty/i });
@@ -110,20 +112,20 @@ describe('WorkspaceLink and SolanaWorkspaceProvider mode persistence', () => {
           <FullstackArchitecture />
           <WebGPUBenchmarkPage />
         </SolanaWorkspaceProvider>
-      </MemoryRouter>
+      </MemoryRouter>,
     );
 
     expect(screen.getByRole('link', { name: /Registrar Obra/i }).getAttribute('href')).toBe(
-      '/registration?mode=demo'
+      '/registration?mode=demo',
     );
     expect(screen.getByRole('link', { name: /Explorar WormGraph/i }).getAttribute('href')).toBe(
-      '/wormgraph?mode=demo'
+      '/wormgraph?mode=demo',
     );
     expect(screen.getByRole('link', { name: /Benchmark BLAKE3/i }).getAttribute('href')).toBe(
-      '/benchmark?mode=demo'
+      '/benchmark?mode=demo',
     );
     expect(screen.getByRole('link', { name: /Voltar ao Painel/i }).getAttribute('href')).toBe(
-      '/creator?mode=demo'
+      '/creator?mode=demo',
     );
   });
 
@@ -136,12 +138,12 @@ describe('WorkspaceLink and SolanaWorkspaceProvider mode persistence', () => {
             <Route path="*" element={<LocationEcho />} />
           </Routes>
         </SolanaWorkspaceProvider>
-      </MemoryRouter>
+      </MemoryRouter>,
     );
 
     expect(screen.getByTestId('workspace-mode').textContent).toBe('live');
     expect(screen.getByRole('link', { name: 'Ir para WormGraph' }).getAttribute('href')).toBe(
-      '/wormgraph?sig=sig123'
+      '/wormgraph?sig=sig123',
     );
 
     await user.click(screen.getByRole('button', { name: 'Ativar Demo' }));
@@ -158,7 +160,7 @@ describe('WorkspaceLink and SolanaWorkspaceProvider mode persistence', () => {
 
     await waitFor(() => {
       expect(screen.getByTestId('location-full').textContent).toBe(
-        '/wormgraph?sig=sig123&mode=demo'
+        '/wormgraph?sig=sig123&mode=demo',
       );
       expect(screen.getByTestId('workspace-mode').textContent).toBe('demo');
     });

@@ -1,11 +1,12 @@
 // @vitest-environment jsdom
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
 import { cleanup, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { Link, MemoryRouter, Route, Routes, useLocation } from 'react-router-dom';
-import { SolanaWorkspaceProvider, useSolanaWorkspace } from './SolanaWorkspaceContext';
-import { WORKSPACE_MODE_SESSION_KEY } from './demoWorkspace';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { AppShell } from '../components/AppShell';
+import { WORKSPACE_MODE_SESSION_KEY } from './demoWorkspace';
+import { SolanaWorkspaceProvider, useSolanaWorkspace } from './SolanaWorkspaceContext';
 
 const mockConnection = {
   getSlot: vi.fn().mockResolvedValue(532_876_487),

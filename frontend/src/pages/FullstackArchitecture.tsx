@@ -1,7 +1,7 @@
 import { ArrowRight, Code2, Cpu, Database, RefreshCw, Server, Shield } from 'lucide-react';
-import { Link } from 'react-router-dom';
 import { formatIdlType, IDL } from '../anchor/arkhe_verify';
 import { RpcErrorBanner } from '../components/WalletPromptBanner';
+import { WorkspaceLink } from '../components/WorkspaceLink';
 import { useSolanaWorkspace } from '../solana/SolanaWorkspaceContext';
 
 export default function FullstackArchitecture() {
