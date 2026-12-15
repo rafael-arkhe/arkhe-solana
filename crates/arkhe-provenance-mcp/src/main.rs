@@ -71,7 +71,7 @@ async fn main() -> anyhow::Result<()> {
     let listener = tokio::net::TcpListener::bind(addr).await?;
     tracing::info!(
         %addr,
-        runtime_evidence_configured,
+        runtime_client_configured = runtime_evidence_configured,
         "Arkhe metered MCP server listening"
     );
 

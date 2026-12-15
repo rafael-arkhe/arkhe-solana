@@ -19,6 +19,12 @@ interface INttManager {
     ) external payable returns (uint64 msgId);
 
     function getCurrentOutboundCapacity() external view returns (uint256);
+
+    function completeInboundTransfer(
+        bytes32 vaaHash,
+        address recipient,
+        uint256 amount
+    ) external;
 }
 
 /// @notice Minimal Wormhole Core Bridge interface for VAA verification.
@@ -112,6 +118,8 @@ contract ArkheRoyaltyGateway is AccessControl, Pausable, ReentrancyGuard {
     error UntrustedEmitter(uint16 emitterChainId, bytes32 emitterAddress);
     error VaaAlreadyConsumed(bytes32 vaaHash);
     error ProvenanceBindingMismatch(bytes32 expectedWorkId, bytes32 expectedProvenanceHash);
+    error InsufficientGatewayBalance(uint256 requested, uint256 available);
+    error TokenDeliveryFailed(address recipient, uint256 expected, uint256 actual);
 
     event RoyaltyTokensBridged(
         bytes32 indexed transferId,
@@ -292,8 +300,31 @@ contract ArkheRoyaltyGateway is AccessControl, Pausable, ReentrancyGuard {
         if (amount == 0) revert ZeroAmount();
         if (recipient == address(0)) revert ZeroAddress();
 
+        if (nttMode == NttMode.LOCKING) {
+            uint256 gatewayBalance = royaltyToken.balanceOf(address(this));
+            if (gatewayBalance < amount) {
+                revert InsufficientGatewayBalance(amount, gatewayBalance);
+            }
+        }
+
         consumedVaas[vm.hash] = true;
         vaaHash = vm.hash;
+
+        uint256 recipientBalanceBefore = royaltyToken.balanceOf(recipient);
+
+        if (nttMode == NttMode.LOCKING) {
+            royaltyToken.safeTransfer(recipient, amount);
+        } else {
+            nttManager.completeInboundTransfer(vaaHash, recipient, amount);
+        }
+
+        uint256 recipientBalanceAfter = royaltyToken.balanceOf(recipient);
+        uint256 delivered = recipientBalanceAfter >= recipientBalanceBefore
+            ? recipientBalanceAfter - recipientBalanceBefore
+            : 0;
+        if (delivered < amount) {
+            revert TokenDeliveryFailed(recipient, amount, delivered);
+        }
 
         inboundSettlements[vaaHash] = InboundVaaSettlement({
             vaaHash: vaaHash,

@@ -4,9 +4,7 @@ use crate::{
     royalty::{RoyaltyStatusArgs, RoyaltyStore},
     runtime_client::{HttpRuntimeEvidenceClient, NoopRuntimeEvidenceClient, RuntimeEvidencePort},
     settlement::{
-        parse_signer_keypair, BridgeRelayerConfig, DurableBridgeSettlementDispatcher,
-        NoopSolanaSettlement, PgCrossChainReceiptStore, RpcSolanaSettlement, SettlementAnchorPort,
-        SolanaSettlementPort, DEFAULT_SOLANA_PROGRAM_ID,
+        BridgeSettlementDispatcher, NoopSolanaSettlement, RpcSolanaSettlement, SolanaSettlementPort,
     },
     tools::provenance::{ProvenanceService, VerifyProvenanceRequest},
 };
@@ -23,6 +21,8 @@ use std::sync::Arc;
 use std::time::Instant;
 use uuid::Uuid;
 
+const DEFAULT_SOLANA_PROGRAM_ID: &str = "ArkheVerify11111111111111111111111111111111";
+
 #[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct RuntimeEvidenceLookupArgs {
     /// 64-character hexadecimal BLAKE3 digest stored in `arkhe-runtime` (`PgWormGraph`).
@@ -32,7 +32,15 @@ pub struct RuntimeEvidenceLookupArgs {
     pub object_kind: Option<String>,
 }
 
-#[derive(Clone, Default)]
+#[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct VerifyAnchorTransactionArgs {
+    /// Base58-encoded Solana transaction signature broadcast by the creator wallet.
+    pub tx_signature: String,
+    /// 64-character hexadecimal BLAKE3 work `record_hash` anchored by the transaction.
+    pub record_hash: String,
+}
+
+#[derive(Debug, Clone)]
 pub struct ArkheMcpConfig {
     pub sol_price_usd: Option<String>,
     pub verify_cost_usd: Option<String>,
@@ -171,6 +179,7 @@ pub struct ArkheMcp {
     pub(crate) royalties: RoyaltyStore,
     pub(crate) usage: UsageLedger,
     pub(crate) config: ArkheMcpConfig,
+    pub(crate) solana_settlement: Arc<dyn SolanaSettlementPort>,
     pub(crate) runtime_evidence: Arc<dyn RuntimeEvidencePort>,
     pub(crate) provenance_service: ProvenanceService,
 }
@@ -251,23 +260,27 @@ impl ArkheMcp {
             _ => Arc::new(NoopRuntimeEvidenceClient),
         };
 
-        let provenance_service = ProvenanceService::with_all(
+        let provenance_service = ProvenanceService::with_full_settlement_and_runtime(
             Arc::new(usage.clone()),
             Arc::new(preflight),
             Arc::clone(&solana_settlement),
-            bridge_dispatcher as Arc<dyn SettlementAnchorPort>,
+            bridge_dispatcher.clone(),
             Arc::clone(&runtime_evidence),
             config.price_book_version.clone(),
             config.verify_estimated_cost(),
         );
 
-        let royalties =
-            RoyaltyStore::with_settlement_and_receipts(pool, solana_settlement, receipt_store);
+        let royalties = RoyaltyStore::with_settlement_and_receipts(
+            pool,
+            Arc::clone(&solana_settlement),
+            bridge_dispatcher,
+        );
 
         Ok(Self {
             royalties,
             usage,
             config,
+            solana_settlement,
             runtime_evidence,
             provenance_service,
         })
@@ -294,7 +307,7 @@ impl ArkheMcp {
 #[tool_router(server_handler)]
 impl ArkheMcp {
     #[tool(
-        description = "Verify an Arkhe provenance report using the hardened internal preflight verifier, verify linked PgWormGraph evidence via arkhe-runtime when configured, anchor verified evidence on Solana when settlement RPC is configured, and commit a metered UsageEvent."
+        description = "Verify an Arkhe provenance report using the hardened internal preflight verifier, verify linked PgWormGraph evidence via arkhe-runtime when configured, prepare a non-custodial unsigned Solana anchor_record transaction when settlement RPC and creator_wallet are provided, and commit a metered UsageEvent with onchain_write=false."
     )]
     async fn verify_provenance(
         &self,
@@ -312,7 +325,26 @@ impl ArkheMcp {
     }
 
     #[tool(
-        description = "Read and reconcile the current royalty status for an Arkhe work by UUID or BLAKE3 hash across PostgreSQL, Solana on-chain settlement accounts, and Circle CCTP / Wormhole NTT cross-chain receipts."
+        description = "Verify a broadcast Solana anchor_record transaction read-only by checking getSignatureStatuses and strictly decoding the [b\"work\", record_hash] Anchor PDA owned by 85bCURXZaXqGuFG6iwAUVnjexm5FwNZwUj9odzUAJwaY."
+    )]
+    async fn verify_anchor_transaction(
+        &self,
+        Parameters(req): Parameters<VerifyAnchorTransactionArgs>,
+    ) -> Result<rmcp::model::CallToolResult, rmcp::ErrorData> {
+        let verified = self
+            .solana_settlement
+            .verify_anchor_transaction(&req.tx_signature, &req.record_hash)
+            .await
+            .map_err(|e| rmcp::ErrorData::new(rmcp::model::ErrorCode(0), e.to_string(), None))?;
+        let payload = serde_json::to_string(&verified)
+            .map_err(|e| rmcp::ErrorData::new(rmcp::model::ErrorCode(0), e.to_string(), None))?;
+        Ok(rmcp::model::CallToolResult::success(vec![
+            rmcp::model::ContentBlock::text(payload),
+        ]))
+    }
+
+    #[tool(
+        description = "Read and reconcile the current royalty status for an Arkhe work by UUID or BLAKE3 hash across PostgreSQL and read-only Borsh-decoded Solana Work PDAs."
     )]
     async fn get_royalty_status(
         &self,
