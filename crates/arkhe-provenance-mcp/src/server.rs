@@ -4,8 +4,7 @@ use crate::{
     royalty::{RoyaltyStatusArgs, RoyaltyStore},
     runtime_client::{HttpRuntimeEvidenceClient, NoopRuntimeEvidenceClient, RuntimeEvidencePort},
     settlement::{
-        BridgeSettlementDispatcher, NoopSolanaSettlement, RpcSolanaSettlement,
-        SolanaSettlementPort, DEFAULT_SOLANA_PROGRAM_ID,
+        BridgeSettlementDispatcher, NoopSolanaSettlement, RpcSolanaSettlement, SolanaSettlementPort,
     },
     tools::provenance::{ProvenanceService, VerifyProvenanceRequest},
 };
@@ -19,6 +18,8 @@ use std::str::FromStr;
 use std::sync::Arc;
 use std::time::Instant;
 use uuid::Uuid;
+
+const DEFAULT_SOLANA_PROGRAM_ID: &str = "ArkheVerify11111111111111111111111111111111";
 
 #[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct RuntimeEvidenceLookupArgs {
@@ -123,11 +124,11 @@ impl ArkheMcp {
             _ => Arc::new(NoopRuntimeEvidenceClient),
         };
 
-        let provenance_service = ProvenanceService::with_all(
+        let provenance_service = ProvenanceService::with_full_settlement_and_runtime(
             Arc::new(usage.clone()),
             Arc::new(preflight),
             Arc::clone(&solana_settlement),
-            Arc::clone(&bridge_dispatcher) as Arc<dyn crate::settlement::SettlementAnchorPort>,
+            bridge_dispatcher.clone(),
             Arc::clone(&runtime_evidence),
             config.price_book_version.clone(),
             config.verify_estimated_cost(),

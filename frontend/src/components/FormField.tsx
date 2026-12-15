@@ -20,11 +20,7 @@ export function FormField({
   const labelElement = (
     <label
       htmlFor={id}
-      className={
-        srOnlyLabel
-          ? 'sr-only'
-          : 'block text-xs font-medium text-on-surface-variant'
-      }
+      className={srOnlyLabel ? 'sr-only' : 'block text-xs font-medium text-on-surface-variant'}
     >
       {label}
     </label>
