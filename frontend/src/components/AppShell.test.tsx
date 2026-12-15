@@ -1,14 +1,19 @@
 // @vitest-environment jsdom
-import { useState } from 'react';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
 import { cleanup, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
+import { useState } from 'react';
 import { MemoryRouter, Route, Routes, useNavigate } from 'react-router-dom';
-import { AppShell } from './AppShell';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { getNetworkOptions, type SolanaNetworkId } from '../solana/config';
+import type { WorkspaceMode } from '../solana/SolanaWorkspaceContext';
+import { AppShell } from './AppShell';
 
 const mockSetNetwork = vi.fn();
+const mockSetMode = vi.fn();
+const mockResetDemoWorkspace = vi.fn();
 let currentNetwork: SolanaNetworkId = 'devnet';
+let currentMode: WorkspaceMode = 'live';
 
 vi.mock('@solana/wallet-adapter-react', () => ({
   useWallet: () => ({
@@ -29,6 +34,12 @@ vi.mock('../solana/SolanaWorkspaceContext', () => ({
   useSolanaWorkspace: () => {
     const options = getNetworkOptions();
     return {
+      mode: currentMode,
+      setMode: (next: WorkspaceMode) => {
+        currentMode = next;
+        mockSetMode(next);
+      },
+      resetDemoWorkspace: mockResetDemoWorkspace,
       network: currentNetwork,
       networkOption: options[currentNetwork],
       setNetwork: (next: SolanaNetworkId) => {
@@ -80,7 +91,10 @@ function StatefulAppShellHarness({ initialEntries = ['/creator'] }: { initialEnt
 describe('AppShell accessibility', () => {
   beforeEach(() => {
     currentNetwork = 'devnet';
+    currentMode = 'live';
     mockSetNetwork.mockReset();
+    mockSetMode.mockReset();
+    mockResetDemoWorkspace.mockReset();
     if (typeof globalThis.ResizeObserver === 'undefined') {
       globalThis.ResizeObserver = class ResizeObserver {
         observe() {}
@@ -160,7 +174,7 @@ describe('AppShell accessibility', () => {
     await user.keyboard('solana l');
     await waitFor(() => {
       expect(reopenedListbox.getAttribute('aria-activedescendant')).toBe(
-        reopenedOptions[1].getAttribute('id')
+        reopenedOptions[1].getAttribute('id'),
       );
     });
 
@@ -205,5 +219,30 @@ describe('AppShell accessibility', () => {
       expect(screen.queryByRole('navigation', { name: 'Navegação Mobile' })).toBeNull();
     });
     expect(screen.getByRole('heading', { name: 'Página de Royalties' })).toBeTruthy();
+  });
+
+  it('programmatically disables the network ShellListbox trigger in Demo mode and ignores keyboard activation', async () => {
+    currentMode = 'demo';
+    const user = userEvent.setup();
+    render(<StatefulAppShellHarness />);
+
+    const trigger = screen.getByRole('button', { name: /Solana Devnet/i }) as HTMLButtonElement;
+    expect(trigger.disabled).toBe(true);
+    expect(trigger.hasAttribute('disabled')).toBe(true);
+    expect(trigger.className).not.toContain('pointer-events-none');
+
+    // Attempt keyboard activation and pointer click — listbox must remain closed
+    trigger.focus();
+    await user.keyboard('{Enter}');
+    await user.keyboard(' ');
+    await user.keyboard('{ArrowDown}');
+    expect(screen.queryByRole('listbox')).toBeNull();
+    expect(mockSetNetwork).not.toHaveBeenCalled();
+
+    // ThemeToggle is mounted with accessible theme buttons
+    const themeToggle = document.querySelector('[data-slot="theme-toggle"]');
+    expect(themeToggle).not.toBeNull();
+    expect(screen.getByTestId('theme-light')).toBeTruthy();
+    expect(screen.getByTestId('theme-dark')).toBeTruthy();
   });
 });

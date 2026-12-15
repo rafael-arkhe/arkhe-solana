@@ -1,5 +1,5 @@
-import type { ReactNode } from 'react';
 import { AlertCircle, CheckCircle2, Info } from 'lucide-react';
+import type { ReactNode } from 'react';
 
 export type StatusBannerVariant = 'error' | 'success' | 'status' | 'info';
 
@@ -25,7 +25,9 @@ function renderDefaultIcon(variant: StatusBannerVariant): ReactNode {
     case 'error':
       return <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-error" aria-hidden="true" />;
     case 'success':
-      return <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5 text-secondary-fixed" aria-hidden="true" />;
+      return (
+        <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5 text-secondary-fixed" aria-hidden="true" />
+      );
     case 'status':
     case 'info':
       return <Info className="w-4 h-4 shrink-0 mt-0.5 text-primary" aria-hidden="true" />;

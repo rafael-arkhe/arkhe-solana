@@ -1,11 +1,22 @@
 use async_trait::async_trait;
+use axum::{routing::post, Json, Router};
+use base64::Engine as _;
 use circle_gateway::{
     deterministic_settlement_nonce, parse_gateway_abi, AttestationProvider, CctpBurnEvent,
     CctpBurnRequest, CctpDomain, CctpError, CctpRelayer, CircleAttestation, InMemoryNonceStore,
-    RoyaltySplit, SolanaSettlementPort,
+    PostgresNonceStore, RoyaltySplit, SettlementNonceStore, SolanaCctpRpcConfig,
+    SolanaRpcSettlementPort, SolanaSettlementPort,
 };
+use ed25519_dalek::{
+    Signature as Ed25519Signature, Verifier as _, VerifyingKey as Ed25519VerifyingKey,
+};
+use postgresql_embedded::{PostgreSQL, SettingsBuilder, VersionReq};
+use serde_json::{json, Value};
+use sqlx::PgPool;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
+use std::time::Duration;
+use tokio::net::TcpListener;
 
 struct MockAttestations {
     status: String,
@@ -144,4 +155,210 @@ async fn relayer_releases_nonce_when_attestation_is_pending() {
     // Retrying while still pending returns AttestationPending (not DuplicateNonce)
     let err2 = relayer.relay_burn_event(&event).await.unwrap_err();
     assert!(matches!(err2, CctpError::AttestationPending { .. }));
+}
+
+async fn temporary_postgres() -> (PostgreSQL, PgPool) {
+    let settings = SettingsBuilder::new()
+        .version(VersionReq::parse("=16.4.0").unwrap())
+        .host("127.0.0.1")
+        .port(0)
+        .username("postgres")
+        .password("arkhe-test")
+        .timeout(Some(Duration::from_secs(60)))
+        .temporary(true)
+        .build();
+
+    let mut postgres = PostgreSQL::new(settings);
+    postgres.setup().await.expect("pg setup");
+    postgres.start().await.expect("pg start");
+    postgres
+        .create_database("arkhe_cctp_test")
+        .await
+        .expect("create db");
+
+    let url = postgres.settings().url("arkhe_cctp_test");
+    let pool = PgPool::connect(&url).await.expect("pg connect");
+    sqlx::raw_sql(include_str!(
+        "../../../database/migrations/004_bridge_replay_stores.sql"
+    ))
+    .execute(&pool)
+    .await
+    .expect("apply migration 004");
+    (postgres, pool)
+}
+
+#[tokio::test]
+async fn postgres_nonce_store_prevents_replay_across_instances_and_recovers_stale_leases() {
+    let (postgres, pool) = temporary_postgres().await;
+
+    let attestations = Arc::new(MockAttestations {
+        status: "complete".into(),
+        attestation: Some(format!("0x{}", "c".repeat(130))),
+    });
+    let solana = Arc::new(MockSolanaPort::default());
+
+    let store_a = Arc::new(PostgresNonceStore::new(pool.clone()));
+    let store_b = Arc::new(PostgresNonceStore::new(pool.clone()));
+
+    let relayer_a = CctpRelayer::new(attestations.clone(), solana.clone(), store_a.clone());
+    let relayer_b = CctpRelayer::new(attestations, solana.clone(), store_b.clone());
+
+    let event = sample_event();
+    let receipt = relayer_a
+        .relay_burn_event(&event)
+        .await
+        .expect("first relay must succeed");
+    assert_eq!(solana.calls.load(Ordering::SeqCst), 1);
+
+    // Separate store instance (simulating pod restart) rejects duplicate and reads receipt
+    let dup = relayer_b.relay_burn_event(&event).await;
+    assert!(matches!(dup, Err(CctpError::DuplicateNonce { .. })));
+    assert_eq!(solana.calls.load(Ordering::SeqCst), 1);
+
+    let persisted = relayer_b
+        .get_receipt(&receipt.deterministic_nonce)
+        .await
+        .expect("persisted receipt must survive across store instances");
+    assert_eq!(persisted.solana_tx_signature, receipt.solana_tx_signature);
+    assert_eq!(persisted.cctp_nonce, 42);
+
+    // Stale in-flight lease recovery
+    let short_lease_store =
+        PostgresNonceStore::new(pool.clone()).with_lease_duration(Duration::from_millis(150));
+    let stale_nonce = "99".repeat(32);
+    short_lease_store
+        .try_reserve(&stale_nonce)
+        .await
+        .expect("initial lease reservation must succeed");
+
+    // While lease is active, store_b sees DuplicateNonce
+    assert!(matches!(
+        store_b.try_reserve(&stale_nonce).await,
+        Err(CctpError::DuplicateNonce { .. })
+    ));
+
+    // After lease expires, store_b recovers the stale in-flight lease
+    tokio::time::sleep(Duration::from_millis(250)).await;
+    store_b
+        .try_reserve(&stale_nonce)
+        .await
+        .expect("expired in-flight lease must be recoverable");
+
+    pool.close().await;
+    postgres.stop().await.expect("pg stop");
+}
+
+#[tokio::test]
+async fn solana_rpc_settlement_port_submits_signed_tx_and_confirms() {
+    let signer_secret = [0x33u8; 32];
+    let signer_vk = ed25519_dalek::SigningKey::from_bytes(&signer_secret).verifying_key();
+    let expected_blockhash = [0x44u8; 32];
+    let blockhash_b58 = bs58::encode(expected_blockhash).into_string();
+    let poll_count = Arc::new(AtomicUsize::new(0));
+    let submitted_tx_count = Arc::new(AtomicUsize::new(0));
+
+    let poll_count_srv = poll_count.clone();
+    let submitted_srv = submitted_tx_count.clone();
+    let blockhash_srv = blockhash_b58.clone();
+
+    let app = Router::new().route(
+        "/",
+        post(move |Json(req): Json<Value>| {
+            let poll_count_srv = poll_count_srv.clone();
+            let submitted_srv = submitted_srv.clone();
+            let blockhash_srv = blockhash_srv.clone();
+            async move {
+                let method = req.get("method").and_then(Value::as_str).unwrap_or("");
+                match method {
+                    "getLatestBlockhash" => Json(json!({
+                        "jsonrpc": "2.0",
+                        "id": 1,
+                        "result": {
+                            "context": { "slot": 500 },
+                            "value": { "blockhash": blockhash_srv, "lastValidBlockHeight": 600 }
+                        }
+                    })),
+                    "sendTransaction" => {
+                        let tx_b64 = req["params"][0].as_str().expect("tx base64");
+                        let raw = base64::engine::general_purpose::STANDARD
+                            .decode(tx_b64)
+                            .expect("valid base64");
+                        assert_eq!(raw[0], 1, "expected 1 signature");
+                        let sig_bytes: [u8; 64] = raw[1..65].try_into().unwrap();
+                        let msg_bytes = &raw[65..];
+                        let sig = Ed25519Signature::from_bytes(&sig_bytes);
+                        let vk = Ed25519VerifyingKey::from_bytes(&signer_vk.to_bytes()).unwrap();
+                        vk.verify(msg_bytes, &sig).expect(
+                            "submitted Solana CCTP transaction must carry valid Ed25519 signature",
+                        );
+                        submitted_srv.fetch_add(1, Ordering::SeqCst);
+                        let sig_b58 = bs58::encode(sig_bytes).into_string();
+                        Json(json!({
+                            "jsonrpc": "2.0",
+                            "id": 1,
+                            "result": sig_b58
+                        }))
+                    }
+                    "getSignatureStatuses" => {
+                        let n = poll_count_srv.fetch_add(1, Ordering::SeqCst);
+                        let status = if n == 0 {
+                            json!(null)
+                        } else {
+                            json!({
+                                "slot": 501,
+                                "confirmations": 1,
+                                "err": null,
+                                "confirmationStatus": "confirmed"
+                            })
+                        };
+                        Json(json!({
+                            "jsonrpc": "2.0",
+                            "id": 1,
+                            "result": {
+                                "context": { "slot": 501 },
+                                "value": [status]
+                            }
+                        }))
+                    }
+                    other => panic!("unexpected RPC method: {other}"),
+                }
+            }
+        }),
+    );
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        axum::serve(listener, app).await.unwrap();
+    });
+
+    let mut cfg = SolanaCctpRpcConfig::new(
+        format!("http://{addr}"),
+        bs58::encode([0x77u8; 32]).into_string(),
+        bs58::encode([0x88u8; 32]).into_string(),
+        bs58::encode([0x99u8; 32]).into_string(),
+        signer_secret,
+    );
+    cfg.poll_interval = Duration::from_millis(10);
+    cfg.confirmation_timeout = Duration::from_secs(5);
+
+    let port = SolanaRpcSettlementPort::new(cfg).expect("valid SolanaRpcSettlementPort config");
+    let event = sample_event();
+    let nonce = deterministic_settlement_nonce(
+        event.source_domain,
+        event.destination_domain,
+        event.cctp_nonce,
+        &event.message_hash,
+    );
+    let sig = port
+        .mint_and_settle(&event, &format!("0x{}", "c".repeat(130)), &nonce)
+        .await
+        .expect("SolanaRpcSettlementPort must submit and confirm transaction");
+
+    assert!(!sig.is_empty());
+    assert_eq!(bs58::decode(&sig).into_vec().unwrap().len(), 64);
+    assert_eq!(submitted_tx_count.load(Ordering::SeqCst), 1);
+    assert!(poll_count.load(Ordering::SeqCst) >= 2);
+
+    server.abort();
 }
