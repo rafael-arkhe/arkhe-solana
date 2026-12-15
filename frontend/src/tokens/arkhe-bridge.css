@@ -91,7 +91,7 @@
   --color-tertiary: var(--solana-tertiary-accent);
   --color-tertiary-container: #00838c;
   --color-tertiary-fixed: #7df4ff;
-  --color-tertiary-fixed-dim: #00dbe9;
+  --color-tertiary-fixed-dim: var(--arkhe-tertiary);
   --color-on-tertiary: #00363a;
   --color-on-tertiary-container: #ffffff;
   --color-on-tertiary-fixed: #002022;
@@ -104,6 +104,10 @@
   --color-error: var(--arkhe-error);
   --color-on-error: #690005;
   --color-on-error-container: var(--arkhe-on-error-container);
+
+  --color-warning: var(--arkhe-warning);
+  --color-warning-soft: var(--arkhe-warning-soft);
+  --color-warning-border: var(--arkhe-warning-border);
 
   /* Typography — aligned with bundled offline fonts and @arkhe/design-system stacks */
   --font-sans: var(--arkhe-font-sans);

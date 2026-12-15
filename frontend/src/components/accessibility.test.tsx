@@ -100,7 +100,23 @@ function resolveCssColor(value: string, vars: Record<string, string>, depth = 0)
   return value;
 }
 
-function extractTailwindColors(
+type ThemeMode = 'dark' | 'light';
+
+interface ResolvedThemeTokens {
+  colors: Record<string, string>;
+  vars: Record<string, string>;
+}
+
+function extractAllMatchingBlocks(css: string, pattern: RegExp): Record<string, string> {
+  const vars: Record<string, string> = {};
+  for (const match of css.matchAll(pattern)) {
+    Object.assign(vars, extractCssVars(match[1]));
+  }
+  return vars;
+}
+
+function extractTailwindColorsForTheme(
+  theme: ThemeMode,
   bridgeCss: string,
   designTokensCss: string,
 ): {
@@ -170,34 +186,75 @@ async function loadThemeTokens(): Promise<{
     'utf-8',
   );
   const indexCssRaw = readFileSync(new URL('../index.css', import.meta.url), 'utf-8');
+
+  const importsArkheUiTheme = /@import\s+['"]@arkhe\/ui\/theme\.css['"]\s*;/.test(indexCssRaw);
+  const uiTokensCss = importsArkheUiTheme
+    ? readFileSync(
+        new URL('../../node_modules/@arkhe/ui/dist/tokens.css', import.meta.url),
+        'utf-8',
+      )
+    : null;
+
   return {
-    ...extractTailwindColors(bridgeCss, designTokensCss),
+    themes: {
+      dark: extractTailwindColorsForTheme('dark', bridgeCss, designTokensCss, uiTokensCss),
+      light: extractTailwindColorsForTheme('light', bridgeCss, designTokensCss, uiTokensCss),
+    },
     indexCssRaw,
   };
 }
 
-describe('WCAG 2.2 border token and focus indicator contrast', () => {
-  it('meets >= 3:1 non-text contrast for outline-interactive and outline on dark container surfaces', async () => {
-    const { colors } = await loadThemeTokens();
-    const surfaces = [
-      colors['surface-container-low'],
-      colors['surface-container'],
-      colors['surface-container-high'],
-    ];
+describe('WCAG 2.2 border token, text contrast, and focus indicator contrast', () => {
+  it('imports @arkhe/ui/theme.css before ./tokens/arkhe-bridge.css in index.css', async () => {
+    const { indexCssRaw } = await loadThemeTokens();
+    const uiThemeImportIdx = indexCssRaw.search(/@import\s+['"]@arkhe\/ui\/theme\.css['"]\s*;/);
+    const bridgeImportIdx = indexCssRaw.search(
+      /@import\s+['"]\.\/tokens\/arkhe-bridge\.css['"]\s*;/,
+    );
 
-    expect(colors['outline-interactive']).toBeDefined();
-    expect(colors.outline).toBeDefined();
-    for (const surface of surfaces) {
-      expect(contrastRatio(colors['outline-interactive'], surface)).toBeGreaterThanOrEqual(3);
-      expect(contrastRatio(colors.outline, surface)).toBeGreaterThanOrEqual(3);
-    }
+    expect(uiThemeImportIdx).toBeGreaterThan(-1);
+    expect(bridgeImportIdx).toBeGreaterThan(-1);
+    expect(uiThemeImportIdx).toBeLessThan(bridgeImportIdx);
   });
 
-  it('meets >= 3:1 contrast for primary and tertiary focus rings against surface-container', async () => {
-    const { colors } = await loadThemeTokens();
-    expect(contrastRatio(colors.tertiary, colors['surface-container'])).toBeGreaterThanOrEqual(3);
-    expect(contrastRatio(colors.primary, colors['surface-container'])).toBeGreaterThanOrEqual(3);
-  });
+  it.each<ThemeMode>(['dark', 'light'])(
+    'meets >= 4.5:1 text and status accent contrast in [data-theme="%s"]',
+    async (theme) => {
+      const { themes } = await loadThemeTokens();
+      const { colors } = themes[theme];
+      const baseSurfaces = [colors['surface-container-low'], colors['surface-container']];
+
+      for (const token of [
+        'on-surface',
+        'on-surface-variant',
+        'primary',
+        'secondary-fixed',
+        'tertiary',
+        'warning',
+        'error',
+      ]) {
+        expect(colors[token], `Missing token --color-${token} in ${theme}`).toMatch(
+          /^#[0-9a-fA-F]{6}$/,
+        );
+        for (const surface of baseSurfaces) {
+          expect(
+            contrastRatio(colors[token], surface),
+            `Expected ${token} (${colors[token]}) on ${surface} in ${theme} >= 4.5:1`,
+          ).toBeGreaterThanOrEqual(4.5);
+        }
+      }
+
+      // Active navigation links render text-tertiary on surface-container-high
+      expect(
+        contrastRatio(colors.tertiary, colors['surface-container-high']),
+      ).toBeGreaterThanOrEqual(4.5);
+
+      // Demo warning pill/banner renders text-warning on bg-warning-soft
+      expect(colors['warning-soft']).toMatch(/^#[0-9a-fA-F]{6}$/);
+      expect(colors['warning-border']).toMatch(/^#[0-9a-fA-F]{6}$/);
+      expect(contrastRatio(colors.warning, colors['warning-soft'])).toBeGreaterThanOrEqual(4.5);
+    },
+  );
 
   it('keeps @arkhe/design-system/tokens.css as the sole external import in arkhe-bridge.css', async () => {
     const { bridgeCssRaw } = await loadThemeTokens();
@@ -291,33 +348,63 @@ describe('WCAG 2.2 border token and focus indicator contrast', () => {
       /\.wallet-adapter-modal-list\s+\.wallet-adapter-button\s*\{[^}]*\}/,
     );
 
-    expect(modalWrapperMatch?.[0]).toBeTruthy();
-    expect(modalButtonMatch?.[0]).toBeTruthy();
+  it.each<ThemeMode>(['dark', 'light'])(
+    'meets >= 3:1 contrast for --focus-ring, primary, and tertiary focus rings in [data-theme="%s"]',
+    async (theme) => {
+      const { themes, indexCssRaw } = await loadThemeTokens();
+      const { colors, vars } = themes[theme];
+      const focusRingHex = resolveCssColor('var(--focus-ring)', vars);
 
-    const wrapperBorderRaw = modalWrapperMatch?.[0]
-      .match(/border:\s*1px solid ([^;!]+?)(?:\s*!important)?;/)?.[1]
-      ?.trim();
-    const buttonBorderRaw = modalButtonMatch?.[0]
-      .match(/border:\s*1px solid ([^;!]+?)(?:\s*!important)?;/)?.[1]
-      ?.trim();
+      expect(focusRingHex).toMatch(/^#[0-9a-fA-F]{6}$/);
+      expect(indexCssRaw).toMatch(/outline:\s*2px solid var\(--focus-ring\)\s*!important;/);
+      expect(indexCssRaw).toMatch(/outline-offset:\s*2px\s*!important;/);
 
-    const wrapperBorderHex = wrapperBorderRaw
-      ? resolveCssColor(wrapperBorderRaw, darkVars)
-      : undefined;
-    const buttonBorderHex = buttonBorderRaw
-      ? resolveCssColor(buttonBorderRaw, darkVars)
-      : undefined;
+      for (const surface of [colors['surface-container-low'], colors['surface-container']]) {
+        expect(contrastRatio(focusRingHex, surface)).toBeGreaterThanOrEqual(3);
+        expect(contrastRatio(colors.tertiary, surface)).toBeGreaterThanOrEqual(3);
+        expect(contrastRatio(colors.primary, surface)).toBeGreaterThanOrEqual(3);
+      }
+    },
+  );
 
-    expect(wrapperBorderHex).toMatch(/^#[0-9a-fA-F]{6}$/);
-    expect(buttonBorderHex).toMatch(/^#[0-9a-fA-F]{6}$/);
-    expect(
-      contrastRatio(wrapperBorderHex!, colors['surface-container-low']),
-    ).toBeGreaterThanOrEqual(3);
-    expect(contrastRatio(buttonBorderHex!, colors['surface-container'])).toBeGreaterThanOrEqual(3);
-    expect(
-      contrastRatio(buttonBorderHex!, colors['surface-container-high']),
-    ).toBeGreaterThanOrEqual(3);
-  });
+  it.each<ThemeMode>(['dark', 'light'])(
+    'uses >= 3:1 border colors for wallet adapter modal overrides in index.css in [data-theme="%s"]',
+    async (theme) => {
+      const { themes, indexCssRaw } = await loadThemeTokens();
+      const { colors, vars } = themes[theme];
+      const modalWrapperMatch = indexCssRaw.match(/\.wallet-adapter-modal-wrapper\s*\{[^}]*\}/);
+      const modalButtonMatch = indexCssRaw.match(
+        /\.wallet-adapter-modal-list\s+\.wallet-adapter-button\s*\{[^}]*\}/,
+      );
+
+      expect(modalWrapperMatch?.[0]).toBeTruthy();
+      expect(modalButtonMatch?.[0]).toBeTruthy();
+
+      const wrapperBorderRaw = modalWrapperMatch?.[0]
+        .match(/border:\s*1px solid ([^;!]+?)(?:\s*!important)?;/)?.[1]
+        ?.trim();
+      const buttonBorderRaw = modalButtonMatch?.[0]
+        .match(/border:\s*1px solid ([^;!]+?)(?:\s*!important)?;/)?.[1]
+        ?.trim();
+
+      const wrapperBorderHex = wrapperBorderRaw
+        ? resolveCssColor(wrapperBorderRaw, vars)
+        : undefined;
+      const buttonBorderHex = buttonBorderRaw ? resolveCssColor(buttonBorderRaw, vars) : undefined;
+
+      expect(wrapperBorderHex).toMatch(/^#[0-9a-fA-F]{6}$/);
+      expect(buttonBorderHex).toMatch(/^#[0-9a-fA-F]{6}$/);
+      expect(
+        contrastRatio(wrapperBorderHex!, colors['surface-container-low']),
+      ).toBeGreaterThanOrEqual(3);
+      expect(contrastRatio(buttonBorderHex!, colors['surface-container'])).toBeGreaterThanOrEqual(
+        3,
+      );
+      expect(
+        contrastRatio(buttonBorderHex!, colors['surface-container-high']),
+      ).toBeGreaterThanOrEqual(3);
+    },
+  );
 });
 
 describe('Accessible shared primitives', () => {
@@ -437,9 +524,23 @@ describe('Component and page accessibility integration', () => {
       </MemoryRouter>,
     );
 
-    for (const id of ['royalty-record-hash', 'royalty-recipient', 'royalty-amount']) {
-      expect(step1Html).toContain(`for="${id}"`);
-      expect(step1Html).toContain(`id="${id}"`);
+    const allInputIds = [
+      'royalty-record-hash',
+      'royalty-recipient',
+      'royalty-amount',
+      'voucher-authority',
+      'voucher-expiry-slot',
+      'voucher-settlement-id',
+      'voucher-signature',
+    ];
+
+    for (const id of allInputIds) {
+      expect(html).toContain(`for="${id}"`);
+      const inputMatch = html.match(new RegExp(`<input[^>]*id="${id}"[^>]*>`));
+      expect(inputMatch?.[0], `Expected input#${id} to render`).toBeTruthy();
+      expect(inputMatch![0]).toContain('focus:ring-2');
+      expect(inputMatch![0]).toContain('focus:ring-primary');
+      expect(inputMatch![0]).toContain('border-outline-interactive');
     }
 
     const step2Html = renderToStaticMarkup(

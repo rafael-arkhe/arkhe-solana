@@ -52,6 +52,7 @@ anyhow = "1"
 ed25519-dalek = "2.2"
 mockall = "0.13"
 postgresql_embedded = { version = "0.21", features = ["tokio"] }
+ring = "0.17"
 
 [lints.rust]
 unsafe_code = "forbid"

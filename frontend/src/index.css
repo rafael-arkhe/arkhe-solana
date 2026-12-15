@@ -1,5 +1,7 @@
 @import "tailwindcss";
+@import "@arkhe/ui/theme.css";
 @import "./tokens/arkhe-bridge.css";
+@source "../node_modules/@arkhe/ui/dist";
 
 @layer base {
   html,
