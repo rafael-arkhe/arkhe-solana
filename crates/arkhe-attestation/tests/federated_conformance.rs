@@ -1,3 +1,4 @@
+use arkhe_attestation::pqc::{verify_mldsa65_strict, Fips204Context as AttestationFips204Context};
 use arkhe_mmr::{verify_inclusion_proof, InclusionProof, Mmr, PROFILE_DIGEST_HEX, PROFILE_ID};
 use arkhe_verify_primitives::signature::{verify_ml_dsa_65_with_context_bytes, Fips204Context};
 use fips204::ml_dsa_65;
@@ -40,11 +41,34 @@ fn federated_conformance_mldsa65_mmr_v2_and_tee_blake3() {
             verify_ml_dsa_65_with_context_bytes(&msg, &sig, &pk, &ctx)
                 .unwrap_or_else(|e| panic!("valid vector {} failed: {e}", entry["id"]));
         }
+        if AttestationFips204Context::is_registered(&ctx) {
+            verify_mldsa65_strict(&pk, &msg, &sig, &ctx).unwrap_or_else(|e| {
+                panic!(
+                    "vetor válido {} falhou em verify_mldsa65_strict: {e}",
+                    entry["id"]
+                )
+            });
+        }
     }
     for entry in doc["ml_dsa_65"]["invalid_vectors"].as_array().unwrap() {
         let ctx = hex::decode(entry["context_hex"].as_str().unwrap()).unwrap();
         let msg = hex::decode(entry["message_hex"].as_str().unwrap()).unwrap();
         let sig = hex::decode(entry["signature_hex"].as_str().unwrap()).unwrap();
+        if ctx.is_empty() {
+            assert!(!AttestationFips204Context::is_registered(&ctx));
+            let err = verify_mldsa65_strict(&pk, &msg, &sig, &ctx)
+                .expect_err("vetor com contexto vazio deve ser rejeitado fail-closed");
+            assert!(
+                err.contains("vazio"),
+                "erro esperado mencionando contexto vazio em pt-BR, recebido: {err}"
+            );
+        } else {
+            assert!(
+                verify_mldsa65_strict(&pk, &msg, &sig, &ctx).is_err(),
+                "vetor inválido {} deve ser rejeitado em verify_mldsa65_strict",
+                entry["id"]
+            );
+        }
         let verify_ctx = if ctx.is_empty() {
             b"arkhe-hybrid-pqc-v1".as_slice()
         } else {
@@ -112,4 +136,51 @@ fn federated_conformance_mldsa65_mmr_v2_and_tee_blake3() {
             .as_str()
             .unwrap()
     );
+}
+
+#[test]
+fn federated_conformance_rejects_empty_fips204_context_fail_closed() {
+    let doc: Value = serde_json::from_str(VECTORS_JSON).expect("valid conformance json");
+    let pk = hex::decode(doc["ml_dsa_65"]["public_key_hex"].as_str().unwrap()).unwrap();
+    let pk_arr: [u8; ml_dsa_65::PK_LEN] = pk.clone().try_into().expect("ML-DSA-65 pk len");
+    let pk_fips = ml_dsa_65::PublicKey::try_from_bytes(pk_arr).expect("valid ML-DSA-65 pk");
+
+    let empty_vec = doc["ml_dsa_65"]["invalid_vectors"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|entry| entry["id"] == "empty_context_rejected")
+        .expect("vetor empty_context_rejected ausente em akg_federated_conformance_v1.json");
+
+    let ctx = hex::decode(empty_vec["context_hex"].as_str().unwrap()).unwrap();
+    let msg = hex::decode(empty_vec["message_hex"].as_str().unwrap()).unwrap();
+    let sig = hex::decode(empty_vec["signature_hex"].as_str().unwrap()).unwrap();
+    let sig_arr: [u8; ml_dsa_65::SIG_LEN] = sig.clone().try_into().expect("ML-DSA-65 sig len");
+
+    assert!(ctx.is_empty());
+    assert!(
+        pk_fips.verify(&msg, &sig_arr, &ctx),
+        "assinatura do vetor empty_context_rejected deve ser criptograficamente válida no fips204 cru para provar rejeição pela política fail-closed"
+    );
+    assert!(!AttestationFips204Context::is_registered(&ctx));
+
+    let err = verify_mldsa65_strict(&pk, &msg, &sig, &ctx)
+        .expect_err("verify_mldsa65_strict deve rejeitar contexto FIPS 204 vazio fail-closed");
+    assert!(
+        err.contains("vazio") && err.contains("proibido"),
+        "erro deve informar proibição de contexto vazio em pt-BR, recebido: {err}"
+    );
+
+    let rfc_vec = doc["ml_dsa_65"]["valid_vectors"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|entry| entry["id"] == "rfc0002_v1_valid")
+        .expect("vetor rfc0002_v1_valid ausente em akg_federated_conformance_v1.json");
+    let rfc_ctx = hex::decode(rfc_vec["context_hex"].as_str().unwrap()).unwrap();
+    let rfc_msg = hex::decode(rfc_vec["message_hex"].as_str().unwrap()).unwrap();
+    let rfc_sig = hex::decode(rfc_vec["signature_hex"].as_str().unwrap()).unwrap();
+    assert!(AttestationFips204Context::is_registered(&rfc_ctx));
+    verify_mldsa65_strict(&pk, &rfc_msg, &rfc_sig, &rfc_ctx)
+        .expect("contexto registrado arkhe-rfc0002-v1 deve continuar sendo aceito");
 }
