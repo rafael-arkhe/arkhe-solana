@@ -4,10 +4,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { getNetworkOptions } from '../solana/config';
 import { IconActionButton, IconActionLink } from './IconAction';
 import { NetworkListbox } from './NetworkListbox';
-import {
-  resolveListboxKeyAction,
-  resolveTriggerKeyAction,
-} from './networkListboxKeyboard';
+import { resolveListboxKeyAction, resolveTriggerKeyAction } from './networkListboxKeyboard';
 
 const mockUseWallet = vi.fn();
 const mockUseSolanaWorkspace = vi.fn();
@@ -29,8 +26,8 @@ vi.mock('../solana/SolanaWorkspaceContext', () => ({
   useSolanaWorkspace: () => mockUseSolanaWorkspace(),
 }));
 
-import { AppShell } from './AppShell';
 import CreatorDashboard from '../pages/CreatorDashboard';
+import { AppShell } from './AppShell';
 
 const NETWORK_OPTIONS = Object.values(getNetworkOptions());
 
@@ -78,7 +75,7 @@ describe('AppShell accessibility landmarks and controls', () => {
     const html = renderToStaticMarkup(
       <MemoryRouter initialEntries={['/creator']}>
         <AppShell />
-      </MemoryRouter>
+      </MemoryRouter>,
     );
 
     const skipLinkIndex = html.indexOf('href="#main-content"');
@@ -94,7 +91,7 @@ describe('AppShell accessibility landmarks and controls', () => {
     const closedHtml = renderToStaticMarkup(
       <MemoryRouter initialEntries={['/creator']}>
         <AppShell defaultMobileNavOpen={false} />
-      </MemoryRouter>
+      </MemoryRouter>,
     );
 
     expect(closedHtml).toContain('aria-expanded="false"');
@@ -105,7 +102,7 @@ describe('AppShell accessibility landmarks and controls', () => {
     const openHtml = renderToStaticMarkup(
       <MemoryRouter initialEntries={['/creator']}>
         <AppShell defaultMobileNavOpen={true} />
-      </MemoryRouter>
+      </MemoryRouter>,
     );
 
     expect(openHtml).toContain('aria-expanded="true"');
@@ -127,7 +124,7 @@ describe('NetworkListbox ARIA semantics and keyboard navigation', () => {
         latencyMs={42}
         onSelect={vi.fn()}
         defaultOpen={true}
-      />
+      />,
     );
 
     expect(html).toContain('aria-haspopup="listbox"');
@@ -179,7 +176,7 @@ describe('IconAction primitives and CreatorDashboard integration', () => {
     const buttonHtml = renderToStaticMarkup(
       <IconActionButton aria-label="Copiar hash BLAKE3">
         <span aria-hidden="true" />
-      </IconActionButton>
+      </IconActionButton>,
     );
     expect(buttonHtml).toContain('aria-label="Copiar hash BLAKE3"');
     expect(buttonHtml).toContain('min-w-6 min-h-6 p-1.5');
@@ -191,7 +188,7 @@ describe('IconAction primitives and CreatorDashboard integration', () => {
         aria-label="Abrir transação no Solana Explorer"
       >
         <span aria-hidden="true" />
-      </IconActionLink>
+      </IconActionLink>,
     );
     expect(linkHtml).toContain('aria-label="Abrir transação no Solana Explorer"');
     expect(linkHtml).toContain('min-w-6 min-h-6 p-1.5');
@@ -203,7 +200,7 @@ describe('IconAction primitives and CreatorDashboard integration', () => {
     const html = renderToStaticMarkup(
       <MemoryRouter>
         <CreatorDashboard />
-      </MemoryRouter>
+      </MemoryRouter>,
     );
 
     expect(html).toContain('aria-label="Copiar hash BLAKE3"');

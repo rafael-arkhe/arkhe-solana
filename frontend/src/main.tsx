@@ -15,5 +15,5 @@ if (typeof globalWithBuffer.Buffer === 'undefined') {
 createRoot(document.getElementById('root')!).render(
   <StrictMode>
     <App />
-  </StrictMode>
+  </StrictMode>,
 );

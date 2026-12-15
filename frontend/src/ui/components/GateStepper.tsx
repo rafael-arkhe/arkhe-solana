@@ -22,7 +22,7 @@ export function GateStepper({ gates }: GateStepperProps) {
         <div
           className="absolute top-1/2 left-0 h-1 bg-blue-600 -translate-y-1/2 rounded-full transition-all duration-300"
           style={{
-            width: `${Math.max(0, (gates.filter(g => g.status === 'completed').length / (gates.length - 1)) * 100)}%`
+            width: `${Math.max(0, (gates.filter((g) => g.status === 'completed').length / (gates.length - 1)) * 100)}%`,
           }}
         />
 
@@ -31,10 +31,13 @@ export function GateStepper({ gates }: GateStepperProps) {
           <div key={gate.id} className="relative z-10 flex flex-col items-center">
             <div
               className={`w-8 h-8 rounded-full flex items-center justify-center bg-white border-2 transition-colors duration-300 ${
-                gate.status === 'completed' ? 'border-green-500 text-green-500' :
-                gate.status === 'active' ? 'border-blue-600 text-blue-600' :
-                gate.status === 'error' ? 'border-red-500 text-red-500' :
-                'border-gray-300 text-gray-300'
+                gate.status === 'completed'
+                  ? 'border-green-500 text-green-500'
+                  : gate.status === 'active'
+                    ? 'border-blue-600 text-blue-600'
+                    : gate.status === 'error'
+                      ? 'border-red-500 text-red-500'
+                      : 'border-gray-300 text-gray-300'
               }`}
             >
               {gate.status === 'completed' && <CheckCircle2 className="w-5 h-5" />}
@@ -44,17 +47,20 @@ export function GateStepper({ gates }: GateStepperProps) {
             </div>
 
             <div className="mt-2 text-center absolute top-10 w-32 -ml-12">
-              <p className={`text-sm font-medium ${
-                gate.status === 'completed' ? 'text-green-600' :
-                gate.status === 'active' ? 'text-blue-700' :
-                gate.status === 'error' ? 'text-red-600' :
-                'text-gray-500'
-              }`}>
+              <p
+                className={`text-sm font-medium ${
+                  gate.status === 'completed'
+                    ? 'text-green-600'
+                    : gate.status === 'active'
+                      ? 'text-blue-700'
+                      : gate.status === 'error'
+                        ? 'text-red-600'
+                        : 'text-gray-500'
+                }`}
+              >
                 {gate.name}
               </p>
-              {gate.description && (
-                <p className="text-xs text-gray-400 mt-1">{gate.description}</p>
-              )}
+              {gate.description && <p className="text-xs text-gray-400 mt-1">{gate.description}</p>}
             </div>
           </div>
         ))}
