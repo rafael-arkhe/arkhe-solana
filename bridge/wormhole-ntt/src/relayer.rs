@@ -1,5 +1,5 @@
 use crate::error::WormholeNttError;
-use crate::types::{deterministic_ntt_nonce, NttMode, NttSettlementReceipt, VerifiedVaa};
+use crate::types::{NttMode, NttSettlementReceipt, VerifiedVaa};
 use crate::vaa::{parse_and_verify_vaa, GuardianSetProvider};
 use async_trait::async_trait;
 use base64::Engine as _;
@@ -610,9 +610,13 @@ impl VaaReplayStore for InMemoryVaaStore {
 }
 
 /// Idempotent Wormhole NTT relayer verifying guardian VAAs, provenance binding, and replay protection.
+///
+/// Phase 1 guardrail: inbound settlement fails closed with `WormholeNttError::SettlementDisabled`
+/// after cryptographic VAA verification until Phase 2 wires `nttManager` token delivery,
+/// `SolanaRpcNttPort`, and `PostgresVaaStore`.
 #[derive(Clone)]
 pub struct WormholeNttRelayer {
-    solana: Arc<dyn SolanaNttPort>,
+    _solana: Arc<dyn SolanaNttPort>,
     store: Arc<dyn VaaReplayStore>,
     guardian_sets: Arc<dyn GuardianSetProvider>,
     trusted_emitters: HashMap<u16, String>,
@@ -628,7 +632,7 @@ impl WormholeNttRelayer {
         min_guardian_quorum: usize,
     ) -> Self {
         Self {
-            solana,
+            _solana: solana,
             store,
             guardian_sets,
             trusted_emitters,
@@ -677,43 +681,10 @@ impl WormholeNttRelayer {
             });
         }
 
-        self.store.try_reserve(&verified.vaa_hash).await?;
-
-        let deterministic_nonce = deterministic_ntt_nonce(
-            verified.emitter_chain,
-            &verified.emitter_address,
-            verified.sequence,
-            &verified.vaa_hash,
-        );
-
-        match self
-            .solana
-            .complete_ntt_settlement(&verified, &deterministic_nonce)
-            .await
-        {
-            Ok(solana_tx_signature) => {
-                let receipt = NttSettlementReceipt {
-                    deterministic_nonce,
-                    vaa_hash: verified.vaa_hash,
-                    work_id: verified.payload.work_id,
-                    provenance_hash: verified.payload.provenance_hash,
-                    emitter_chain: verified.emitter_chain,
-                    emitter_address: verified.emitter_address,
-                    sequence: verified.sequence,
-                    amount_minor_units: verified.payload.amount_minor_units,
-                    recipient: verified.payload.recipient,
-                    mode: verified.payload.mode,
-                    solana_tx_signature,
-                    settled_at: Utc::now(),
-                };
-                self.store.record(receipt.clone()).await?;
-                Ok(receipt)
-            }
-            Err(err) => {
-                self.store.release(&verified.vaa_hash).await;
-                Err(err)
-            }
-        }
+        Err(WormholeNttError::SettlementDisabled(
+            "Wormhole NTT inbound settlement is paused on-chain and disabled in relayer until Phase 2"
+                .into(),
+        ))
     }
 
     pub async fn get_receipt(&self, vaa_hash: &str) -> Option<NttSettlementReceipt> {

@@ -309,6 +309,32 @@ dependencies = [
 ]
 
 [[package]]
+name = "arkhe-bridge-relayer"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "async-trait",
+ "axum",
+ "base64 0.22.1",
+ "bs58",
+ "chrono",
+ "circle-gateway",
+ "ed25519-dalek",
+ "hex",
+ "k256",
+ "postgresql_embedded",
+ "reqwest 0.12.28",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "sqlx 0.8.6",
+ "thiserror 2.0.21",
+ "tokio",
+ "tracing",
+ "wormhole-ntt",
+]
+
+[[package]]
 name = "arkhe-finance"
 version = "0.1.0"
 
@@ -339,8 +365,13 @@ dependencies = [
  "async-trait",
  "axum",
  "base64 0.22.1",
+ "bincode",
+ "blake3",
+ "borsh 1.8.1",
+ "bs58",
  "chrono",
  "circle-gateway",
+ "ed25519-dalek",
  "hex",
  "hmac 0.12.1",
  "http 1.5.0",
@@ -353,6 +384,12 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2 0.10.9",
+ "solana-hash",
+ "solana-instruction",
+ "solana-message",
+ "solana-pubkey",
+ "solana-sdk-ids",
+ "solana-short-vec",
  "sqlx 0.8.6",
  "thiserror 2.0.21",
  "tokio",

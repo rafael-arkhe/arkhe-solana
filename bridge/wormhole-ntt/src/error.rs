@@ -18,6 +18,15 @@ pub enum WormholeNttError {
     #[error("insufficient guardian quorum: got {actual} signatures, need at least {required}")]
     InsufficientQuorum { actual: usize, required: usize },
 
+    #[error("invalid guardian signature at index {guardian_index}: {reason}")]
+    InvalidGuardianSignature { guardian_index: u8, reason: String },
+
+    #[error("failed to synchronize guardian set {guardian_set_index}: {reason}")]
+    GuardianSetSync {
+        guardian_set_index: u32,
+        reason: String,
+    },
+
     #[error("untrusted emitter chain {chain_id} address {emitter}")]
     UntrustedEmitter { chain_id: u16, emitter: String },
 
@@ -38,4 +47,7 @@ pub enum WormholeNttError {
 
     #[error("solana NTT settlement failed: {0}")]
     SolanaDispatch(String),
+
+    #[error("wormhole NTT settlement disabled: {0}")]
+    SettlementDisabled(String),
 }

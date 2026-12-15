@@ -2,7 +2,9 @@
 
 pub mod client;
 pub mod error;
+pub mod postgres_store;
 pub mod relayer;
+pub mod solana_rpc;
 pub mod types;
 
 pub use client::{AttestationProvider, CircleIrisClient};
