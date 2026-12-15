@@ -99,11 +99,41 @@ pre-commit validate-config
 pre-commit run ruff-check --files <caminho.py>
 ```
 
-### Python e TypeScript/Node (`ptbr-guard` e `pt-br-localization`)
+### Python e TypeScript/Node (`ptbr-guard`, `pt-br-localization` e `js-ts-lint`)
 
-Workflows de CI: job `ptbr-guard` em `.github/workflows/ptbr-governance.yml` (fixado em `ptbr-guard-v1.3.0`) e job `pt-br-localization` em `.github/workflows/ci.yml`.
+Workflows de CI: job `ptbr-guard` em `.github/workflows/ptbr-governance.yml` (fixado em `ptbr-guard-v1.3.0`) e jobs `pt-br-localization` e `js-ts-lint` em `.github/workflows/ci.yml`. Os hooks locais `prettier-check`, `frontend-oxlint` e `preflight-verifier-lint` em `.pre-commit-config.yaml` executam as mesmas verificações JS/TS por caminho.
 
 ```bash
 python3 scripts/check_pt_br_locale.py
 node scripts/check-pt-br-localization.mjs
+
+# Formatação Prettier na raiz (tests/, frontend/, bridge/, sdk/)
+NODE_AUTH_TOKEN="" yarn install --frozen-lockfile
+npm run lint
+# Para formatar automaticamente arquivos com drift:
+npm run lint:fix
+
+# Lint do frontend (oxlint)
+cd frontend && NODE_AUTH_TOKEN="" npm ci && npm run lint
+
+# Lint do arkhe-preflight-verifier (canonical-ref.mjs --check)
+cd arkhe-preflight-verifier && npm ci && npm run lint
+```
+
+### Frontend e Formatação JS/TS (`anchor_verify`)
+
+Workflow de CI: job `anchor_verify` em `.github/workflows/ci.yml`. Executa o linter `oxlint` e os testes unitários em `frontend/`, além de verificar com `prettier --check` estritamente os arquivos `.js` e `.ts` alterados no pull request.
+
+```bash
+cd frontend
+npm ci
+npm run lint
+npm test -- --run
+```
+
+Para executar localmente a verificação de formatação Prettier com escopo de diff (equivalente ao gate de pull request):
+
+```bash
+git diff -z --name-only --diff-filter=ACMR origin/main...HEAD -- '*.js' '*.ts' \
+  | xargs -0 -r npx --yes prettier@3.5.3 --check
 ```

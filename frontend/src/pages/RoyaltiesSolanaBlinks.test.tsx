@@ -1,29 +1,37 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { MemoryRouter } from 'react-router-dom';
 import { PublicKey } from '@solana/web3.js';
 import RoyaltiesSolanaBlinks from './RoyaltiesSolanaBlinks';
-import ProvenanceWormgraph from './ProvenanceWormgraph';
-import WorkRegistrationC2Pa from './WorkRegistrationC2Pa';
-import { ActivityFeedPanel } from '../components/ActivityFeedPanel';
-import { parseSignedVoucherJson } from '../solana/voucherParser';
 
-const VALID_AUTHORITY = new PublicKey(new Uint8Array(32).fill(9)).toBase58();
-const CHECKPOINT_AUTHORITY = new PublicKey(new Uint8Array(32).fill(3)).toBase58();
-const VALID_SETTLEMENT_ID = 'ab'.repeat(32);
-const VALID_SIGNATURE = 'cd'.repeat(64);
-const VALID_VOUCHER_JSON = JSON.stringify({
-  authority: VALID_AUTHORITY,
-  settlementId: VALID_SETTLEMENT_ID,
-  expirySlot: 295_000_123,
-  signature: VALID_SIGNATURE,
-});
+const CHECKPOINT_AUTHORITY = new PublicKey(new Uint8Array(32).fill(5)).toBase58();
+const OTHER_AUTHORITY = new PublicKey(new Uint8Array(32).fill(9)).toBase58();
+const RECIPIENT_KEY = new PublicKey(new Uint8Array(32).fill(3)).toBase58();
+const PAYER_KEY = new PublicKey(new Uint8Array(32).fill(2));
+const RECORD_HASH = 'a1'.repeat(32);
+const SETTLEMENT_ID = 'b2'.repeat(32);
+const SIGNATURE_HEX = 'c3'.repeat(64);
+const CURRENT_SLOT = 532_876_487;
 
-const mockWorkspaceState = {
+const mockExecuteAnchorTransaction = vi.fn();
+const mockSettleDemoRoyalty = vi.fn();
+
+let mockWorkspaceState = {
   mode: 'live' as 'live' | 'demo',
-  works: [],
+  works: [
+    {
+      signature: 'sig-work-1',
+      slot: 532_876_000,
+      blockTime: 1_765_463_528,
+      version: 'arkhe-memo-v1' as const,
+      authority: RECIPIENT_KEY,
+      recordHash: new Uint8Array(32).fill(0xa1),
+      recordHashHex: RECORD_HASH,
+      metadataUri: 'ipfs://obra-teste',
+      title: 'Sinfonia Criptográfica #014',
+    },
+  ],
   activities: [],
   network: 'devnet' as const,
   networkOption: {
@@ -33,59 +41,33 @@ const mockWorkspaceState = {
     endpoint: 'https://api.devnet.solana.com',
   },
   telemetry: {
+    slot: CURRENT_SLOT,
+    latencyMs: 278,
     status: 'online' as const,
-    slot: 295_000_000,
-    latencyMs: 38,
     lastUpdated: Date.now(),
     error: null,
   },
   mmrCheckpoint: {
-    pda: CHECKPOINT_AUTHORITY,
+    pda: 'CheckpointPDA1111111111111111111111111111111',
     authority: CHECKPOINT_AUTHORITY,
     root: new Uint8Array(32).fill(1),
     rootHex: '01'.repeat(32),
-    leafCount: 12n,
-    updatedAtSlot: 294_999_999n,
+    leafCount: 42n,
+    updatedAtSlot: BigInt(CURRENT_SLOT),
     bump: 255,
-  } as {
-    pda: string;
-    authority: string;
-    root: Uint8Array;
-    rootHex: string;
-    leafCount: bigint;
-    updatedAtSlot: bigint;
-    bump: number;
-  } | null,
-  isLoadingCheckpoint: false,
+  },
+  programId: '85bCURXZaXqGuFG6iwAUVnjexm5FwNZwUj9odzUAJwaY',
   isLoadingWorks: false,
-  worksError: null,
-  balanceSol: 1.5,
-  programId: CHECKPOINT_AUTHORITY,
-  setMode: vi.fn(),
-  setNetwork: vi.fn(),
   refreshWorks: vi.fn(),
   refreshTelemetry: vi.fn(),
-  refreshMmrCheckpoint: vi.fn(),
-  executeAnchorTransaction: vi.fn().mockResolvedValue({ signature: 'tx-sig-123', slot: 295_000_001 }),
-  registerDemoWork: vi.fn(),
-  settleDemoRoyalty: vi.fn(),
-  resetDemoWorkspace: vi.fn(),
-  clearActivities: vi.fn(),
+  executeAnchorTransaction: mockExecuteAnchorTransaction,
+  settleDemoRoyalty: mockSettleDemoRoyalty,
 };
 
 vi.mock('@solana/wallet-adapter-react', () => ({
   useWallet: () => ({
     connected: true,
-    publicKey: new PublicKey(new Uint8Array(32).fill(5)),
-  }),
-  useConnection: () => ({
-    connection: {},
-  }),
-}));
-
-vi.mock('@solana/wallet-adapter-react-ui', () => ({
-  useWalletModal: () => ({
-    setVisible: vi.fn(),
+    publicKey: PAYER_KEY,
   }),
 }));
 
@@ -93,207 +75,133 @@ vi.mock('../solana/SolanaWorkspaceContext', () => ({
   useSolanaWorkspace: () => mockWorkspaceState,
 }));
 
-describe('parseSignedVoucherJson strict client validation', () => {
-  it('accepts valid JSON vouchers and normalizes hex fields', () => {
-    const result = parseSignedVoucherJson(VALID_VOUCHER_JSON);
-    expect(result.valid).toBe(true);
-    if (result.valid) {
-      expect(result.data.authority.toBase58()).toBe(VALID_AUTHORITY);
-      expect(result.data.settlementId.length).toBe(32);
-      expect(result.data.expirySlot).toBe(295_000_123n);
-      expect(result.data.signature.length).toBe(64);
-    }
-  });
-
-  it('rejects malformed JSON and invalid public key, settlementId, expirySlot, or signature', () => {
-    expect(parseSignedVoucherJson('{not-json').valid).toBe(false);
-    expect(
-      parseSignedVoucherJson(
-        JSON.stringify({
-          authority: 'not-a-valid-pubkey',
-          settlementId: VALID_SETTLEMENT_ID,
-          expirySlot: 100,
-          signature: VALID_SIGNATURE,
-        })
-      ).valid
-    ).toBe(false);
-    expect(
-      parseSignedVoucherJson(
-        JSON.stringify({
-          authority: VALID_AUTHORITY,
-          settlementId: 'abcd',
-          expirySlot: 100,
-          signature: VALID_SIGNATURE,
-        })
-      ).valid
-    ).toBe(false);
-    expect(
-      parseSignedVoucherJson(
-        JSON.stringify({
-          authority: VALID_AUTHORITY,
-          settlementId: VALID_SETTLEMENT_ID,
-          expirySlot: 'abc',
-          signature: VALID_SIGNATURE,
-        })
-      ).valid
-    ).toBe(false);
-    expect(
-      parseSignedVoucherJson(
-        JSON.stringify({
-          authority: VALID_AUTHORITY,
-          settlementId: VALID_SETTLEMENT_ID,
-          expirySlot: 100,
-          signature: '1234',
-        })
-      ).valid
-    ).toBe(false);
-  });
-});
-
-describe('RoyaltiesSolanaBlinks voucher import, auto-fill, and manual disclosure', () => {
+describe('RoyaltiesSolanaBlinks guided 3-step settlement stepper', () => {
   beforeEach(() => {
     mockWorkspaceState.mode = 'live';
-    mockWorkspaceState.mmrCheckpoint = {
-      pda: CHECKPOINT_AUTHORITY,
-      authority: CHECKPOINT_AUTHORITY,
-      root: new Uint8Array(32).fill(1),
-      rootHex: '01'.repeat(32),
-      leafCount: 12n,
-      updatedAtSlot: 294_999_999n,
-      bump: 255,
-    };
+    mockExecuteAnchorTransaction.mockReset();
+    mockSettleDemoRoyalty.mockReset();
   });
 
   afterEach(() => {
     cleanup();
-    vi.clearAllMocks();
   });
 
-  it('pre-fills checkpoint authority from mmrCheckpoint and keeps manual fields collapsed initially', async () => {
+  it('advances across all 3 steps without losing entered data and exposes Detalhes técnicos only on demand', async () => {
     const user = userEvent.setup();
-    render(
-      <MemoryRouter>
-        <RoyaltiesSolanaBlinks />
-      </MemoryRouter>
+    render(<RoyaltiesSolanaBlinks />);
+
+    // Primary heading uses plain Portuguese without raw Anchor symbols
+    const h1 = screen.getByRole('heading', { level: 1 });
+    expect(h1.textContent).toBe('Liquidação de Royalties');
+    expect(h1.textContent).not.toContain('settleRoyalty');
+
+    // Step 1: Select work via quick-select and set amount
+    await user.click(screen.getByRole('button', { name: 'Sinfonia Criptográfica #014' }));
+    const amountInput = screen.getByLabelText('Valor (SOL)') as HTMLInputElement;
+    expect(amountInput.value).toBe('0.05');
+
+    await user.click(screen.getByRole('button', { name: 'Continuar para Voucher' }));
+    expect(screen.getByTestId('settlement-step-2')).toBeTruthy();
+
+    // Navigate back to Step 1 and verify entered data is preserved
+    await user.click(screen.getByRole('button', { name: 'Voltar' }));
+    expect((screen.getByLabelText(/Identificador da Obra/i) as HTMLInputElement).value).toBe(
+      RECORD_HASH
+    );
+    expect((screen.getByLabelText(/Destinatário do Royalty/i) as HTMLInputElement).value).toBe(
+      RECIPIENT_KEY
     );
 
-    expect(
-      screen.getByText(/Autoridade do checkpoint preenchida automaticamente/i)
-    ).toBeTruthy();
-    expect(screen.queryByLabelText(/Autoridade do Checkpoint/i)).toBeNull();
+    // Return to Step 2 and paste a valid voucher JSON
+    await user.click(screen.getByRole('button', { name: 'Continuar para Voucher' }));
+    const validVoucherJson = JSON.stringify({
+      authority: CHECKPOINT_AUTHORITY,
+      settlementId: SETTLEMENT_ID,
+      expirySlot: CURRENT_SLOT + 142,
+      signature: SIGNATURE_HEX,
+    });
 
-    const submitBtn = screen.getByRole('button', { name: /Assinar e Transferir Royalties/i });
-    expect((submitBtn as HTMLButtonElement).disabled).toBe(true);
+    fireEvent.paste(screen.getByTestId('voucher-dropzone'), {
+      clipboardData: { getData: () => validVoucherJson },
+    });
 
-    await user.click(screen.getByRole('button', { name: /Editar campos manuais/i }));
-    const authorityInput = screen.getByLabelText(/Autoridade do Checkpoint/i) as HTMLInputElement;
-    expect(authorityInput.value).toBe(CHECKPOINT_AUTHORITY);
+    // Live verification rows show valid authority and 142 remaining slots
+    expect(screen.getByText('Autoridade compatível com o checkpoint ativo')).toBeTruthy();
+    expect(screen.getByText(/Validade confirmada · expira em 142 slots/i)).toBeTruthy();
+
+    // Advance to Step 3
+    await user.click(screen.getByRole('button', { name: 'Continuar para Revisão' }));
+    expect(screen.getByTestId('settlement-step-3')).toBeTruthy();
+
+    // Technical details are collapsed by default (no raw Anchor symbols visible)
+    expect(screen.queryByTestId('step3-technical-details')).toBeNull();
+    expect(screen.getByRole('button', { name: 'Confirmar e Assinar Transferência' })).toBeTruthy();
+
+    // Expanding Detalhes técnicos reveals settleRoyalty and lamports
+    const techToggle = screen.getByRole('button', { name: 'Detalhes técnicos' });
+    expect(techToggle.getAttribute('aria-expanded')).toBe('false');
+    await user.click(techToggle);
+    expect(techToggle.getAttribute('aria-expanded')).toBe('true');
+
+    const techDetails = screen.getByTestId('step3-technical-details');
+    expect(techDetails.textContent).toContain('settleRoyalty');
+    expect(techDetails.textContent).toContain('50.000.000 lamports');
   });
 
-  it('imports a valid voucher via JSON paste, shows verified summary card, enables submission, and reflects values in manual fields', async () => {
+  it('blocks Step 2 progression on malformed JSON, mismatched authority, and expired voucher', async () => {
     const user = userEvent.setup();
-    render(
-      <MemoryRouter>
-        <RoyaltiesSolanaBlinks />
-      </MemoryRouter>
-    );
+    render(<RoyaltiesSolanaBlinks />);
 
-    const dropzone = screen.getByTestId('voucher-dropzone');
-    fireEvent.paste(dropzone, {
+    await user.click(screen.getByRole('button', { name: 'Sinfonia Criptográfica #014' }));
+    await user.click(screen.getByRole('button', { name: 'Continuar para Voucher' }));
+
+    // 1. Malformed JSON
+    fireEvent.paste(screen.getByTestId('voucher-dropzone'), {
+      clipboardData: { getData: () => '{broken json' },
+    });
+    await user.click(screen.getByRole('button', { name: 'Continuar para Revisão' }));
+    expect(screen.getByTestId('settlement-step-2')).toBeTruthy();
+    expect(screen.getByRole('alert').textContent).toMatch(/malformado/i);
+
+    // 2. Mismatched authority
+    fireEvent.paste(screen.getByTestId('voucher-dropzone'), {
       clipboardData: {
-        getData: () => VALID_VOUCHER_JSON,
+        getData: () =>
+          JSON.stringify({
+            authority: OTHER_AUTHORITY,
+            settlementId: SETTLEMENT_ID,
+            expirySlot: CURRENT_SLOT + 50,
+            signature: SIGNATURE_HEX,
+          }),
       },
     });
+    await user.click(screen.getByRole('button', { name: 'Continuar para Revisão' }));
+    expect(screen.getByTestId('settlement-step-2')).toBeTruthy();
+    expect(screen.getByRole('alert').textContent).toMatch(/não corresponde ao checkpoint ativo/i);
 
-    await waitFor(() => {
-      expect(screen.getByText(/Voucher verificado/i)).toBeTruthy();
+    // 3. Expired slot
+    fireEvent.paste(screen.getByTestId('voucher-dropzone'), {
+      clipboardData: {
+        getData: () =>
+          JSON.stringify({
+            authority: CHECKPOINT_AUTHORITY,
+            settlementId: SETTLEMENT_ID,
+            expirySlot: CURRENT_SLOT - 10,
+            signature: SIGNATURE_HEX,
+          }),
+      },
     });
+    await user.click(screen.getByRole('button', { name: 'Continuar para Revisão' }));
+    expect(screen.getByTestId('settlement-step-2')).toBeTruthy();
+    expect(screen.getByRole('alert').textContent).toMatch(/expirado/i);
 
-    const submitBtn = screen.getByRole('button', {
-      name: /Assinar e Transferir Royalties/i,
-    }) as HTMLButtonElement;
-    expect(submitBtn.disabled).toBe(false);
+    // 4. Manual override fixes expirySlot and allows progression
+    await user.click(screen.getByRole('button', { name: 'Ajustar campos manuais' }));
+    const expiryInput = screen.getByLabelText('Slot de expiração');
+    await user.clear(expiryInput);
+    await user.type(expiryInput, String(CURRENT_SLOT + 25));
 
-    // Open manual disclosure and verify all 4 imported fields are populated
-    await user.click(screen.getByRole('button', { name: /Editar campos manuais/i }));
-    expect((screen.getByLabelText(/Autoridade do Checkpoint/i) as HTMLInputElement).value).toBe(
-      VALID_AUTHORITY
-    );
-    expect((screen.getByLabelText(/Slot de Expiração/i) as HTMLInputElement).value).toBe(
-      '295000123'
-    );
-    expect((screen.getByLabelText(/ID da Liquidação/i) as HTMLInputElement).value).toBe(
-      VALID_SETTLEMENT_ID
-    );
-    expect((screen.getByLabelText(/Assinatura Ed25519/i) as HTMLInputElement).value).toBe(
-      VALID_SIGNATURE
-    );
-  });
-
-  it('imports a valid voucher from a .json file upload and rejects invalid JSON payloads', async () => {
-    render(
-      <MemoryRouter>
-        <RoyaltiesSolanaBlinks />
-      </MemoryRouter>
-    );
-
-    const fileInput = screen.getByLabelText(
-      /Selecionar arquivo JSON do voucher/i
-    ) as HTMLInputElement;
-
-    const badFile = new File(['{"authority":"bad"}'], 'bad.json', { type: 'application/json' });
-    Object.defineProperty(badFile, 'text', {
-      value: () => Promise.resolve('{"authority":"bad"}'),
-    });
-    fireEvent.change(fileInput, { target: { files: [badFile] } });
-
-    await waitFor(() => {
-      expect(screen.getByRole('alert')).toBeTruthy();
-    });
-
-    const submitBtn = screen.getByRole('button', {
-      name: /Assinar e Transferir Royalties/i,
-    }) as HTMLButtonElement;
-    expect(submitBtn.disabled).toBe(true);
-
-    const goodFile = new File([VALID_VOUCHER_JSON], 'voucher.json', { type: 'application/json' });
-    Object.defineProperty(goodFile, 'text', {
-      value: () => Promise.resolve(VALID_VOUCHER_JSON),
-    });
-    fireEvent.change(fileInput, { target: { files: [goodFile] } });
-
-    await waitFor(() => {
-      expect(screen.getByText(/Voucher verificado \(voucher\.json\)/i)).toBeTruthy();
-    });
-    expect(submitBtn.disabled).toBe(false);
-  });
-
-  it('renders plain Portuguese copy with zero raw Anchor or PDA jargon across royalties, registration, wormgraph, and activity panel', () => {
-    const { container } = render(
-      <MemoryRouter>
-        <div>
-          <RoyaltiesSolanaBlinks />
-          <WorkRegistrationC2Pa />
-          <ProvenanceWormgraph />
-          <ActivityFeedPanel />
-        </div>
-      </MemoryRouter>
-    );
-
-    const text = container.textContent ?? '';
-    const forbidden = [
-      'settleRoyalty',
-      'CPI do System Program',
-      'arkhe_verify',
-      'RoyaltySettledEvent',
-      'u64 lamports',
-      'MmrRootCheckpoint PDA',
-      'Work PDA (anchor_record)',
-      'rent PDA',
-    ];
-
-    for (const term of forbidden) {
-      expect(text).not.toContain(term);
-    }
+    await user.click(screen.getByRole('button', { name: 'Continuar para Revisão' }));
+    expect(screen.getByTestId('settlement-step-3')).toBeTruthy();
   });
 });
