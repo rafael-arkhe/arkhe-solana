@@ -119,58 +119,59 @@ function extractTailwindColorsForTheme(
   theme: ThemeMode,
   bridgeCss: string,
   designTokensCss: string,
-): {
-  colors: Record<string, string>;
-  lightColors: Record<string, string>;
-  darkVars: Record<string, string>;
-  lightVars: Record<string, string>;
-  bridgeLightVars: Record<string, string>;
-  bridgeDarkVars: Record<string, string>;
-  bridgeCssRaw: string;
-} {
-  const designLightMatch = designTokensCss.match(/:root\s*\{([^}]*)\}/);
-  const designLightVars = designLightMatch ? extractCssVars(designLightMatch[1]) : {};
-  const designDarkMatch = designTokensCss.match(/\[data-theme=['"]dark['"]\]\s*\{([^}]*)\}/);
-  const designDarkVars = designDarkMatch ? extractCssVars(designDarkMatch[1]) : {};
+  uiTokensCss: string | null,
+): ResolvedThemeTokens {
+  // Layer 1 & 2 from @arkhe/ui/theme.css (imported first in index.css)
+  const uiRootVars = uiTokensCss
+    ? extractAllMatchingBlocks(uiTokensCss, /:root\s*\{([^}]*)\}/g)
+    : {};
+  const uiLightVars = uiTokensCss
+    ? extractAllMatchingBlocks(uiTokensCss, /\[data-theme=['"]light['"]\]\s*\{([^}]*)\}/g)
+    : {};
 
-  const bridgeLightMatch = bridgeCss.match(/:root\s*\{([^}]*)\}/);
-  const bridgeLightVars = bridgeLightMatch ? extractCssVars(bridgeLightMatch[1]) : {};
-  const bridgeDarkMatch = bridgeCss.match(/\[data-theme=['"]dark['"]\]\s*\{([^}]*)\}/);
-  const bridgeDarkVars = bridgeDarkMatch ? extractCssVars(bridgeDarkMatch[1]) : {};
-  const themeBlockMatch = bridgeCss.match(/@theme\s+inline\s*\{([^}]*)\}/);
-  const themeVars = themeBlockMatch ? extractCssVars(themeBlockMatch[1]) : {};
+  // Layer 2 from @arkhe/design-system/tokens.css (imported by arkhe-bridge.css)
+  const dsLightVars = extractAllMatchingBlocks(designTokensCss, /:root\s*\{([^}]*)\}/g);
+  const dsDarkVars = extractAllMatchingBlocks(
+    designTokensCss,
+    /\[data-theme=['"]dark['"]\]\s*\{([^}]*)\}/g,
+  );
 
-  const lightVars = { ...designLightVars, ...bridgeLightVars, ...themeVars };
-  const darkVars = { ...designDarkVars, ...bridgeDarkVars, ...themeVars };
+  // Scoped local overrides from arkhe-bridge.css
+  const bridgeLightVars = extractAllMatchingBlocks(bridgeCss, /:root\s*\{([^}]*)\}/g);
+  const bridgeDarkVars = extractAllMatchingBlocks(
+    bridgeCss,
+    /\[data-theme=['"]dark['"]\]\s*\{([^}]*)\}/g,
+  );
 
-  const resolveColors = (vars: Record<string, string>): Record<string, string> => {
-    const resolvedMap: Record<string, string> = {};
-    for (const [key, rawValue] of Object.entries(themeVars)) {
-      if (!key.startsWith('--color-')) continue;
-      const resolved = resolveCssColor(rawValue, vars);
-      if (/^#[0-9a-fA-F]{6}$/.test(resolved)) {
-        resolvedMap[key.slice('--color-'.length)] = resolved;
-      }
+  // @theme inline mappings from arkhe-bridge.css
+  const themeVars = extractAllMatchingBlocks(bridgeCss, /@theme\s+inline\s*\{([^}]*)\}/g);
+
+  // Cascade order: @arkhe/ui/theme.css -> @arkhe/design-system/tokens.css -> arkhe-bridge.css
+  const allVars: Record<string, string> =
+    theme === 'dark'
+      ? {
+          ...uiRootVars,
+          ...dsLightVars,
+          ...dsDarkVars,
+          ...bridgeLightVars,
+          ...bridgeDarkVars,
+          ...themeVars,
+        }
+      : { ...uiRootVars, ...uiLightVars, ...dsLightVars, ...bridgeLightVars, ...themeVars };
+
+  const colors: Record<string, string> = {};
+  for (const [key, rawValue] of Object.entries(themeVars)) {
+    if (!key.startsWith('--color-')) continue;
+    const resolved = resolveCssColor(rawValue, allVars);
+    if (/^#[0-9a-fA-F]{6}$/.test(resolved)) {
+      colors[key.slice('--color-'.length)] = resolved;
     }
-    return resolvedMap;
-  };
-
-  return {
-    colors: resolveColors(darkVars),
-    lightColors: resolveColors(lightVars),
-    darkVars,
-    lightVars,
-    bridgeLightVars,
-    bridgeDarkVars,
-    bridgeCssRaw: bridgeCss,
-  };
+  }
+  return { colors, vars: allVars };
 }
 
 async function loadThemeTokens(): Promise<{
-  colors: Record<string, string>;
-  lightColors: Record<string, string>;
-  darkVars: Record<string, string>;
-  lightVars: Record<string, string>;
+  themes: Record<ThemeMode, ResolvedThemeTokens>;
   bridgeLightVars: Record<string, string>;
   bridgeDarkVars: Record<string, string>;
   bridgeCssRaw: string;
@@ -200,6 +201,12 @@ async function loadThemeTokens(): Promise<{
       dark: extractTailwindColorsForTheme('dark', bridgeCss, designTokensCss, uiTokensCss),
       light: extractTailwindColorsForTheme('light', bridgeCss, designTokensCss, uiTokensCss),
     },
+    bridgeLightVars: extractAllMatchingBlocks(bridgeCss, /:root\s*\{([^}]*)\}/g),
+    bridgeDarkVars: extractAllMatchingBlocks(
+      bridgeCss,
+      /\[data-theme=['"]dark['"]\]\s*\{([^}]*)\}/g,
+    ),
+    bridgeCssRaw: bridgeCss,
     indexCssRaw,
   };
 }
@@ -264,15 +271,9 @@ describe('WCAG 2.2 border token, text contrast, and focus indicator contrast', (
   });
 
   it('meets >= 4.5:1 text contrast and >= 3:1 focus-ring contrast in both light and dark blocks of arkhe-bridge.css', async () => {
-    const {
-      colors,
-      lightColors,
-      bridgeLightVars,
-      bridgeDarkVars,
-      lightVars,
-      darkVars,
-      indexCssRaw,
-    } = await loadThemeTokens();
+    const { themes, bridgeLightVars, bridgeDarkVars, indexCssRaw } = await loadThemeTokens();
+    const { colors, vars: darkVars } = themes.dark;
+    const { colors: lightColors, vars: lightVars } = themes.light;
 
     const requiredLocalVars = [
       '--solana-secondary-accent',
@@ -341,13 +342,6 @@ describe('WCAG 2.2 border token, text contrast, and focus indicator contrast', (
     expect(indexCssRaw).toMatch(/\[data-slot=['"]theme-toggle['"]\]/);
   });
 
-  it('uses >= 3:1 border colors for wallet adapter modal overrides in index.css', async () => {
-    const { colors, darkVars, indexCssRaw } = await loadThemeTokens();
-    const modalWrapperMatch = indexCssRaw.match(/\.wallet-adapter-modal-wrapper\s*\{[^}]*\}/);
-    const modalButtonMatch = indexCssRaw.match(
-      /\.wallet-adapter-modal-list\s+\.wallet-adapter-button\s*\{[^}]*\}/,
-    );
-
   it.each<ThemeMode>(['dark', 'light'])(
     'meets >= 3:1 contrast for --focus-ring, primary, and tertiary focus rings in [data-theme="%s"]',
     async (theme) => {
@@ -356,7 +350,9 @@ describe('WCAG 2.2 border token, text contrast, and focus indicator contrast', (
       const focusRingHex = resolveCssColor('var(--focus-ring)', vars);
 
       expect(focusRingHex).toMatch(/^#[0-9a-fA-F]{6}$/);
-      expect(indexCssRaw).toMatch(/outline:\s*2px solid var\(--focus-ring\)\s*!important;/);
+      expect(indexCssRaw).toMatch(
+        /outline:\s*2px solid var\(--focus-ring(?:,\s*var\(--arkhe-focus-ring\))?\)\s*!important;/,
+      );
       expect(indexCssRaw).toMatch(/outline-offset:\s*2px\s*!important;/);
 
       for (const surface of [colors['surface-container-low'], colors['surface-container']]) {
@@ -524,23 +520,14 @@ describe('Component and page accessibility integration', () => {
       </MemoryRouter>,
     );
 
-    const allInputIds = [
-      'royalty-record-hash',
-      'royalty-recipient',
-      'royalty-amount',
-      'voucher-authority',
-      'voucher-expiry-slot',
-      'voucher-settlement-id',
-      'voucher-signature',
-    ];
-
-    for (const id of allInputIds) {
-      expect(html).toContain(`for="${id}"`);
-      const inputMatch = html.match(new RegExp(`<input[^>]*id="${id}"[^>]*>`));
+    for (const id of ['royalty-record-hash', 'royalty-recipient', 'royalty-amount']) {
+      expect(step1Html).toContain(`for="${id}"`);
+      expect(step1Html).toContain(`id="${id}"`);
+      const inputMatch = step1Html.match(new RegExp(`<input[^>]*id="${id}"[^>]*>`));
       expect(inputMatch?.[0], `Expected input#${id} to render`).toBeTruthy();
-      expect(inputMatch![0]).toContain('focus:ring-2');
-      expect(inputMatch![0]).toContain('focus:ring-primary');
-      expect(inputMatch![0]).toContain('border-outline-interactive');
+      expect(inputMatch?.[0]).toContain('focus:ring-2');
+      expect(inputMatch?.[0]).toContain('focus:ring-primary');
+      expect(inputMatch?.[0]).toContain('border-outline-interactive');
     }
 
     const step2Html = renderToStaticMarkup(
