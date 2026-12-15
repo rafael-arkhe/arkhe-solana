@@ -98,7 +98,8 @@ function buildMmrAndProof(
     nodes.push(current);
 
     while (mountains.length > 0 && mountains[mountains.length - 1].height === height) {
-      const left = mountains.pop()!;
+      const left = mountains.pop();
+      if (!left) break;
       const leftRoot = nodes[startOffset - 1];
       current = mmrNodeHash(leftRoot, current);
       nodes.push(current);
@@ -235,10 +236,27 @@ describe('arkhe_verify', () => {
   anchor.setProvider(provider);
 
   const program = anchor.workspace.ArkheVerify as anchor.Program;
-  const programAccounts = program.account as Record<
-    string,
-    { fetch: (address: PublicKey) => Promise<any> }
-  >;
+  const programAccounts = program.account as unknown as {
+    mmrRootCheckpoint: {
+      fetch: (address: PublicKey) => Promise<{
+        authority: PublicKey;
+        pendingAuthority: PublicKey;
+        leafCount: anchor.BN;
+        rootHistoryLen: number;
+      }>;
+    };
+    royaltyReceipt: {
+      fetch: (address: PublicKey) => Promise<{
+        recordHash: number[];
+        settlementId: number[];
+        payer: PublicKey;
+        recipient: PublicKey;
+        amount: anchor.BN;
+        root: number[];
+        bump: number;
+      }>;
+    };
+  };
   const [checkpointPda] = deriveCheckpointPda(program.programId);
   const programDataAddress = deriveProgramDataAddress(program.programId);
 

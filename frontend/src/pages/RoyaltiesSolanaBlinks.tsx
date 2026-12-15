@@ -36,7 +36,15 @@ import { parseSettlementVoucherJson, validateSettlementVoucher } from '../solana
 
 type SettlementStep = 1 | 2 | 3;
 
-export default function RoyaltiesSolanaBlinks() {
+export interface RoyaltiesSolanaBlinksProps {
+  initialStep?: SettlementStep;
+  initialShowManualFields?: boolean;
+}
+
+export default function RoyaltiesSolanaBlinks({
+  initialStep = 1,
+  initialShowManualFields = false,
+}: RoyaltiesSolanaBlinksProps = {}) {
   const { connected, publicKey } = useWallet();
   const {
     mode,
@@ -51,7 +59,7 @@ export default function RoyaltiesSolanaBlinks() {
   const isDemo = mode === 'demo';
 
   // Stepper state
-  const [currentStep, setCurrentStep] = useState<SettlementStep>(1);
+  const [currentStep, setCurrentStep] = useState<SettlementStep>(initialStep);
 
   // Step 1: Work & Amount
   const [recordHashInput, setRecordHashInput] = useState('');
@@ -67,7 +75,7 @@ export default function RoyaltiesSolanaBlinks() {
   const [proofHexInput, setProofHexInput] = useState('');
   const [voucherJsonDraft, setVoucherJsonDraft] = useState('');
   const [showPasteArea, setShowPasteArea] = useState(false);
-  const [showManualFields, setShowManualFields] = useState(false);
+  const [showManualFields, setShowManualFields] = useState(initialShowManualFields);
   const [isDraggingFile, setIsDraggingFile] = useState(false);
   const [voucherFileName, setVoucherFileName] = useState<string | null>(null);
   const [voucherParseError, setVoucherParseError] = useState<string | null>(null);
@@ -214,7 +222,7 @@ export default function RoyaltiesSolanaBlinks() {
     event.target.value = '';
   };
 
-  const handleDropzoneDragOver = (event: DragEvent<HTMLDivElement>) => {
+  const handleDropzoneDragOver = (event: DragEvent<HTMLElement>) => {
     event.preventDefault();
     setIsDraggingFile(true);
   };
@@ -223,7 +231,7 @@ export default function RoyaltiesSolanaBlinks() {
     setIsDraggingFile(false);
   };
 
-  const handleDropzoneDrop = async (event: DragEvent<HTMLDivElement>) => {
+  const handleDropzoneDrop = async (event: DragEvent<HTMLElement>) => {
     event.preventDefault();
     setIsDraggingFile(false);
     const file = event.dataTransfer.files?.[0];
@@ -240,7 +248,7 @@ export default function RoyaltiesSolanaBlinks() {
     }
   };
 
-  const handleDropzonePaste = (event: ClipboardEvent<HTMLDivElement>) => {
+  const handleDropzonePaste = (event: ClipboardEvent<HTMLElement>) => {
     const text = event.clipboardData.getData('text/plain');
     if (text) {
       event.preventDefault();

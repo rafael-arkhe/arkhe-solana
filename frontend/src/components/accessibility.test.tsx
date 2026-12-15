@@ -431,26 +431,22 @@ describe('Component and page accessibility integration', () => {
   });
 
   it('RoyaltiesSolanaBlinks associates explicit labels and upgraded control borders and focus rings on all inputs including Ed25519 voucher fields', () => {
-    const html = renderToStaticMarkup(
+    const step1Html = renderToStaticMarkup(
       <MemoryRouter>
         <RoyaltiesSolanaBlinks />
       </MemoryRouter>,
     );
 
-    const allInputIds = [
-      'royalty-record-hash',
-      'royalty-recipient',
-      'royalty-amount',
-      'voucher-authority',
-      'voucher-expiry-slot',
-      'voucher-settlement-id',
-      'voucher-signature',
-    ];
-
-    for (const id of allInputIds) {
-      expect(html).toContain(`for="${id}"`);
-      expect(html).toContain(`id="${id}"`);
+    for (const id of ['royalty-record-hash', 'royalty-recipient', 'royalty-amount']) {
+      expect(step1Html).toContain(`for="${id}"`);
+      expect(step1Html).toContain(`id="${id}"`);
     }
+
+    const step2Html = renderToStaticMarkup(
+      <MemoryRouter>
+        <RoyaltiesSolanaBlinks initialStep={2} initialShowManualFields />
+      </MemoryRouter>,
+    );
 
     for (const voucherId of [
       'voucher-authority',
@@ -458,7 +454,9 @@ describe('Component and page accessibility integration', () => {
       'voucher-settlement-id',
       'voucher-signature',
     ]) {
-      const inputMatch = html.match(new RegExp(`<input[^>]*id="${voucherId}"[^>]*>`));
+      expect(step2Html).toContain(`for="${voucherId}"`);
+      expect(step2Html).toContain(`id="${voucherId}"`);
+      const inputMatch = step2Html.match(new RegExp(`<input[^>]*id="${voucherId}"[^>]*>`));
       expect(inputMatch?.[0], `missing input #${voucherId}`).toBeTruthy();
       expect(inputMatch?.[0]).toContain('focus:ring-2');
       expect(inputMatch?.[0]).toContain('focus:ring-primary');
