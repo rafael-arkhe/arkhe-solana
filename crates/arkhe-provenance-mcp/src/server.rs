@@ -3,16 +3,21 @@ use crate::{
     preflight::HttpPreflightClient,
     royalty::{RoyaltyStatusArgs, RoyaltyStore},
     runtime_client::{HttpRuntimeEvidenceClient, NoopRuntimeEvidenceClient, RuntimeEvidencePort},
-    settlement::{NoopSolanaSettlement, RpcSolanaSettlement, SolanaSettlementPort},
+    settlement::{
+        BridgeSettlementDispatcher, NoopSolanaSettlement, RpcSolanaSettlement, SolanaSettlementPort,
+    },
     tools::provenance::{ProvenanceService, VerifyProvenanceRequest},
 };
-use arkhe_runtime_client::{ArkheRuntimeClient, ProposedWork};
+use chrono::Utc;
 use rmcp::{handler::server::wrapper::Parameters, tool, tool_router};
+use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use sqlx::PgPool;
 use std::str::FromStr;
 use std::sync::Arc;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::Instant;
+use uuid::Uuid;
 
 const DEFAULT_SOLANA_PROGRAM_ID: &str = "ArkheVerify11111111111111111111111111111111";
 
@@ -72,7 +77,6 @@ pub struct ArkheMcp {
     pub(crate) config: ArkheMcpConfig,
     pub(crate) runtime_evidence: Arc<dyn RuntimeEvidencePort>,
     pub(crate) provenance_service: ProvenanceService,
-    pub(crate) runtime_evidence: Arc<dyn RuntimeEvidencePort>,
 }
 
 impl ArkheMcp {
@@ -111,11 +115,14 @@ impl ArkheMcp {
             _ => Arc::new(NoopRuntimeEvidenceClient),
         };
 
-        let provenance_service = ProvenanceService::with_settlement_and_runtime(
+        let provenance_service = ProvenanceService::with_full_settlement_and_runtime(
             Arc::new(usage.clone()),
             Arc::new(preflight),
-            Arc::clone(&settlement),
+            Arc::clone(&solana_settlement),
+            bridge_dispatcher.clone(),
             Arc::clone(&runtime_evidence),
+            config.price_book_version.clone(),
+            config.verify_estimated_cost(),
         );
 
         let royalties =
@@ -127,7 +134,6 @@ impl ArkheMcp {
             config,
             runtime_evidence,
             provenance_service,
-            runtime_evidence,
         })
     }
 
@@ -141,7 +147,7 @@ impl ArkheMcp {
 
     /// Indica se o cliente HTTP de evidências do `arkhe-runtime` está configurado.
     pub fn runtime_evidence_configured(&self) -> bool {
-        self.runtime_evidence.is_configured()
+        self.runtime_evidence.is_enabled()
     }
 }
 
