@@ -116,3 +116,14 @@ npm --prefix frontend run lint
 npm --prefix frontend run format:check
 npm --prefix arkhe-preflight-verifier run lint
 ```
+
+### Frontend e Testes Anchor (`anchor_verify`)
+
+Workflow de CI: job `anchor_verify` em `.github/workflows/ci.yml`. Executa o lint com Biome (`npm run lint`) e os testes unitários em `frontend/`, além da suíte Rust/Anchor de `arkhe-verify`.
+
+```bash
+cd frontend
+npm ci
+npm run lint
+npm test -- --run
+```
