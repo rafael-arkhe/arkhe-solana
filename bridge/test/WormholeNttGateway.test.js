@@ -17,7 +17,7 @@ describe("Wormhole NTT ArkheRoyaltyGateway", function () {
         32,
     );
 
-    async function deployFixture(initialMode = 0) {
+    async function deployFixture(initialMode = 0, fundCustody = true) {
         const [admin, sender, relayer, unauthorized, creator] =
             await ethers.getSigners();
 
@@ -58,7 +58,9 @@ describe("Wormhole NTT ArkheRoyaltyGateway", function () {
             .approve(await gateway.getAddress(), 20_000_000_000n);
 
         // Fund gateway custody for LOCKING mode inbound settlements
-        await token.mint(await gateway.getAddress(), 10_000_000_000n);
+        if (fundCustody) {
+            await token.mint(await gateway.getAddress(), 10_000_000_000n);
+        }
 
         return {
             admin,
@@ -99,7 +101,7 @@ describe("Wormhole NTT ArkheRoyaltyGateway", function () {
 
     it("verifies guardian VAA, delivers tokens in LOCKING mode, enforces replay protection, and rejects untrusted emitters or tampered provenance", async function () {
         const { relayer, unauthorized, creator, token, wormhole, gateway } =
-            await deployFixture();
+            await deployFixture(0, false);
         const amount = 1_000_000_000n;
 
         const payload = ethers.AbiCoder.defaultAbiCoder().encode(
@@ -123,10 +125,7 @@ describe("Wormhole NTT ArkheRoyaltyGateway", function () {
                     WORK_ID,
                     PROVENANCE_HASH,
                 ),
-        ).to.be.revertedWithCustomError(
-            gateway,
-            "InsufficientSettlementLiquidity",
-        );
+        ).to.be.revertedWithCustomError(gateway, "InsufficientGatewayBalance");
         expect(await token.balanceOf(creator.address)).to.equal(0n);
 
         // Fund gateway liquidity for LOCKING mode release

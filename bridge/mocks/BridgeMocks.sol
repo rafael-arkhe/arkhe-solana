@@ -55,17 +55,6 @@ contract MockTokenMessenger {
         bytes hookData
     );
 
-    event BurnDepositedWithHook(
-        uint64 indexed nonce,
-        uint256 amount,
-        uint32 destinationDomain,
-        bytes32 mintRecipient,
-        bytes32 destinationCaller,
-        uint256 maxFee,
-        uint32 minFinalityThreshold,
-        bytes hookData
-    );
-
     function depositForBurn(
         uint256 amount,
         uint32 destinationDomain,
@@ -91,50 +80,18 @@ contract MockTokenMessenger {
         bytes32 mintRecipient,
         address burnToken,
         bytes32 destinationCaller,
-        uint256,
-        uint32,
-        bytes calldata hookData
-    ) external returns (uint64 nonce) {
-        return _burn(amount, destinationDomain, mintRecipient, burnToken, destinationCaller, hookData);
-    }
-
-    function depositForBurnWithHook(
-        uint256 amount,
-        uint32 destinationDomain,
-        bytes32 mintRecipient,
-        address burnToken,
-        bytes32 destinationCaller,
         uint256 maxFee,
         uint32 minFinalityThreshold,
         bytes calldata hookData
     ) external returns (uint64 nonce) {
-        nonce = _burn(amount, destinationDomain, mintRecipient, burnToken, destinationCaller);
-        lastMaxFee = maxFee;
-        lastMinFinalityThreshold = minFinalityThreshold;
-        lastHookData = hookData;
-        emit BurnDepositedWithHook(
-            nonce,
+        nonce = _burn(
             amount,
             destinationDomain,
             mintRecipient,
+            burnToken,
             destinationCaller,
-            maxFee,
-            minFinalityThreshold,
             hookData
         );
-    }
-
-    function depositForBurnWithHook(
-        uint256 amount,
-        uint32 destinationDomain,
-        bytes32 mintRecipient,
-        address burnToken,
-        bytes32 destinationCaller,
-        uint256 maxFee,
-        uint32 minFinalityThreshold,
-        bytes calldata hookData
-    ) external returns (uint64 nonce) {
-        nonce = _burn(amount, destinationDomain, mintRecipient, burnToken, destinationCaller);
         lastMaxFee = maxFee;
         lastMinFinalityThreshold = minFinalityThreshold;
         lastHookData = hookData;
@@ -286,17 +243,6 @@ contract MockNttManager {
         lastInstructions = transceiverInstructions;
         msgId = nextSequence++;
         emit NttTransferInitiated(msgId, amount, recipientChain, recipient, shouldQueue);
-    }
-
-    event NttInboundCompleted(bytes32 indexed vaaHash, address indexed recipient, uint256 amount);
-
-    function completeInboundTransfer(
-        bytes32 vaaHash,
-        address recipient,
-        uint256 amount
-    ) external {
-        token.mint(recipient, amount);
-        emit NttInboundCompleted(vaaHash, recipient, amount);
     }
 }
 
