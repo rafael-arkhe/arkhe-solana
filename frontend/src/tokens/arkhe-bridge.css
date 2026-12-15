@@ -1,5 +1,46 @@
 @import "@arkhe/design-system/tokens.css";
 
+/* Scoped local token overrides for arkhe-solana/frontend.
+ * Keeps @arkhe/design-system/tokens.css as the sole external token import (no @arkhe/ui/theme.css)
+ * to avoid Tailwind v4 @theme inline collisions while ensuring WCAG 2.2 AA contrast in both themes.
+ *
+ * Token drift guardrail — local aliases consumed by @arkhe/ui ThemeToggle and wallet overrides:
+ *   --control, --border-default, --border-strong, --border-control, --focus-ring, --brand-strong
+ * Audit or remove these aliases if @arkhe/ui ThemeToggle changes its CSS variable contract. */
+:root {
+  /* Light-mode Solana semantic accents (>= 4.5:1 text contrast on all light surfaces) */
+  --solana-secondary-accent: #065f46;
+  --solana-tertiary-accent: #115e59;
+  --solana-warning: #92400e;
+  --solana-warning-soft: #fffbeb;
+  --solana-warning-border: #b45309;
+
+  /* Focus ring & wallet/ThemeToggle local aliases (light mode, >= 3:1 non-text contrast) */
+  --focus-ring: #7c3aed;
+  --brand-strong: #6d28d9;
+  --control: #e6e8eb;
+  --border-default: #dce2ec;
+  --border-strong: #c3c6d7;
+  --border-control: #64748b;
+}
+
+[data-theme="dark"] {
+  /* Dark-mode Solana semantic accents (preserves dark-mode brand aesthetics, >= 4.5:1 contrast) */
+  --solana-secondary-accent: #56ffa8;
+  --solana-tertiary-accent: #00dbe9;
+  --solana-warning: #fcd34d;
+  --solana-warning-soft: #2a2110;
+  --solana-warning-border: #d97706;
+
+  /* Focus ring & wallet/ThemeToggle local aliases (dark mode, >= 3:1 non-text contrast) */
+  --focus-ring: #a78bfa;
+  --brand-strong: #6d28d9;
+  --control: #232a3b;
+  --border-default: #263147;
+  --border-strong: #3b4a68;
+  --border-control: #7c8da8;
+}
+
 /* Thin CSS bridge: maps @arkhe/design-system semantic tokens into Tailwind v4 @theme inline
  * for arkhe-solana/frontend. Every declared font family (Inter, Space Grotesk, JetBrains Mono)
  * is bundled locally via @arkhe/offline-web-policy/fonts/solana.css with zero remote CDN fonts. */
@@ -40,14 +81,14 @@
 
   --color-secondary: var(--arkhe-pass);
   --color-secondary-container: #00ec91;
-  --color-secondary-fixed: #56ffa8;
+  --color-secondary-fixed: var(--solana-secondary-accent);
   --color-secondary-fixed-dim: #00e38b;
   --color-on-secondary: #00391f;
   --color-on-secondary-container: #00653b;
   --color-on-secondary-fixed: #002110;
   --color-on-secondary-fixed-variant: #00522f;
 
-  --color-tertiary: #00dbe9;
+  --color-tertiary: var(--solana-tertiary-accent);
   --color-tertiary-container: #00838c;
   --color-tertiary-fixed: #7df4ff;
   --color-tertiary-fixed-dim: #00dbe9;
@@ -55,6 +96,10 @@
   --color-on-tertiary-container: #ffffff;
   --color-on-tertiary-fixed: #002022;
   --color-on-tertiary-fixed-variant: #004f54;
+
+  --color-solana-warning: var(--solana-warning);
+  --color-solana-warning-soft: var(--solana-warning-soft);
+  --color-solana-warning-border: var(--solana-warning-border);
 
   --color-error: var(--arkhe-error);
   --color-on-error: #690005;
