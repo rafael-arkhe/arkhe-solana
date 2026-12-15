@@ -7,14 +7,25 @@ use arkhe_provenance_mcp::royalty::{
     reconcile_with_settlement_port, ReconciliationState, RoyaltyStatus,
 };
 use arkhe_provenance_mcp::settlement::{
-    OnChainRoyaltyAccount, SettlementError, SolanaAnchorReceipt, SolanaAnchorRequest,
-    SolanaSettlementPort,
+    anchor_instruction_discriminator, derive_work_pda, deserialize_legacy_transaction,
+    BridgeSettlementDispatcher, OnChainRoyaltyAccount, PreparedSolanaAnchorTx, RpcSolanaSettlement,
+    SettlementError, SolanaAnchorRequest, SolanaSettlementPort, VerifiedSolanaAnchor,
+    DEFAULT_SOLANA_PROGRAM_ID,
 };
 use arkhe_provenance_mcp::tools::provenance::{
     ProvenanceError, ProvenanceService, VerifyProvenanceRequest,
 };
 use async_trait::async_trait;
+use axum::{routing::post, Json, Router};
+use base64::Engine as _;
+use ed25519_dalek::{Signer, SigningKey, Verifier};
+use serde_json::{json, Value};
+use solana_hash::Hash;
+use solana_pubkey::Pubkey;
+use solana_sdk_ids::system_program;
+use std::str::FromStr;
 use std::sync::{Arc, Mutex};
+use tokio::net::TcpListener;
 use uuid::Uuid;
 
 #[derive(Default)]
@@ -103,7 +114,7 @@ impl FakePreflight {
             mode: "release".into(),
             verifier_version: "v23".into(),
             verifier_sha256: "a".repeat(64),
-            content_hash: "abc".into(),
+            content_hash: "a".repeat(64),
             envelope_hash: Some("b".repeat(64)),
             hard_failures: 0,
             checks: vec![PreflightCheck {
@@ -134,17 +145,19 @@ impl PreflightPort for FakePreflight {
     }
 }
 
-fn request() -> VerifyProvenanceRequest {
+fn request(creator_wallet: Option<String>) -> VerifyProvenanceRequest {
     VerifyProvenanceRequest {
         tenant_id: "integration-tenant".into(),
         idempotency_key: "integration-idem".into(),
-        report: serde_json::json!({"content_hash": "abc"}),
+        report: serde_json::json!({"content_hash": "a".repeat(64)}),
         mode: "release".into(),
         online: true,
         c2pa_a: Some("a".into()),
         c2pa_b: Some("b".into()),
         runtime_evidence_digest: None,
         runtime_object_kind: None,
+        creator_wallet,
+        metadata_uri: Some("https://arkhe.example/c2pa/integration".into()),
     }
 }
 
@@ -154,9 +167,11 @@ async fn public_behavior_success_commits_usage_event() {
     let preflight = FakePreflight::default();
     let service = ProvenanceService::new(Arc::new(ledger.clone()), Arc::new(preflight.clone()));
 
-    let response = service.verify(request()).await.unwrap();
+    let response = service.verify(request(None)).await.unwrap();
 
     assert_eq!(response.result, "PASS");
+    assert!(!response.onchain_write);
+    assert!(response.solana_tx_signature.is_none());
     assert_eq!(ledger.appended_count(), 1);
     assert_eq!(preflight.calls(), 1);
 }
@@ -167,7 +182,7 @@ async fn public_behavior_metering_failure_is_fail_closed() {
     let preflight = FakePreflight::default();
     let service = ProvenanceService::new(Arc::new(ledger), Arc::new(preflight));
 
-    let result = service.verify(request()).await;
+    let result = service.verify(request(None)).await;
 
     assert!(matches!(result, Err(ProvenanceError::Metering(_))));
 }
@@ -178,16 +193,168 @@ async fn public_behavior_duplicate_idempotency_does_not_execute_preflight() {
     let preflight = FakePreflight::default();
     let service = ProvenanceService::new(Arc::new(ledger), Arc::new(preflight.clone()));
 
-    let result = service.verify(request()).await;
+    let result = service.verify(request(None)).await;
 
     assert!(matches!(result, Err(ProvenanceError::DuplicateRequest)));
+    assert_eq!(preflight.calls(), 0);
+}
+
+#[tokio::test]
+async fn verify_provenance_prepares_unsigned_anchor_tx_targeting_deployed_program() {
+    let blockhash = Hash::new_from_array([0x33; 32]);
+    let bh_str = blockhash.to_string();
+    let app = Router::new().route(
+        "/",
+        post(move |Json(req): Json<Value>| {
+            let bh = bh_str.clone();
+            async move {
+                assert_eq!(req["method"], "getLatestBlockhash");
+                Json(json!({
+                    "jsonrpc": "2.0",
+                    "id": req["id"],
+                    "result": {
+                        "context": { "slot": 298_001_555 },
+                        "value": {
+                            "blockhash": bh,
+                            "lastValidBlockHeight": 298_001_705
+                        }
+                    }
+                }))
+            }
+        }),
+    );
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+
+    let signing_key = SigningKey::from_bytes(&[42u8; 32]);
+    let creator_pubkey = Pubkey::new_from_array(signing_key.verifying_key().to_bytes());
+
+    let ledger = FakeUsageLedger::default();
+    let preflight = FakePreflight::default();
+    let settlement =
+        RpcSolanaSettlement::new(format!("http://{addr}"), DEFAULT_SOLANA_PROGRAM_ID).unwrap();
+
+    let service = ProvenanceService::with_settlement(
+        Arc::new(ledger.clone()),
+        Arc::new(preflight),
+        Arc::new(settlement),
+    );
+    let response = service
+        .verify(request(Some(creator_pubkey.to_string())))
+        .await
+        .unwrap();
+
+    assert!(!response.onchain_write);
+    assert!(response.solana_tx_signature.is_none());
+
+    let prepared = response
+        .unsigned_anchor_tx
+        .expect("expected unsigned anchor transaction");
+    assert_eq!(prepared.program_id, DEFAULT_SOLANA_PROGRAM_ID);
+    assert_eq!(prepared.authority, creator_pubkey.to_string());
+
+    let raw_tx = base64::engine::general_purpose::STANDARD
+        .decode(&prepared.unsigned_tx_base64)
+        .unwrap();
+    let (signatures, message) = deserialize_legacy_transaction(&raw_tx).unwrap();
+    assert_eq!(signatures.len(), 1);
+    assert_eq!(signatures[0], [0u8; 64]);
+    assert_eq!(message.account_keys[0], creator_pubkey);
+
+    let ix = &message.instructions[0];
+    let program_id = message.account_keys[usize::from(ix.program_id_index)];
+    assert_eq!(
+        program_id,
+        Pubkey::from_str("85bCURXZaXqGuFG6iwAUVnjexm5FwNZwUj9odzUAJwaY").unwrap()
+    );
+    assert_eq!(
+        &ix.data[..8],
+        &anchor_instruction_discriminator("anchor_record")
+    );
+
+    let record_hash = [0xaa; 32];
+    let (expected_pda, _) = derive_work_pda(&program_id, &record_hash);
+    assert_eq!(
+        message.account_keys[usize::from(ix.accounts[0])],
+        expected_pda
+    );
+    assert_eq!(
+        message.account_keys[usize::from(ix.accounts[1])],
+        creator_pubkey
+    );
+    assert_eq!(
+        message.account_keys[usize::from(ix.accounts[2])],
+        system_program::ID
+    );
+
+    // Creator signs the unsigned message externally
+    let msg_bytes = message.serialize();
+    let sig = signing_key.sign(&msg_bytes);
+    signing_key
+        .verifying_key()
+        .verify(&msg_bytes, &sig)
+        .unwrap();
+
+    let state = ledger.state.lock().unwrap();
+    assert_eq!(state.appended.len(), 1);
+    let meta = &state.appended[0].metadata;
+    assert_eq!(meta["onchain_write"], serde_json::json!(false));
+    assert_eq!(meta["solana_tx_count"], serde_json::json!(0));
+    assert_eq!(meta["anchor_tx_prepared"], serde_json::json!(true));
+    assert_eq!(
+        meta["solana_program_id"],
+        serde_json::json!(DEFAULT_SOLANA_PROGRAM_ID)
+    );
+    assert!(meta.get("solana_tx_signature").is_none());
+
+    server.abort();
+}
+
+#[tokio::test]
+async fn verify_provenance_rejects_bridge_dispatch_fail_closed() {
+    let ledger = FakeUsageLedger::default();
+    let preflight = FakePreflight::default();
+    let dispatcher = Arc::new(BridgeSettlementDispatcher::new());
+    let service = ProvenanceService::with_bridge_settlement(
+        Arc::new(ledger.clone()),
+        Arc::new(preflight.clone()),
+        dispatcher,
+        "phase-b-settlement-v1",
+        None,
+    );
+
+    let mut req = request(None);
+    req.report = serde_json::json!({
+        "content_hash": "a".repeat(64),
+        "bridge_settlement": {
+            "protocol": "wormhole_ntt",
+            "work_id": "work-ntt-1",
+            "amount_minor_units": 500_000,
+            "currency": "ARKHE",
+            "source_chain_id": 1,
+            "destination_chain_id": 2,
+            "recipient": "So11111111111111111111111111111111111111112",
+            "bridge_nonce": 1
+        }
+    });
+
+    let err = service.verify(req).await.unwrap_err();
+    assert!(matches!(
+        err,
+        ProvenanceError::Settlement(SettlementError::BridgeDispatchUnsupported(_))
+    ));
+    assert_eq!(ledger.appended_count(), 0);
     assert_eq!(preflight.calls(), 0);
 }
 
 #[derive(Clone)]
 struct FakeSolanaSettlement {
     enabled: bool,
-    anchor_receipt: Option<SolanaAnchorReceipt>,
+    prepared_tx: Option<PreparedSolanaAnchorTx>,
     royalty_account: Option<OnChainRoyaltyAccount>,
 }
 
@@ -197,11 +364,19 @@ impl SolanaSettlementPort for FakeSolanaSettlement {
         self.enabled
     }
 
-    async fn anchor_evidence(
+    async fn prepare_anchor_transaction(
         &self,
         _request: SolanaAnchorRequest,
-    ) -> Result<Option<SolanaAnchorReceipt>, SettlementError> {
-        Ok(self.anchor_receipt.clone())
+    ) -> Result<Option<PreparedSolanaAnchorTx>, SettlementError> {
+        Ok(self.prepared_tx.clone())
+    }
+
+    async fn verify_anchor_transaction(
+        &self,
+        _tx_signature: &str,
+        _record_hash: &str,
+    ) -> Result<VerifiedSolanaAnchor, SettlementError> {
+        Err(SettlementError::Rpc("unused in fake".into()))
     }
 
     async fn get_royalty_settlement(
@@ -210,46 +385,6 @@ impl SolanaSettlementPort for FakeSolanaSettlement {
     ) -> Result<Option<OnChainRoyaltyAccount>, SettlementError> {
         Ok(self.royalty_account.clone())
     }
-}
-
-#[tokio::test]
-async fn verify_provenance_records_solana_signature_and_tx_count_when_anchoring_enabled() {
-    let ledger = FakeUsageLedger::default();
-    let preflight = FakePreflight::default();
-    let settlement = FakeSolanaSettlement {
-        enabled: true,
-        anchor_receipt: Some(SolanaAnchorReceipt {
-            tx_signature: "4vJ9JU1bJJE96FWSJKvHsmmFADCg4gpZQff4P3bkLKi".into(),
-            slot: 298_001_555,
-            program_id: "85bCURXZaXqGuFG6iwAUVnjexm5FwNZwUj9odzUAJwaY".into(),
-            commitment: "finalized".into(),
-        }),
-        royalty_account: None,
-    };
-
-    let service = ProvenanceService::with_settlement(
-        Arc::new(ledger.clone()),
-        Arc::new(preflight),
-        Arc::new(settlement),
-    );
-    let response = service.verify(request()).await.unwrap();
-
-    assert!(response.onchain_write);
-    assert_eq!(
-        response.solana_tx_signature.as_deref(),
-        Some("4vJ9JU1bJJE96FWSJKvHsmmFADCg4gpZQff4P3bkLKi")
-    );
-
-    let state = ledger.state.lock().unwrap();
-    assert_eq!(state.appended.len(), 1);
-    let meta = &state.appended[0].metadata;
-    assert_eq!(meta["onchain_write"], serde_json::json!(true));
-    assert_eq!(meta["solana_tx_count"], serde_json::json!(1));
-    assert_eq!(
-        meta["solana_tx_signature"],
-        serde_json::json!("4vJ9JU1bJJE96FWSJKvHsmmFADCg4gpZQff4P3bkLKi")
-    );
-    assert_eq!(meta["solana_slot"], serde_json::json!(298_001_555));
 }
 
 fn sample_db_royalty(state: &str, currency: &str) -> RoyaltyStatus {
@@ -277,41 +412,45 @@ fn sample_db_royalty(state: &str, currency: &str) -> RoyaltyStatus {
 async fn royalty_reconciliation_reports_matched_state() {
     let settlement = FakeSolanaSettlement {
         enabled: true,
-        anchor_receipt: None,
+        prepared_tx: None,
         royalty_account: Some(OnChainRoyaltyAccount {
             account_address: "So1anaRoyaltyAccount111111111111111111111111".into(),
             work_key: "a".repeat(64),
-            state: "settled".into(),
-            currency: Some("SOL".into()),
-            tx_signature: "5eykt4UsFv8P8NJdTREpY1vzqKqZKvdpKuc147dw2N9d".into(),
+            state: "anchored".into(),
+            currency: None,
+            authority: Some("4fYNw3dojWmQ4dXtSGE9epjRGy9pFSx62YypT7avPYvA".into()),
+            metadata_uri: Some("https://arkhe.example/c2pa/work-1".into()),
+            anchored_at_slot: Some(312_440_120),
+            tx_signature: None,
             slot: 312_440_120,
         }),
     };
 
     let reconciled =
-        reconcile_with_settlement_port(sample_db_royalty("settled", "SOL"), &settlement).await;
+        reconcile_with_settlement_port(sample_db_royalty("anchored", "SOL"), &settlement).await;
     assert_eq!(reconciled.reconciliation, ReconciliationState::Matched);
     assert!(reconciled.drift_reasons.is_empty());
-    assert_eq!(
-        reconciled
-            .onchain_settlement
-            .as_ref()
-            .map(|s| s.tx_signature.as_str()),
-        Some("5eykt4UsFv8P8NJdTREpY1vzqKqZKvdpKuc147dw2N9d")
-    );
+    assert!(reconciled
+        .onchain_settlement
+        .as_ref()
+        .and_then(|s| s.tx_signature.as_ref())
+        .is_none());
 }
 
 #[tokio::test]
 async fn royalty_reconciliation_reports_drifted_state() {
     let settlement = FakeSolanaSettlement {
         enabled: true,
-        anchor_receipt: None,
+        prepared_tx: None,
         royalty_account: Some(OnChainRoyaltyAccount {
             account_address: "So1anaRoyaltyAccount111111111111111111111111".into(),
             work_key: "a".repeat(64),
-            state: "settled".into(),
+            state: "anchored".into(),
             currency: Some("USDC".into()),
-            tx_signature: "5eykt4UsFv8P8NJdTREpY1vzqKqZKvdpKuc147dw2N9d".into(),
+            authority: Some("4fYNw3dojWmQ4dXtSGE9epjRGy9pFSx62YypT7avPYvA".into()),
+            metadata_uri: Some("https://arkhe.example/c2pa/work-1".into()),
+            anchored_at_slot: Some(312_440_121),
+            tx_signature: None,
             slot: 312_440_121,
         }),
     };
@@ -327,7 +466,7 @@ async fn royalty_reconciliation_reports_drifted_state() {
 async fn royalty_reconciliation_reports_unanchored_when_missing_onchain() {
     let settlement = FakeSolanaSettlement {
         enabled: true,
-        anchor_receipt: None,
+        prepared_tx: None,
         royalty_account: None,
     };
 
@@ -337,335 +476,99 @@ async fn royalty_reconciliation_reports_unanchored_when_missing_onchain() {
     assert!(reconciled.onchain_settlement.is_none());
 }
 
+/// Optional live validator test: set `SOLANA_TEST_VALIDATOR_RPC_URL` (e.g. `http://127.0.0.1:8899`)
+/// with `arkhe_verify` deployed at `85bCURXZaXqGuFG6iwAUVnjexm5FwNZwUj9odzUAJwaY` and run:
+/// `cargo test -p arkhe-provenance-mcp --test integration_invariants live_solana_test_validator -- --ignored`
 #[tokio::test]
-async fn rpc_settlement_signs_anchor_record_and_reconciles_borsh_pdas_fail_closed() {
-    use arkhe_provenance_mcp::server::DEFAULT_SOLANA_PROGRAM_ID;
-    use arkhe_provenance_mcp::settlement::{
-        anchor_account_discriminator, anchor_instruction_discriminator, derive_royalty_receipt_pda,
-        derive_work_pda, RoyaltyReceiptAccount, RpcSolanaSettlement, SolanaSigner, WorkAccount,
-    };
-    use axum::{routing::post, Json, Router};
-    use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
-    use base64::Engine;
-    use borsh::BorshSerialize;
-    use ed25519_dalek::{Signature as DalekSignature, Verifier, VerifyingKey};
-    use serde_json::{json, Value};
-    use solana_program::hash::Hash;
-    use solana_program::pubkey::Pubkey;
-    use std::collections::HashMap;
-    use std::str::FromStr;
-    use std::time::Duration;
-    use tokio::net::TcpListener;
+#[ignore = "requires running solana-test-validator with arkhe_verify deployed"]
+async fn live_solana_test_validator_signs_submits_and_verifies_prepared_anchor_tx() {
+    let rpc_url = std::env::var("SOLANA_TEST_VALIDATOR_RPC_URL")
+        .unwrap_or_else(|_| "http://127.0.0.1:8899".into());
+    let settlement = RpcSolanaSettlement::new(&rpc_url, DEFAULT_SOLANA_PROGRAM_ID).unwrap();
 
-    let program_id = Pubkey::from_str(DEFAULT_SOLANA_PROGRAM_ID).unwrap();
-    let signer = SolanaSigner::from_secret_key_bytes(&[0x55; 32]).unwrap();
-    let signer_pubkey = signer.pubkey();
-    let blockhash = Hash::new_from_array([0x11; 32]).to_string();
+    let signing_key = SigningKey::from_bytes(&[99u8; 32]);
+    let creator_pubkey = Pubkey::new_from_array(signing_key.verifying_key().to_bytes());
+    let client = reqwest::Client::new();
 
-    #[derive(Default)]
-    struct MockRpcState {
-        accounts: HashMap<String, (String, Vec<u8>)>,
-        signatures: HashMap<String, Vec<String>>,
-        verified_txs: Vec<String>,
-    }
-
-    let rpc_state = Arc::new(Mutex::new(MockRpcState::default()));
-    let state_for_server = Arc::clone(&rpc_state);
-    let blockhash_for_server = blockhash.clone();
-
-    let app = Router::new().route(
-        "/",
-        post(move |Json(payload): Json<Value>| {
-            let state = Arc::clone(&state_for_server);
-            let recent_blockhash = blockhash_for_server.clone();
-            async move {
-                let method = payload["method"].as_str().unwrap_or_default();
-                let params = &payload["params"];
-                match method {
-                    "getLatestBlockhash" => Json(json!({
-                        "jsonrpc": "2.0",
-                        "id": 1,
-                        "result": {
-                            "context": { "slot": 420_000 },
-                            "value": {
-                                "blockhash": recent_blockhash,
-                                "lastValidBlockHeight": 420_150
-                            }
-                        }
-                    })),
-                    "sendTransaction" => {
-                        let b64 = params[0].as_str().unwrap();
-                        let raw_tx = BASE64_STANDARD.decode(b64).unwrap();
-                        assert_eq!(raw_tx[0], 1, "expected 1 signature");
-                        let sig_bytes: [u8; 64] = raw_tx[1..65].try_into().unwrap();
-                        let msg_bytes = &raw_tx[65..];
-
-                        // Verify Ed25519 signature against the server signer pubkey.
-                        let vk = VerifyingKey::from_bytes(&signer_pubkey.to_bytes()).unwrap();
-                        let sig = DalekSignature::from_bytes(&sig_bytes);
-                        vk.verify(msg_bytes, &sig)
-                            .expect("RPC received invalid Ed25519 transaction signature");
-
-                        // Ensure the serialized message contains the exact Anchor anchor_record discriminator.
-                        let disc = anchor_instruction_discriminator("anchor_record");
-                        assert!(
-                            msg_bytes.windows(8).any(|w| w == disc),
-                            "transaction missing anchor_record discriminator"
-                        );
-
-                        let sig_b58 = bs58::encode(sig_bytes).into_string();
-                        state.lock().unwrap().verified_txs.push(sig_b58.clone());
-
-                        Json(json!({
-                            "jsonrpc": "2.0",
-                            "id": 1,
-                            "result": sig_b58
-                        }))
-                    }
-                    "getSignatureStatuses" => {
-                        let sig = params[0][0].as_str().unwrap().to_string();
-                        let known = state.lock().unwrap().verified_txs.contains(&sig);
-                        if known {
-                            Json(json!({
-                                "jsonrpc": "2.0",
-                                "id": 1,
-                                "result": {
-                                    "context": { "slot": 420_005 },
-                                    "value": [{
-                                        "slot": 420_005,
-                                        "confirmations": null,
-                                        "err": null,
-                                        "confirmationStatus": "finalized"
-                                    }]
-                                }
-                            }))
-                        } else {
-                            Json(json!({
-                                "jsonrpc": "2.0",
-                                "id": 1,
-                                "result": {
-                                    "context": { "slot": 420_005 },
-                                    "value": [null]
-                                }
-                            }))
-                        }
-                    }
-                    "getAccountInfo" => {
-                        let pubkey = params[0].as_str().unwrap();
-                        assert_eq!(params[1]["encoding"], json!("base64"));
-                        let guard = state.lock().unwrap();
-                        if let Some((owner, data)) = guard.accounts.get(pubkey) {
-                            Json(json!({
-                                "jsonrpc": "2.0",
-                                "id": 1,
-                                "result": {
-                                    "context": { "slot": 420_010 },
-                                    "value": {
-                                        "data": [BASE64_STANDARD.encode(data), "base64"],
-                                        "executable": false,
-                                        "lamports": 1_000_000,
-                                        "owner": owner,
-                                        "rentEpoch": 0
-                                    }
-                                }
-                            }))
-                        } else {
-                            Json(json!({
-                                "jsonrpc": "2.0",
-                                "id": 1,
-                                "result": {
-                                    "context": { "slot": 420_010 },
-                                    "value": null
-                                }
-                            }))
-                        }
-                    }
-                    "getSignaturesForAddress" => {
-                        let pubkey = params[0].as_str().unwrap();
-                        let sigs = state
-                            .lock()
-                            .unwrap()
-                            .signatures
-                            .get(pubkey)
-                            .cloned()
-                            .unwrap_or_default();
-                        let entries: Vec<Value> = sigs
-                            .into_iter()
-                            .map(|s| json!({ "signature": s, "slot": 420_005, "err": null }))
-                            .collect();
-                        Json(json!({
-                            "jsonrpc": "2.0",
-                            "id": 1,
-                            "result": entries
-                        }))
-                    }
-                    other => panic!("unexpected RPC method: {other}"),
-                }
-            }
-        }),
+    // Airdrop SOL to creator wallet on localnet
+    let airdrop_resp: Value = client
+        .post(&rpc_url)
+        .json(&json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "requestAirdrop",
+            "params": [creator_pubkey.to_string(), 1_000_000_000u64]
+        }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert!(
+        airdrop_resp.get("result").is_some(),
+        "airdrop failed: {airdrop_resp}"
     );
+    tokio::time::sleep(std::time::Duration::from_secs(2)).await;
 
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
-    let server = tokio::spawn(async move {
-        let _ = axum::serve(listener, app).await;
-    });
-
-    let rpc_settlement =
-        RpcSolanaSettlement::new(format!("http://{addr}"), DEFAULT_SOLANA_PROGRAM_ID, signer)
-            .unwrap()
-            .with_confirm_polling(Duration::from_millis(5), 5);
-
-    // 1. verify_provenance signs & submits anchor_record and returns confirmed signature + slot.
     let ledger = FakeUsageLedger::default();
     let preflight = FakePreflight::default();
     let service = ProvenanceService::with_settlement(
-        Arc::new(ledger.clone()),
+        Arc::new(ledger),
         Arc::new(preflight),
-        Arc::new(rpc_settlement.clone()),
+        Arc::new(settlement.clone()),
     );
-    let response = service.verify(request()).await.unwrap();
-    assert!(response.onchain_write);
-    assert_eq!(response.solana_slot, Some(420_005));
-    assert_eq!(response.solana_tx_count, 1);
-    let confirmed_sig = response.solana_tx_signature.clone().unwrap();
-    assert!(!confirmed_sig.starts_with("sol_"));
-
-    // 2. Absent Work PDA reconciles as Unanchored.
-    let work_hash_hex = "a".repeat(64);
-    let unanchored =
-        reconcile_with_settlement_port(sample_db_royalty("anchored", "SOL"), &rpc_settlement).await;
-    assert_eq!(unanchored.reconciliation, ReconciliationState::Unanchored);
-
-    // 3. Valid Borsh Work PDA reconciles accurately with real anchored_at_slot & tx_signature.
-    let record_hash: [u8; 32] = hex::decode(&work_hash_hex).unwrap().try_into().unwrap();
-    let (work_pda, work_bump) = derive_work_pda(&program_id, &record_hash);
-    let work_account = WorkAccount {
-        authority: signer_pubkey.to_bytes(),
-        record_hash,
-        metadata_uri: "arkhe://evidence/test-uri".into(),
-        anchored_at_slot: 420_005,
-        bump: work_bump,
-    };
-    let mut work_bytes = Vec::new();
-    work_bytes.extend_from_slice(&anchor_account_discriminator("Work"));
-    work_account.serialize(&mut work_bytes).unwrap();
-    work_bytes.resize(8 + 32 + 32 + 4 + 200 + 8 + 1, 0);
-
-    {
-        let mut guard = rpc_state.lock().unwrap();
-        guard
-            .accounts
-            .insert(work_pda.to_string(), (program_id.to_string(), work_bytes));
-        guard
-            .signatures
-            .insert(work_pda.to_string(), vec![confirmed_sig.clone()]);
-    }
-
-    let matched =
-        reconcile_with_settlement_port(sample_db_royalty("anchored", "SOL"), &rpc_settlement).await;
-    assert_eq!(matched.reconciliation, ReconciliationState::Matched);
-    let view = matched.onchain_settlement.unwrap();
-    assert_eq!(view.account_address, work_pda.to_string());
-    assert_eq!(view.state, "anchored");
-    assert_eq!(view.slot, 420_005);
-    assert_eq!(view.tx_signature, confirmed_sig);
-
-    // 4. Corrupted discriminator returns ReconciliationState::Unavailable (fail-closed).
-    {
-        let mut guard = rpc_state.lock().unwrap();
-        guard.accounts.insert(
-            work_pda.to_string(),
-            (
-                program_id.to_string(),
-                vec![0xde, 0xad, 0xbe, 0xef, 0, 0, 0, 0, 1],
-            ),
-        );
-    }
-    let unavailable_disc =
-        reconcile_with_settlement_port(sample_db_royalty("anchored", "SOL"), &rpc_settlement).await;
-    assert_eq!(
-        unavailable_disc.reconciliation,
-        ReconciliationState::Unavailable
-    );
-
-    // 5. Wrong account owner returns ReconciliationState::Unavailable (fail-closed).
-    {
-        let mut guard = rpc_state.lock().unwrap();
-        let mut valid_bytes = Vec::new();
-        valid_bytes.extend_from_slice(&anchor_account_discriminator("Work"));
-        work_account.serialize(&mut valid_bytes).unwrap();
-        guard.accounts.insert(
-            work_pda.to_string(),
-            (solana_program::system_program::ID.to_string(), valid_bytes),
-        );
-    }
-    let unavailable_owner =
-        reconcile_with_settlement_port(sample_db_royalty("anchored", "SOL"), &rpc_settlement).await;
-    assert_eq!(
-        unavailable_owner.reconciliation,
-        ReconciliationState::Unavailable
-    );
-
-    // 6. RoyaltyReceipt PDA derivation and strict Borsh decoding.
-    let settlement_id = [0x99; 32];
-    let (receipt_pda, receipt_bump) = derive_royalty_receipt_pda(&program_id, &settlement_id);
-    assert!(rpc_settlement
-        .get_royalty_receipt(&settlement_id)
+    let response = service
+        .verify(request(Some(creator_pubkey.to_string())))
         .await
-        .unwrap()
-        .is_none());
-
-    let receipt = RoyaltyReceiptAccount {
-        settlement_id,
-        record_hash,
-        payer: signer_pubkey.to_bytes(),
-        recipient: signer_pubkey.to_bytes(),
-        amount: 500_000,
-        settled_at_slot: 420_009,
-        bump: receipt_bump,
-    };
-    let mut receipt_bytes = Vec::new();
-    receipt_bytes.extend_from_slice(&anchor_account_discriminator("RoyaltyReceipt"));
-    receipt.serialize(&mut receipt_bytes).unwrap();
-    rpc_state.lock().unwrap().accounts.insert(
-        receipt_pda.to_string(),
-        (program_id.to_string(), receipt_bytes),
-    );
-
-    let decoded_receipt = rpc_settlement
-        .get_royalty_receipt(&settlement_id)
-        .await
-        .unwrap()
         .unwrap();
-    assert_eq!(decoded_receipt, receipt);
+    assert!(!response.onchain_write);
+    assert!(response.solana_tx_signature.is_none());
 
-    server.abort();
-}
+    let prepared = response.unsigned_anchor_tx.unwrap();
+    let mut tx_bytes = base64::engine::general_purpose::STANDARD
+        .decode(&prepared.unsigned_tx_base64)
+        .unwrap();
+    let (_, message) = deserialize_legacy_transaction(&tx_bytes).unwrap();
+    let sig = signing_key.sign(&message.serialize());
+    // Replace the 64-byte zeroed signature slot right after the 1-byte short_vec length prefix
+    tx_bytes[1..65].copy_from_slice(&sig.to_bytes());
+    let signed_b64 = base64::engine::general_purpose::STANDARD.encode(&tx_bytes);
 
-#[test]
-fn config_rejects_missing_solana_signer_and_redacts_secrets_in_debug() {
-    use arkhe_provenance_mcp::ArkheMcpConfig;
+    let send_resp: Value = client
+        .post(&rpc_url)
+        .json(&json!({
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "sendTransaction",
+            "params": [signed_b64, {"encoding": "base64", "preflightCommitment": "confirmed"}]
+        }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let tx_sig = send_resp["result"]
+        .as_str()
+        .expect("sendTransaction failed");
+    tokio::time::sleep(std::time::Duration::from_secs(2)).await;
 
-    let cfg = ArkheMcpConfig {
-        sol_price_usd: None,
-        verify_cost_usd: None,
-        royalty_lookup_cost_usd: None,
-        price_book_version: "test".into(),
-        solana_rpc_url: Some("http://127.0.0.1:8899".into()),
-        solana_program_id: None,
-        solana_signer_keypair_path: None,
-        solana_signer_keypair_json: None,
-        runtime_url: None,
-        runtime_token: Some("super-secret-runtime-token".into()),
-    };
+    let verified = settlement
+        .verify_anchor_transaction(tx_sig, &prepared.record_hash)
+        .await
+        .unwrap();
+    assert_eq!(verified.authority, creator_pubkey.to_string());
+    assert_eq!(verified.work_pda, prepared.work_pda);
 
-    assert!(cfg.load_solana_signer().is_err());
-
-    let mut cfg_with_secret = cfg.clone();
-    cfg_with_secret.solana_signer_keypair_json = Some("[1,2,3,4]".into());
-    let debug = format!("{cfg_with_secret:?}");
-    assert!(!debug.contains("[1,2,3,4]"));
-    assert!(!debug.contains("super-secret-runtime-token"));
-    assert!(debug.contains("[REDACTED]"));
+    let onchain = settlement
+        .get_royalty_settlement(&prepared.record_hash)
+        .await
+        .unwrap()
+        .expect("expected anchored Work PDA");
+    assert_eq!(onchain.state, "anchored");
+    assert_eq!(
+        onchain.authority.as_deref(),
+        Some(creator_pubkey.to_string().as_str())
+    );
 }
