@@ -19,11 +19,8 @@ import { ActivityFeedPanel } from '../components/ActivityFeedPanel';
 import { FormField } from '../components/FormField';
 import { getFormControlClassName } from '../components/formStyles';
 import { StatusBanner } from '../components/StatusBanner';
-import {
-  AKG_MMR_PROFILE_ID,
-  type MmrVerificationResult,
-  verifyAkgMmrV2InclusionProof,
-} from '../mmr/verifier';
+import { useSolanaCopy } from '../i18n/solanaCopy';
+import { type MmrVerificationResult, verifyAkgMmrV2InclusionProof } from '../mmr/verifier';
 import { getSolanaExplorerUrl, truncateAddress } from '../solana/config';
 import { useSolanaWorkspace } from '../solana/SolanaWorkspaceContext';
 
@@ -32,6 +29,7 @@ export default function ProvenanceWormgraph() {
   const { connection } = useConnection();
   const { mode, works, network, mmrCheckpoint, isLoadingCheckpoint, refreshMmrCheckpoint } =
     useSolanaWorkspace();
+  const { t } = useSolanaCopy();
   const isDemo = mode === 'demo';
 
   const initialQuery = searchParams.get('sig') ?? searchParams.get('pda') ?? '';
@@ -204,14 +202,10 @@ export default function ProvenanceWormgraph() {
       <section className="w-full lg:w-[65%] flex flex-col gap-4 min-w-0">
         <div className="bg-surface-container-low border border-outline-variant rounded-xl p-5 sm:p-6">
           <h1 className="font-headline-md text-2xl font-semibold text-on-surface tracking-tight">
-            Explorador WormGraph e Verificação {AKG_MMR_PROFILE_ID}
+            {t('wormgraph.title')}
           </h1>
           <p className="text-xs sm:text-sm text-on-surface-variant mt-1">
-            Consulte obras ancoradas via <code className="font-code-sm text-primary">SPL Memo</code>{' '}
-            por assinatura de transação e verifique provas de inclusão{' '}
-            <code className="font-code-sm text-tertiary">{AKG_MMR_PROFILE_ID}</code> localmente via
-            WASM (<code className="font-code-sm text-secondary">arkhe-mmr</code>) contra o
-            checkpoint de raiz MMR on-chain — sem taxas de transação.
+            {t('wormgraph.subtitle')}
           </p>
         </div>
 
@@ -221,7 +215,7 @@ export default function ProvenanceWormgraph() {
             <div className="flex items-center gap-2">
               <ShieldCheck className="w-4 h-4 text-secondary-fixed" />
               <h2 className="font-headline-sm text-sm font-semibold text-on-surface">
-                Checkpoint de Raiz MMR On-Chain (MmrRootCheckpoint PDA)
+                {t('wormgraph.checkpointHeading')}
               </h2>
             </div>
             <button
@@ -231,7 +225,9 @@ export default function ProvenanceWormgraph() {
               className="px-2.5 py-1 rounded-md bg-surface-container border border-outline-interactive hover:border-tertiary text-xs text-on-surface inline-flex items-center gap-1.5 disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-tertiary focus-visible:ring-offset-2 focus-visible:ring-offset-surface-container-low"
             >
               <RefreshCw className={`w-3.5 h-3.5 ${isLoadingCheckpoint ? 'animate-spin' : ''}`} />
-              <span>{isDemo ? 'Checkpoint Local' : 'Atualizar'}</span>
+              <span>
+                {isDemo ? t('wormgraph.checkpointLocal') : t('wormgraph.checkpointRefresh')}
+              </span>
             </button>
           </div>
           {mmrCheckpoint ? (
@@ -268,27 +264,24 @@ export default function ProvenanceWormgraph() {
           )}
         </div>
 
-        {/* Read-Only SPL Memo Lookup */}
+        {/* Read-Only Work Lookup */}
         <div className="bg-surface-container-low border border-outline-variant rounded-xl p-5 sm:p-6 space-y-4">
           <div className="flex items-center gap-2">
             <Search className="w-4 h-4 text-tertiary" />
             <h2 className="font-headline-sm text-base font-semibold text-on-surface">
-              Consultar Obra Ancorada (SPL Memo)
+              {t('wormgraph.lookupHeading')}
             </h2>
           </div>
 
           <form onSubmit={handleLookupSubmit}>
-            <FormField
-              id="wormgraph-lookup"
-              label="Assinatura da transação SPL Memo ou resumo BLAKE3"
-            >
+            <FormField id="wormgraph-lookup" label={t('wormgraph.lookupLabel')}>
               <div className="flex flex-col sm:flex-row gap-2">
                 <input
                   id="wormgraph-lookup"
                   type="text"
                   value={lookupInput}
                   onChange={(e) => setLookupInput(e.target.value)}
-                  placeholder="Assinatura da transação SPL Memo ou hash BLAKE3 (carteira conectada)..."
+                  placeholder={t('wormgraph.lookupPlaceholder')}
                   className={getFormControlClassName('tertiary', 'flex-1 px-3.5 py-2 font-code-sm')}
                 />
                 <button
@@ -299,12 +292,12 @@ export default function ProvenanceWormgraph() {
                   {isSearching ? (
                     <>
                       <Loader2 className="w-4 h-4 animate-spin" aria-hidden="true" />
-                      <span>Consultando...</span>
+                      <span>{t('wormgraph.lookupSearching')}</span>
                     </>
                   ) : (
                     <>
                       <Search className="w-4 h-4 text-tertiary" aria-hidden="true" />
-                      <span>Buscar Memo</span>
+                      <span>{t('wormgraph.lookupButton')}</span>
                     </>
                   )}
                 </button>
@@ -396,14 +389,11 @@ export default function ProvenanceWormgraph() {
           <div className="flex items-center gap-2">
             <FileCheck2 className="w-4 h-4 text-primary" />
             <h2 className="font-headline-sm text-base font-semibold text-on-surface">
-              Verificação Local de Inclusão ({AKG_MMR_PROFILE_ID} via WASM)
+              {t('wormgraph.verifyHeading')}
             </h2>
           </div>
 
-          <FormField
-            id="verify-hash"
-            label="Resumo BLAKE3 da Obra (folha hexadecimal de 64 caracteres)"
-          >
+          <FormField id="verify-hash" label={t('wormgraph.verifyHashLabel')}>
             <input
               id="verify-hash"
               type="text"
@@ -416,7 +406,7 @@ export default function ProvenanceWormgraph() {
 
           <FormField
             id="verify-root"
-            label="Raiz MMR Esperada (Checkpoint On-Chain ou Hex de 64 caracteres)"
+            label={t('wormgraph.verifyRootLabel')}
             labelAction={
               mmrCheckpoint ? (
                 <button
@@ -424,7 +414,7 @@ export default function ProvenanceWormgraph() {
                   onClick={() => setExpectedRootOverride(null)}
                   className="text-[11px] text-tertiary hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-tertiary rounded"
                 >
-                  Usar raiz do checkpoint on-chain
+                  {t('wormgraph.verifyUseCheckpointRoot')}
                 </button>
               ) : undefined
             }
@@ -439,10 +429,7 @@ export default function ProvenanceWormgraph() {
             />
           </FormField>
 
-          <FormField
-            id="verify-proof"
-            label={`Prova de Inclusão ${AKG_MMR_PROFILE_ID} (JSON obrigatório)`}
-          >
+          <FormField id="verify-proof" label={t('wormgraph.verifyProofLabel')}>
             <textarea
               id="verify-proof"
               rows={4}
@@ -481,12 +468,12 @@ export default function ProvenanceWormgraph() {
               {isVerifying ? (
                 <>
                   <Loader2 className="w-4 h-4 animate-spin" />
-                  <span>Verificando via WASM...</span>
+                  <span>{t('wormgraph.verifyingButton')}</span>
                 </>
               ) : (
                 <>
                   <FileCheck2 className="w-4 h-4" />
-                  <span>Verificar Inclusão ({AKG_MMR_PROFILE_ID})</span>
+                  <span>{t('wormgraph.verifyButton')}</span>
                 </>
               )}
             </button>

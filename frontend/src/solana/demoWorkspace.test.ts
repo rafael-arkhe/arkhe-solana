@@ -7,7 +7,9 @@ import {
     appendDemoWork,
     buildUrlWithWorkspaceMode,
     createInitialDemoState,
+    parseExplicitWorkspaceModeFromSearch,
     parseWorkspaceModeFromSearch,
+    resolveWorkspaceMode,
     toDemoMmrCheckpoint,
     toWorkspaceWorkRecords,
 } from "./demoWorkspace";
@@ -110,5 +112,20 @@ describe("demoWorkspace isolated offline state", () => {
                 "live",
             ),
         ).toBe("/wormgraph?sig=123#top");
+    });
+
+    it("distinguishes explicit ?mode=demo|live from bare routes and falls back cleanly when sessionStorage is unavailable", () => {
+        expect(parseExplicitWorkspaceModeFromSearch("")).toBeNull();
+        expect(parseExplicitWorkspaceModeFromSearch("?sig=abc")).toBeNull();
+        expect(
+            parseExplicitWorkspaceModeFromSearch("?mode=invalid"),
+        ).toBeNull();
+        expect(parseExplicitWorkspaceModeFromSearch("?mode=demo")).toBe("demo");
+        expect(parseExplicitWorkspaceModeFromSearch("?mode=live")).toBe("live");
+
+        // In Node environment (no window.sessionStorage), resolveWorkspaceMode degrades safely to URL params
+        expect(resolveWorkspaceMode("")).toBe("live");
+        expect(resolveWorkspaceMode("?mode=demo")).toBe("demo");
+        expect(resolveWorkspaceMode("?mode=live")).toBe("live");
     });
 });
