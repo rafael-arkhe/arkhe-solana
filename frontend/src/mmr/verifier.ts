@@ -1,34 +1,40 @@
 import initWasm, {
-  compute_mmr_root_json,
-  initSync,
-  mmr_root_and_proof_json,
-  verify_inclusion_proof_json,
-} from '@arkhe/mmr-wasm';
+    compute_mmr_root_json,
+    initSync,
+    mmr_root_and_proof_json,
+    verify_inclusion_proof_json,
+} from "@arkhe/mmr-wasm";
 
-export const AKG_MMR_PROFILE_ID = 'AKG-MMR-v2';
+export const AKG_MMR_PROFILE_ID = "AKG-MMR-v2";
 
 export interface MmrVerificationResult {
-  valid: boolean;
-  profile: string;
-  leafHex: string;
-  expectedRootHex: string;
-  reason?: string;
+    valid: boolean;
+    profile: string;
+    leafHex: string;
+    expectedRootHex: string;
+    reason?: string;
 }
 
 export interface GeneratedMmrProof {
-  profile: string;
-  root_hash_hex: string;
-  leaf_index: number;
-  total_leaves: number;
-  inclusion_proof_hashes: string[];
-  inclusion_proof_directions: string[];
+    profile: string;
+    root_hash_hex: string;
+    leaf_index: number;
+    total_leaves: number;
+    inclusion_proof_hashes: string[];
+    inclusion_proof_directions: string[];
 }
 
 let wasmReadyPromise: Promise<void> | null = null;
 
 function isNodeRuntime(): boolean {
-  const g = globalThis as { process?: { versions?: { node?: string } }; window?: unknown };
-  return typeof g.process?.versions?.node === 'string' && typeof g.window === 'undefined';
+    const g = globalThis as {
+        process?: { versions?: { node?: string } };
+        window?: unknown;
+    };
+    return (
+        typeof g.process?.versions?.node === "string" &&
+        typeof g.window === "undefined"
+    );
 }
 
 /**
@@ -36,41 +42,47 @@ function isNodeRuntime(): boolean {
  * is initialized exactly once in either browser (Vite) or Node (Vitest) environments.
  */
 export async function ensureArkheMmrWasm(): Promise<void> {
-  if (!wasmReadyPromise) {
-    wasmReadyPromise = (async () => {
-      if (isNodeRuntime()) {
-        const fsMod = 'node:fs/promises';
-        const moduleMod = 'node:module';
-        const [{ readFile }, { createRequire }] = (await Promise.all([
-          import(/* @vite-ignore */ fsMod),
-          import(/* @vite-ignore */ moduleMod),
-        ])) as [
-          { readFile: (path: string) => Promise<Uint8Array> },
-          { createRequire: (url: string) => { resolve: (id: string) => string } },
-        ];
-        const require = createRequire(import.meta.url);
-        const wasmPath = require.resolve('@arkhe/mmr-wasm/arkhe_mmr_bg.wasm');
-        const wasmBytes = await readFile(wasmPath);
-        initSync({ module: wasmBytes });
-      } else {
-        await initWasm();
-      }
-    })().catch((err) => {
-      wasmReadyPromise = null;
-      throw err;
-    });
-  }
-  await wasmReadyPromise;
+    if (!wasmReadyPromise) {
+        wasmReadyPromise = (async () => {
+            if (isNodeRuntime()) {
+                const fsMod = "node:fs/promises";
+                const moduleMod = "node:module";
+                const [{ readFile }, { createRequire }] = (await Promise.all([
+                    import(/* @vite-ignore */ fsMod),
+                    import(/* @vite-ignore */ moduleMod),
+                ])) as [
+                    { readFile: (path: string) => Promise<Uint8Array> },
+                    {
+                        createRequire: (url: string) => {
+                            resolve: (id: string) => string;
+                        };
+                    },
+                ];
+                const require = createRequire(import.meta.url);
+                const wasmPath = require.resolve(
+                    "@arkhe/mmr-wasm/arkhe_mmr_bg.wasm",
+                );
+                const wasmBytes = await readFile(wasmPath);
+                initSync({ module: wasmBytes });
+            } else {
+                await initWasm();
+            }
+        })().catch((err) => {
+            wasmReadyPromise = null;
+            throw err;
+        });
+    }
+    await wasmReadyPromise;
 }
 
 function normalizeHashHex(value: string, label: string): string {
-  const cleaned = value.trim().replace(/^0x/i, '').toLowerCase();
-  if (!/^[0-9a-f]{64}$/.test(cleaned)) {
-    throw new Error(
-      `${label} inválido: informe exatamente 64 caracteres hexadecimais (resumo BLAKE3 de 32 bytes).`,
-    );
-  }
-  return cleaned;
+    const cleaned = value.trim().replace(/^0x/i, "").toLowerCase();
+    if (!/^[0-9a-f]{64}$/.test(cleaned)) {
+        throw new Error(
+            `${label} inválido: informe exatamente 64 caracteres hexadecimais (resumo BLAKE3 de 32 bytes).`,
+        );
+    }
+    return cleaned;
 }
 
 /**
@@ -79,108 +91,133 @@ function normalizeHashHex(value: string, label: string): string {
  * mismatched profiles deterministically without sending any on-chain transaction.
  */
 export async function verifyAkgMmrV2InclusionProof(params: {
-  leafHex: string;
-  proofJson: string;
-  expectedRootHex: string;
+    leafHex: string;
+    proofJson: string;
+    expectedRootHex: string;
 }): Promise<MmrVerificationResult> {
-  const trimmedProof = params.proofJson.trim();
-  if (!trimmedProof) {
-    return {
-      valid: false,
-      profile: AKG_MMR_PROFILE_ID,
-      leafHex: params.leafHex.trim(),
-      expectedRootHex: params.expectedRootHex.trim(),
-      reason: 'A prova de inclusão AKG-MMR-v2 não pode estar vazia.',
-    };
-  }
-
-  let normalizedLeaf: string;
-  let normalizedRoot: string;
-  try {
-    normalizedLeaf = normalizeHashHex(params.leafHex, 'Resumo BLAKE3 da obra');
-    normalizedRoot = normalizeHashHex(params.expectedRootHex, 'Raiz MMR esperada');
-  } catch (err) {
-    return {
-      valid: false,
-      profile: AKG_MMR_PROFILE_ID,
-      leafHex: params.leafHex.trim(),
-      expectedRootHex: params.expectedRootHex.trim(),
-      reason: err instanceof Error ? err.message : 'Hash hexadecimal inválido.',
-    };
-  }
-
-  let parsedProof: Record<string, unknown>;
-  try {
-    const parsed: unknown = JSON.parse(trimmedProof);
-    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-      throw new Error('JSON de prova deve ser um objeto.');
+    const trimmedProof = params.proofJson.trim();
+    if (!trimmedProof) {
+        return {
+            valid: false,
+            profile: AKG_MMR_PROFILE_ID,
+            leafHex: params.leafHex.trim(),
+            expectedRootHex: params.expectedRootHex.trim(),
+            reason: "A prova de inclusão AKG-MMR-v2 não pode estar vazia.",
+        };
     }
-    parsedProof = parsed as Record<string, unknown>;
-  } catch {
+
+    let normalizedLeaf: string;
+    let normalizedRoot: string;
+    try {
+        normalizedLeaf = normalizeHashHex(
+            params.leafHex,
+            "Resumo BLAKE3 da obra",
+        );
+        normalizedRoot = normalizeHashHex(
+            params.expectedRootHex,
+            "Raiz MMR esperada",
+        );
+    } catch (err) {
+        return {
+            valid: false,
+            profile: AKG_MMR_PROFILE_ID,
+            leafHex: params.leafHex.trim(),
+            expectedRootHex: params.expectedRootHex.trim(),
+            reason:
+                err instanceof Error
+                    ? err.message
+                    : "Hash hexadecimal inválido.",
+        };
+    }
+
+    let parsedProof: Record<string, unknown>;
+    try {
+        const parsed: unknown = JSON.parse(trimmedProof);
+        if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+            throw new Error("JSON de prova deve ser um objeto.");
+        }
+        parsedProof = parsed as Record<string, unknown>;
+    } catch {
+        return {
+            valid: false,
+            profile: AKG_MMR_PROFILE_ID,
+            leafHex: normalizedLeaf,
+            expectedRootHex: normalizedRoot,
+            reason: "Formato JSON da prova AKG-MMR-v2 inválido.",
+        };
+    }
+
+    if (parsedProof.profile !== AKG_MMR_PROFILE_ID) {
+        return {
+            valid: false,
+            profile:
+                typeof parsedProof.profile === "string"
+                    ? parsedProof.profile
+                    : "desconhecido",
+            leafHex: normalizedLeaf,
+            expectedRootHex: normalizedRoot,
+            reason: `Perfil MMR inválido: esperado "${AKG_MMR_PROFILE_ID}".`,
+        };
+    }
+
+    await ensureArkheMmrWasm();
+    const valid = verify_inclusion_proof_json(
+        normalizedLeaf,
+        trimmedProof,
+        normalizedRoot,
+    );
+
     return {
-      valid: false,
-      profile: AKG_MMR_PROFILE_ID,
-      leafHex: normalizedLeaf,
-      expectedRootHex: normalizedRoot,
-      reason: 'Formato JSON da prova AKG-MMR-v2 inválido.',
+        valid,
+        profile: AKG_MMR_PROFILE_ID,
+        leafHex: normalizedLeaf,
+        expectedRootHex: normalizedRoot,
+        reason: valid
+            ? undefined
+            : "A prova AKG-MMR-v2 não corresponde à raiz MMR do checkpoint informado.",
     };
-  }
-
-  if (parsedProof.profile !== AKG_MMR_PROFILE_ID) {
-    return {
-      valid: false,
-      profile: typeof parsedProof.profile === 'string' ? parsedProof.profile : 'desconhecido',
-      leafHex: normalizedLeaf,
-      expectedRootHex: normalizedRoot,
-      reason: `Perfil MMR inválido: esperado "${AKG_MMR_PROFILE_ID}".`,
-    };
-  }
-
-  await ensureArkheMmrWasm();
-  const valid = verify_inclusion_proof_json(normalizedLeaf, trimmedProof, normalizedRoot);
-
-  return {
-    valid,
-    profile: AKG_MMR_PROFILE_ID,
-    leafHex: normalizedLeaf,
-    expectedRootHex: normalizedRoot,
-    reason: valid
-      ? undefined
-      : 'A prova AKG-MMR-v2 não corresponde à raiz MMR do checkpoint informado.',
-  };
 }
 
 /**
  * Computes the `AKG-MMR-v2` root hash from an ordered list of 64-char hex leaf hashes.
  */
-export async function computeAkgMmrV2Root(leavesHex: string[]): Promise<string> {
-  const normalized = leavesHex.map((leaf, idx) => normalizeHashHex(leaf, `Folha MMR #${idx}`));
-  await ensureArkheMmrWasm();
-  return compute_mmr_root_json(JSON.stringify(normalized));
+export async function computeAkgMmrV2Root(
+    leavesHex: string[],
+): Promise<string> {
+    const normalized = leavesHex.map((leaf, idx) =>
+        normalizeHashHex(leaf, `Folha MMR #${idx}`),
+    );
+    await ensureArkheMmrWasm();
+    return compute_mmr_root_json(JSON.stringify(normalized));
 }
 
 /**
  * Generates an `AKG-MMR-v2` root and inclusion proof JSON for `targetIndex`.
  */
 export async function generateAkgMmrV2RootAndProof(
-  leavesHex: string[],
-  targetIndex: number,
+    leavesHex: string[],
+    targetIndex: number,
 ): Promise<GeneratedMmrProof> {
-  const normalized = leavesHex.map((leaf, idx) => normalizeHashHex(leaf, `Folha MMR #${idx}`));
-  await ensureArkheMmrWasm();
-  const raw = mmr_root_and_proof_json(JSON.stringify(normalized), targetIndex);
-  const parsed = JSON.parse(raw) as {
-    profile: string;
-    root_hash_hex: string;
-    inclusion_proof_hashes: string[];
-    inclusion_proof_directions: string[];
-  };
-  return {
-    profile: parsed.profile,
-    root_hash_hex: parsed.root_hash_hex,
-    leaf_index: targetIndex,
-    total_leaves: normalized.length,
-    inclusion_proof_hashes: parsed.inclusion_proof_hashes,
-    inclusion_proof_directions: parsed.inclusion_proof_directions,
-  };
+    const normalized = leavesHex.map((leaf, idx) =>
+        normalizeHashHex(leaf, `Folha MMR #${idx}`),
+    );
+    await ensureArkheMmrWasm();
+    const raw = mmr_root_and_proof_json(
+        JSON.stringify(normalized),
+        targetIndex,
+    );
+    const parsed = JSON.parse(raw) as {
+        profile: string;
+        root_hash_hex: string;
+        inclusion_proof_hashes: string[];
+        inclusion_proof_directions: string[];
+    };
+    return {
+        profile: parsed.profile,
+        root_hash_hex: parsed.root_hash_hex,
+        leaf_index: targetIndex,
+        total_leaves: normalized.length,
+        inclusion_proof_hashes: parsed.inclusion_proof_hashes,
+        inclusion_proof_directions: parsed.inclusion_proof_directions,
+    };
 }
