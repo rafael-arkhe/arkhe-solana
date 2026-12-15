@@ -41,7 +41,7 @@ export function ActivityFeedPanel() {
   };
 
   const healthDotClass = isDemo
-    ? 'bg-amber-400'
+    ? 'bg-solana-warning'
     : telemetry.status === 'online'
       ? 'bg-secondary-fixed'
       : telemetry.status === 'error'
@@ -61,14 +61,14 @@ export function ActivityFeedPanel() {
       {/* Panel Header */}
       <div className="px-5 py-4 border-b border-outline-variant flex items-center justify-between gap-2">
         <div className="flex items-center gap-2 min-w-0">
-          <Zap className={`w-4 h-4 shrink-0 ${isDemo ? 'text-amber-300' : 'text-primary'}`} />
+          <Zap className={`w-4 h-4 shrink-0 ${isDemo ? 'text-solana-warning' : 'text-primary'}`} />
           <h2 className="font-headline-sm text-base font-semibold text-on-surface truncate">
             Atividade Anchor &amp; RPC
           </h2>
         </div>
         {isDemo ? (
           <span
-            className="w-2 h-2 rounded-full bg-amber-400 shrink-0"
+            className="w-2 h-2 rounded-full bg-solana-warning shrink-0"
             title="Modo Demo Offline"
           />
         ) : (
@@ -119,7 +119,7 @@ export function ActivityFeedPanel() {
                     {item.status === 'confirmed' && (
                       <CheckCircle2
                         className={`w-4 h-4 shrink-0 ${
-                          item.isDemo ? 'text-amber-300' : 'text-secondary-fixed'
+                          item.isDemo ? 'text-solana-warning' : 'text-secondary-fixed'
                         }`}
                       />
                     )}

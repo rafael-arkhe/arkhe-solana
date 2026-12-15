@@ -81,14 +81,14 @@
 
   --color-secondary: var(--arkhe-pass);
   --color-secondary-container: #00ec91;
-  --color-secondary-fixed: #56ffa8;
+  --color-secondary-fixed: var(--solana-secondary-accent);
   --color-secondary-fixed-dim: #00e38b;
   --color-on-secondary: #00391f;
   --color-on-secondary-container: #00653b;
   --color-on-secondary-fixed: #002110;
   --color-on-secondary-fixed-variant: #00522f;
 
-  --color-tertiary: #00dbe9;
+  --color-tertiary: var(--solana-tertiary-accent);
   --color-tertiary-container: #00838c;
   --color-tertiary-fixed: #7df4ff;
   --color-tertiary-fixed-dim: #00dbe9;
@@ -96,6 +96,10 @@
   --color-on-tertiary-container: #ffffff;
   --color-on-tertiary-fixed: #002022;
   --color-on-tertiary-fixed-variant: #004f54;
+
+  --color-solana-warning: var(--solana-warning);
+  --color-solana-warning-soft: var(--solana-warning-soft);
+  --color-solana-warning-border: var(--solana-warning-border);
 
   --color-error: var(--arkhe-error);
   --color-on-error: #690005;
