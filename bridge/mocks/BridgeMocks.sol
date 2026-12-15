@@ -94,7 +94,6 @@ contract MockTokenMessenger {
         );
         lastMaxFee = maxFee;
         lastMinFinalityThreshold = minFinalityThreshold;
-        lastHookData = hookData;
         emit BurnDepositedWithHook(
             nonce,
             amount,

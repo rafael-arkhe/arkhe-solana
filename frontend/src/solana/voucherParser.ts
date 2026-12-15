@@ -127,7 +127,8 @@ export function parseSignedVoucherJson(rawJson: string): VoucherValidationResult
   if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
     return {
       valid: false,
-      error: 'O voucher precisa ser um objeto JSON com authority, settlementId, expirySlot e signature.',
+      error:
+        'O voucher precisa ser um objeto JSON com authority, settlementId, expirySlot e signature.',
     };
   }
 
@@ -140,14 +141,16 @@ export function parseSignedVoucherJson(rawJson: string): VoucherValidationResult
   if (typeof rawAuthority !== 'string') {
     return {
       valid: false,
-      error: 'O campo "authority" do voucher é obrigatório e deve ser uma chave pública Solana em texto.',
+      error:
+        'O campo "authority" do voucher é obrigatório e deve ser uma chave pública Solana em texto.',
     };
   }
 
   if (typeof rawSettlementId !== 'string') {
     return {
       valid: false,
-      error: 'O campo "settlementId" do voucher é obrigatório e deve conter 64 caracteres hexadecimais.',
+      error:
+        'O campo "settlementId" do voucher é obrigatório e deve conter 64 caracteres hexadecimais.',
     };
   }
 
@@ -172,7 +175,8 @@ export function parseSignedVoucherJson(rawJson: string): VoucherValidationResult
   if (typeof rawSignature !== 'string') {
     return {
       valid: false,
-      error: 'O campo "signature" do voucher é obrigatório e deve conter 128 caracteres hexadecimais.',
+      error:
+        'O campo "signature" do voucher é obrigatório e deve conter 128 caracteres hexadecimais.',
     };
   }
 

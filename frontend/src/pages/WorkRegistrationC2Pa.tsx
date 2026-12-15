@@ -25,6 +25,7 @@ import { getFormControlClassName } from '../components/formStyles';
 import { StatusBanner } from '../components/StatusBanner';
 import { ConnectWalletBanner } from '../components/WalletPromptBanner';
 import { computeHash } from '../gpu/hash';
+import { useSolanaCopy } from '../i18n/solanaCopy';
 import {
   bytesToHex,
   getSolanaExplorerUrl,
@@ -235,10 +236,7 @@ export default function WorkRegistrationC2Pa() {
             description={t('registration.dropzoneDescription')}
           />
 
-          <FormField
-            id="payload-text"
-            label={t('registration.textInputLabel')}
-          >
+          <FormField id="payload-text" label={t('registration.textInputLabel')}>
             <div className="flex flex-col sm:flex-row gap-2">
               <input
                 id="payload-text"
@@ -302,7 +300,9 @@ export default function WorkRegistrationC2Pa() {
                   <code className="font-code-sm text-on-surface break-all">
                     {SPL_MEMO_PROGRAM_ID.toBase58()}
                   </code>
-                  <span className="text-secondary-fixed">· sem custo adicional de armazenamento</span>
+                  <span className="text-secondary-fixed">
+                    · sem custo adicional de armazenamento
+                  </span>
                 </div>
               </div>
             </StatusBanner>

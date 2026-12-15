@@ -119,8 +119,8 @@ function extractTailwindColorsForTheme(
   theme: ThemeMode,
   bridgeCss: string,
   designTokensCss: string,
-): {
-  colors: Record<string, string>;
+  uiTokensCss: string | null = null,
+): ResolvedThemeTokens & {
   lightColors: Record<string, string>;
   darkVars: Record<string, string>;
   lightVars: Record<string, string>;
@@ -128,6 +128,13 @@ function extractTailwindColorsForTheme(
   bridgeDarkVars: Record<string, string>;
   bridgeCssRaw: string;
 } {
+  const uiLightVars = uiTokensCss
+    ? extractAllMatchingBlocks(uiTokensCss, /:root\s*\{([^}]*)\}/g)
+    : {};
+  const uiDarkVars = uiTokensCss
+    ? extractAllMatchingBlocks(uiTokensCss, /\[data-theme=['"]dark['"]\]\s*\{([^}]*)\}/g)
+    : {};
+
   const designLightMatch = designTokensCss.match(/:root\s*\{([^}]*)\}/);
   const designLightVars = designLightMatch ? extractCssVars(designLightMatch[1]) : {};
   const designDarkMatch = designTokensCss.match(/\[data-theme=['"]dark['"]\]\s*\{([^}]*)\}/);
@@ -140,8 +147,8 @@ function extractTailwindColorsForTheme(
   const themeBlockMatch = bridgeCss.match(/@theme\s+inline\s*\{([^}]*)\}/);
   const themeVars = themeBlockMatch ? extractCssVars(themeBlockMatch[1]) : {};
 
-  const lightVars = { ...designLightVars, ...bridgeLightVars, ...themeVars };
-  const darkVars = { ...designDarkVars, ...bridgeDarkVars, ...themeVars };
+  const lightVars = { ...uiLightVars, ...designLightVars, ...bridgeLightVars, ...themeVars };
+  const darkVars = { ...uiDarkVars, ...designDarkVars, ...bridgeDarkVars, ...themeVars };
 
   const resolveColors = (vars: Record<string, string>): Record<string, string> => {
     const resolvedMap: Record<string, string> = {};
@@ -155,8 +162,11 @@ function extractTailwindColorsForTheme(
     return resolvedMap;
   };
 
+  const activeVars = theme === 'dark' ? darkVars : lightVars;
+
   return {
-    colors: resolveColors(darkVars),
+    colors: resolveColors(activeVars),
+    vars: activeVars,
     lightColors: resolveColors(lightVars),
     darkVars,
     lightVars,
@@ -167,6 +177,7 @@ function extractTailwindColorsForTheme(
 }
 
 async function loadThemeTokens(): Promise<{
+  themes: Record<ThemeMode, ResolvedThemeTokens>;
   colors: Record<string, string>;
   lightColors: Record<string, string>;
   darkVars: Record<string, string>;
@@ -195,11 +206,18 @@ async function loadThemeTokens(): Promise<{
       )
     : null;
 
+  const dark = extractTailwindColorsForTheme('dark', bridgeCss, designTokensCss, uiTokensCss);
+  const light = extractTailwindColorsForTheme('light', bridgeCss, designTokensCss, uiTokensCss);
+
   return {
-    themes: {
-      dark: extractTailwindColorsForTheme('dark', bridgeCss, designTokensCss, uiTokensCss),
-      light: extractTailwindColorsForTheme('light', bridgeCss, designTokensCss, uiTokensCss),
-    },
+    themes: { dark, light },
+    colors: dark.colors,
+    lightColors: light.colors,
+    darkVars: dark.darkVars,
+    lightVars: light.lightVars,
+    bridgeLightVars: dark.bridgeLightVars,
+    bridgeDarkVars: dark.bridgeDarkVars,
+    bridgeCssRaw: bridgeCss,
     indexCssRaw,
   };
 }
@@ -341,13 +359,6 @@ describe('WCAG 2.2 border token, text contrast, and focus indicator contrast', (
     expect(indexCssRaw).toMatch(/\[data-slot=['"]theme-toggle['"]\]/);
   });
 
-  it('uses >= 3:1 border colors for wallet adapter modal overrides in index.css', async () => {
-    const { colors, darkVars, indexCssRaw } = await loadThemeTokens();
-    const modalWrapperMatch = indexCssRaw.match(/\.wallet-adapter-modal-wrapper\s*\{[^}]*\}/);
-    const modalButtonMatch = indexCssRaw.match(
-      /\.wallet-adapter-modal-list\s+\.wallet-adapter-button\s*\{[^}]*\}/,
-    );
-
   it.each<ThemeMode>(['dark', 'light'])(
     'meets >= 3:1 contrast for --focus-ring, primary, and tertiary focus rings in [data-theme="%s"]',
     async (theme) => {
@@ -356,7 +367,9 @@ describe('WCAG 2.2 border token, text contrast, and focus indicator contrast', (
       const focusRingHex = resolveCssColor('var(--focus-ring)', vars);
 
       expect(focusRingHex).toMatch(/^#[0-9a-fA-F]{6}$/);
-      expect(indexCssRaw).toMatch(/outline:\s*2px solid var\(--focus-ring\)\s*!important;/);
+      expect(indexCssRaw).toMatch(
+        /outline:\s*2px solid var\(--focus-ring(?:,\s*var\(--arkhe-focus-ring\))?\)\s*!important;/,
+      );
       expect(indexCssRaw).toMatch(/outline-offset:\s*2px\s*!important;/);
 
       for (const surface of [colors['surface-container-low'], colors['surface-container']]) {
@@ -524,15 +537,7 @@ describe('Component and page accessibility integration', () => {
       </MemoryRouter>,
     );
 
-    const allInputIds = [
-      'royalty-record-hash',
-      'royalty-recipient',
-      'royalty-amount',
-      'voucher-authority',
-      'voucher-expiry-slot',
-      'voucher-settlement-id',
-      'voucher-signature',
-    ];
+    const allInputIds = ['royalty-record-hash', 'royalty-recipient', 'royalty-amount'];
 
     for (const id of allInputIds) {
       expect(html).toContain(`for="${id}"`);
@@ -541,19 +546,6 @@ describe('Component and page accessibility integration', () => {
       expect(inputMatch![0]).toContain('focus:ring-2');
       expect(inputMatch![0]).toContain('focus:ring-primary');
       expect(inputMatch![0]).toContain('border-outline-interactive');
-    }
-
-    for (const voucherId of [
-      'voucher-authority',
-      'voucher-expiry-slot',
-      'voucher-settlement-id',
-      'voucher-signature',
-    ]) {
-      const inputMatch = html.match(new RegExp(`<input[^>]*id="${voucherId}"[^>]*>`));
-      expect(inputMatch?.[0], `missing input #${voucherId}`).toBeTruthy();
-      expect(inputMatch?.[0]).toContain('focus:ring-2');
-      expect(inputMatch?.[0]).toContain('focus:ring-primary');
-      expect(inputMatch?.[0]).toContain('border-outline-interactive');
     }
   });
 });

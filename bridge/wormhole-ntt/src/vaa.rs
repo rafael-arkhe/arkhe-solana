@@ -1,6 +1,8 @@
 use crate::error::WormholeNttError;
 use crate::types::{NttRoyaltyPayload, VerifiedVaa};
+use async_trait::async_trait;
 use k256::ecdsa::{RecoveryId, Signature, SigningKey, VerifyingKey};
+use serde::{Deserialize, Serialize};
 use sha3::{Digest, Keccak256};
 use std::collections::{HashMap, HashSet};
 
@@ -10,16 +12,25 @@ const GUARDIAN_SIGNATURE_LEN: usize = 66;
 /// timestamp(4) + nonce(4) + emitter_chain(2) + emitter_address(32) + sequence(8) + consistency_level(1) = 51.
 const VAA_BODY_HEADER_LEN: usize = 51;
 
+/// 20-byte Ethereum-style address representing a Wormhole guardian secp256k1 public key.
+pub type GuardianAddress = [u8; 20];
+
 /// A Wormhole guardian set containing the ordered 20-byte Ethereum addresses of active guardians.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GuardianSet {
     pub index: u32,
-    pub keys: Vec<[u8; 20]>,
+    pub keys: Vec<GuardianAddress>,
+    #[serde(default)]
+    pub expiration_time: Option<u32>,
 }
 
 impl GuardianSet {
-    pub fn new(index: u32, keys: Vec<[u8; 20]>) -> Self {
-        Self { index, keys }
+    pub fn new(index: u32, keys: Vec<GuardianAddress>) -> Self {
+        Self {
+            index,
+            keys,
+            expiration_time: None,
+        }
     }
 
     /// Strict Wormhole guardian quorum: `floor(2 * N / 3) + 1`.
@@ -33,8 +44,14 @@ impl GuardianSet {
 }
 
 /// Provider resolving Wormhole guardian sets by `guardian_set_index`.
+#[async_trait]
 pub trait GuardianSetProvider: Send + Sync {
-    fn get_guardian_set(&self, index: u32) -> Result<GuardianSet, WormholeNttError>;
+    async fn get_guardian_set(&self, index: u32) -> Result<GuardianSet, WormholeNttError>;
+
+    /// Refreshes `index` from upstream Wormhole Core state on guardian set rotation.
+    async fn refresh_guardian_set(&self, index: u32) -> Result<GuardianSet, WormholeNttError> {
+        self.get_guardian_set(index).await
+    }
 }
 
 /// In-memory static `GuardianSetProvider` keyed by `guardian_set_index`.
@@ -52,16 +69,21 @@ impl StaticGuardianSetProvider {
     pub fn insert(&mut self, set: GuardianSet) {
         self.sets.insert(set.index, set);
     }
-}
 
-impl GuardianSetProvider for StaticGuardianSetProvider {
-    fn get_guardian_set(&self, index: u32) -> Result<GuardianSet, WormholeNttError> {
+    pub fn get_sync(&self, index: u32) -> Result<GuardianSet, WormholeNttError> {
         self.sets
             .get(&index)
             .cloned()
             .ok_or(WormholeNttError::UnknownGuardianSet {
                 guardian_set_index: index,
             })
+    }
+}
+
+#[async_trait]
+impl GuardianSetProvider for StaticGuardianSetProvider {
+    async fn get_guardian_set(&self, index: u32) -> Result<GuardianSet, WormholeNttError> {
+        self.get_sync(index)
     }
 }
 
@@ -75,13 +97,18 @@ pub fn compute_vaa_digest(body: &[u8]) -> [u8; 32] {
 }
 
 /// Derives the 20-byte Ethereum/Wormhole guardian address from a secp256k1 verifying key.
-pub fn ethereum_address_from_verifying_key(verifying_key: &VerifyingKey) -> [u8; 20] {
-    let uncompressed = verifying_key.to_encoded_point(false);
+pub fn ethereum_address_from_verifying_key(verifying_key: &VerifyingKey) -> GuardianAddress {
+    let uncompressed = verifying_key.to_sec1_point(false);
     let pubkey_bytes = &uncompressed.as_bytes()[1..]; // drop 0x04 prefix
     let hash = Keccak256::digest(pubkey_bytes);
     let mut addr = [0u8; 20];
     addr.copy_from_slice(&hash[12..]);
     addr
+}
+
+/// Derives the 20-byte Ethereum/Wormhole guardian address from a secp256k1 signing key.
+pub fn guardian_address_from_signing_key(signing_key: &SigningKey) -> GuardianAddress {
+    ethereum_address_from_verifying_key(signing_key.verifying_key())
 }
 
 /// Extracts the 4-byte guardian set index from the 6-byte VAA header without verifying signatures.
@@ -102,15 +129,64 @@ pub fn peek_guardian_set_index(raw_vaa: &[u8]) -> Result<u32, WormholeNttError> 
     ]))
 }
 
-/// Parses a binary Wormhole VAA (version 1), computes the canonical double-Keccak-256 digest,
-/// recovers and verifies every guardian secp256k1 signature against `guardian_sets`, validates
-/// quorum & guardian uniqueness, verifies the emitter against `trusted_emitters`, and decodes
-/// the Arkhe royalty payload.
+/// Parses a binary Wormhole VAA (version 1) synchronously using a `StaticGuardianSetProvider`.
 pub fn parse_and_verify_vaa(
     raw_vaa: &[u8],
     min_guardian_quorum: usize,
     trusted_emitters: &HashMap<u16, String>,
+    guardian_sets: &StaticGuardianSetProvider,
+) -> Result<VerifiedVaa, WormholeNttError> {
+    let guardian_set_index = peek_guardian_set_index(raw_vaa)?;
+    let guardian_set = guardian_sets.get_sync(guardian_set_index)?;
+    parse_and_verify_vaa_with_guardian_set(
+        raw_vaa,
+        min_guardian_quorum,
+        trusted_emitters,
+        &guardian_set,
+    )
+}
+
+/// Parses and verifies a binary Wormhole VAA asynchronously, fetching guardian sets via
+/// `GuardianSetProvider` and refreshing once on rotation if signature verification fails.
+pub async fn parse_and_verify_vaa_async(
+    raw_vaa: &[u8],
+    min_guardian_quorum: usize,
+    trusted_emitters: &HashMap<u16, String>,
     guardian_sets: &dyn GuardianSetProvider,
+) -> Result<VerifiedVaa, WormholeNttError> {
+    let guardian_set_index = peek_guardian_set_index(raw_vaa)?;
+    let guardian_set = guardian_sets.get_guardian_set(guardian_set_index).await?;
+    match parse_and_verify_vaa_with_guardian_set(
+        raw_vaa,
+        min_guardian_quorum,
+        trusted_emitters,
+        &guardian_set,
+    ) {
+        Ok(verified) => Ok(verified),
+        Err(WormholeNttError::InvalidSignature { .. }) => {
+            let refreshed = guardian_sets
+                .refresh_guardian_set(guardian_set_index)
+                .await?;
+            parse_and_verify_vaa_with_guardian_set(
+                raw_vaa,
+                min_guardian_quorum,
+                trusted_emitters,
+                &refreshed,
+            )
+        }
+        Err(err) => Err(err),
+    }
+}
+
+/// Parses a binary Wormhole VAA (version 1), computes the canonical double-Keccak-256 digest,
+/// recovers and verifies every guardian secp256k1 signature against `guardian_set`, validates
+/// quorum & guardian uniqueness, verifies the emitter against `trusted_emitters`, and decodes
+/// the Arkhe royalty payload.
+pub fn parse_and_verify_vaa_with_guardian_set(
+    raw_vaa: &[u8],
+    min_guardian_quorum: usize,
+    trusted_emitters: &HashMap<u16, String>,
+    guardian_set: &GuardianSet,
 ) -> Result<VerifiedVaa, WormholeNttError> {
     let guardian_set_index = peek_guardian_set_index(raw_vaa)?;
     let version = raw_vaa[0];
@@ -121,7 +197,6 @@ pub fn parse_and_verify_vaa(
         ));
     }
 
-    let guardian_set = guardian_sets.get_guardian_set(guardian_set_index)?;
     if guardian_set.keys.is_empty() {
         return Err(WormholeNttError::MalformedVaa(format!(
             "guardian set {guardian_set_index} has no keys"
@@ -335,9 +410,7 @@ pub fn sign_vaa(
     out.push(sig_count);
 
     for &(guardian_idx, signing_key) in guardian_signers {
-        let (sig, recovery_id) = signing_key.sign_prehash_recoverable(&digest).map_err(|e| {
-            WormholeNttError::InvalidRequest(format!("failed to sign VAA digest: {e}"))
-        })?;
+        let (sig, recovery_id) = signing_key.sign_prehash_recoverable(&digest);
         out.push(guardian_idx);
         out.extend_from_slice(&sig.to_bytes());
         out.push(recovery_id.to_byte());

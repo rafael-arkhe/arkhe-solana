@@ -229,13 +229,11 @@ impl ProvenanceService {
                 "missing authenticated tenant_id".into(),
             ));
         }
-        if let Some(supplied) = request.tenant_id.as_deref() {
-            let supplied = supplied.trim();
-            if !supplied.is_empty() && supplied != verified_tenant_id {
-                return Err(ProvenanceError::Unauthorized(
-                    "caller-supplied tenant_id does not match authenticated tenant".into(),
-                ));
-            }
+        let supplied = request.tenant_id.trim();
+        if !supplied.is_empty() && supplied != verified_tenant_id {
+            return Err(ProvenanceError::Unauthorized(
+                "caller-supplied tenant_id does not match authenticated tenant".into(),
+            ));
         }
 
         validate_request(&request)?;
@@ -310,7 +308,7 @@ impl ProvenanceService {
             if let Some(digest) = candidate_digest {
                 let envelope = self
                     .runtime_evidence
-                    .get_evidence(&request.tenant_id, digest)
+                    .get_evidence(verified_tenant_id, digest)
                     .await?;
                 let object_verified = if let Some(kind) = request
                     .runtime_object_kind
@@ -320,7 +318,7 @@ impl ProvenanceService {
                 {
                     let _ = self
                         .runtime_evidence
-                        .get_object(&request.tenant_id, kind, digest)
+                        .get_object(verified_tenant_id, kind, digest)
                         .await?;
                     true
                 } else {
@@ -554,9 +552,13 @@ mod tests {
 
     const SAMPLE_CREATOR_WALLET: &str = "4fYNw3dojWmQ4dXtSGE9epjRGy9pFSx62YypT7avPYvA";
 
+    fn auth_tenant() -> AuthenticatedTenant {
+        AuthenticatedTenant::new("tenant-test", [crate::auth::SCOPE_RUNTIME_EVIDENCE_READ])
+    }
+
     fn request() -> VerifyProvenanceRequest {
         VerifyProvenanceRequest {
-            tenant_id: None,
+            tenant_id: "tenant-test".into(),
             idempotency_key: "idem-1".into(),
             report: serde_json::json!({"content_hash": "a".repeat(64)}),
             mode: "release".into(),
@@ -784,7 +786,7 @@ mod tests {
             None,
         );
 
-        let err = service.verify(req).await.unwrap_err();
+        let err = service.verify(&auth_tenant(), req).await.unwrap_err();
         assert!(matches!(
             err,
             ProvenanceError::Settlement(SettlementError::BridgeDispatchUnsupported(_))

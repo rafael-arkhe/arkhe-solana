@@ -19,11 +19,8 @@ import { ActivityFeedPanel } from '../components/ActivityFeedPanel';
 import { FormField } from '../components/FormField';
 import { getFormControlClassName } from '../components/formStyles';
 import { StatusBanner } from '../components/StatusBanner';
-import {
-  AKG_MMR_PROFILE_ID,
-  type MmrVerificationResult,
-  verifyAkgMmrV2InclusionProof,
-} from '../mmr/verifier';
+import { useSolanaCopy } from '../i18n/solanaCopy';
+import { type MmrVerificationResult, verifyAkgMmrV2InclusionProof } from '../mmr/verifier';
 import { getSolanaExplorerUrl, truncateAddress } from '../solana/config';
 import { useSolanaWorkspace } from '../solana/SolanaWorkspaceContext';
 
@@ -228,7 +225,9 @@ export default function ProvenanceWormgraph() {
               className="px-2.5 py-1 rounded-md bg-surface-container border border-outline-interactive hover:border-tertiary text-xs text-on-surface inline-flex items-center gap-1.5 disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-tertiary focus-visible:ring-offset-2 focus-visible:ring-offset-surface-container-low"
             >
               <RefreshCw className={`w-3.5 h-3.5 ${isLoadingCheckpoint ? 'animate-spin' : ''}`} />
-              <span>{isDemo ? t('wormgraph.checkpointLocal') : t('wormgraph.checkpointRefresh')}</span>
+              <span>
+                {isDemo ? t('wormgraph.checkpointLocal') : t('wormgraph.checkpointRefresh')}
+              </span>
             </button>
           </div>
           {mmrCheckpoint ? (
@@ -275,10 +274,7 @@ export default function ProvenanceWormgraph() {
           </div>
 
           <form onSubmit={handleLookupSubmit}>
-            <FormField
-              id="wormgraph-lookup"
-              label={t('wormgraph.lookupLabel')}
-            >
+            <FormField id="wormgraph-lookup" label={t('wormgraph.lookupLabel')}>
               <div className="flex flex-col sm:flex-row gap-2">
                 <input
                   id="wormgraph-lookup"
@@ -397,10 +393,7 @@ export default function ProvenanceWormgraph() {
             </h2>
           </div>
 
-          <FormField
-            id="verify-hash"
-            label={t('wormgraph.verifyHashLabel')}
-          >
+          <FormField id="verify-hash" label={t('wormgraph.verifyHashLabel')}>
             <input
               id="verify-hash"
               type="text"
@@ -436,10 +429,7 @@ export default function ProvenanceWormgraph() {
             />
           </FormField>
 
-          <FormField
-            id="verify-proof"
-            label={t('wormgraph.verifyProofLabel')}
-          >
+          <FormField id="verify-proof" label={t('wormgraph.verifyProofLabel')}>
             <textarea
               id="verify-proof"
               rows={4}
