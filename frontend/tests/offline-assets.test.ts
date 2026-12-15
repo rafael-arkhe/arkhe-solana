@@ -10,7 +10,7 @@ const indexCss = readFileSync(resolve(frontendRoot, 'src', 'index.css'), 'utf-8'
 const mainTsx = readFileSync(resolve(frontendRoot, 'src', 'main.tsx'), 'utf-8');
 const tokensCss = readFileSync(
   resolve(frontendRoot, 'node_modules', '@arkhe', 'tokens', 'dist', 'tailwind-v4.css'),
-  'utf-8'
+  'utf-8',
 );
 const packageJson = JSON.parse(readFileSync(resolve(frontendRoot, 'package.json'), 'utf-8')) as {
   dependencies?: Record<string, string>;
@@ -66,7 +66,7 @@ describe('arkhe-solana frontend offline assets, typography, and CSP guardrails',
       expect(indexCss).toMatch(pattern);
     }
     expect(tokensCss).toMatch(
-      /--font-sans\s*:\s*[^;]*"Inter Variable"[^;]*"Inter"[^;]*system-ui[^;]*-apple-system[^;]*sans-serif/
+      /--font-sans\s*:\s*[^;]*"Inter Variable"[^;]*"Inter"[^;]*system-ui[^;]*-apple-system[^;]*sans-serif/,
     );
   });
 
@@ -75,25 +75,31 @@ describe('arkhe-solana frontend offline assets, typography, and CSP guardrails',
     expect(rootHeaderRule).toBeDefined();
 
     const cspEntry = rootHeaderRule?.headers.find(
-      (header) => header.key.toLowerCase() === 'content-security-policy'
+      (header) => header.key.toLowerCase() === 'content-security-policy',
     );
     expect(cspEntry?.value).toBeTruthy();
 
     const csp = cspEntry!.value;
-    expect(csp).not.toMatch(/fonts\.googleapis\.com|fonts\.gstatic\.com|vitals\.vercel-insights\.com/i);
+    expect(csp).not.toMatch(
+      /fonts\.googleapis\.com|fonts\.gstatic\.com|vitals\.vercel-insights\.com/i,
+    );
 
     const directives = parseCsp(csp);
     expect(directives.get('default-src')).toEqual(["'self'"]);
     expect(directives.get('font-src')).toEqual(["'self'"]);
-    expect(directives.get('script-src')).toEqual(expect.arrayContaining(["'self'", "'wasm-unsafe-eval'"]));
-    expect(directives.get('style-src')).toEqual(expect.arrayContaining(["'self'", "'unsafe-inline'"]));
+    expect(directives.get('script-src')).toEqual(
+      expect.arrayContaining(["'self'", "'wasm-unsafe-eval'"]),
+    );
+    expect(directives.get('style-src')).toEqual(
+      expect.arrayContaining(["'self'", "'unsafe-inline'"]),
+    );
     expect(directives.get('connect-src')).toEqual(
       expect.arrayContaining([
         "'self'",
         'http://127.0.0.1:*',
         'http://localhost:*',
         'https://api.devnet.solana.com',
-      ])
+      ]),
     );
   });
 });

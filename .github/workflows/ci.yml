@@ -177,6 +177,36 @@ jobs:
           node-version: "22"
       - run: node scripts/check-pt-br-localization.mjs
 
+  js-ts-lint:
+    name: JS/TS Lint (Prettier, oxlint & preflight-verifier)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "22"
+      - name: Check root JS/TS formatting with Prettier
+        env:
+          NODE_AUTH_TOKEN: ""
+        run: |
+          yarn install --frozen-lockfile
+          npm run lint
+      - name: Lint frontend with oxlint
+        working-directory: frontend
+        env:
+          NODE_AUTH_TOKEN: ""
+        run: |
+          npm ci
+          npm run lint
+      - name: Lint arkhe-preflight-verifier
+        working-directory: arkhe-preflight-verifier
+        run: |
+          npm ci
+          npm run lint
+
   pre-commit-validate:
     name: "Validate .pre-commit-config.yaml & SHA pinning"
     runs-on: ubuntu-latest

@@ -1,10 +1,5 @@
-import { type ReactNode } from 'react';
-import {
-  Listbox,
-  ListboxButton,
-  ListboxOption,
-  ListboxOptions,
-} from '@headlessui/react';
+import { Listbox, ListboxButton, ListboxOption, ListboxOptions } from '@headlessui/react';
+import type { ReactNode } from 'react';
 
 export interface ShellListboxOption<T extends string> {
   value: T;
@@ -21,10 +16,11 @@ export interface ShellListboxProps<T extends string> {
   buttonAriaLabel?: string;
   buttonClassName?: string;
   optionsClassName?: string;
+  disabled?: boolean;
   renderButton: (state: { open: boolean }) => ReactNode;
   renderOption: (
     option: ShellListboxOption<T>,
-    state: { selected: boolean; focus: boolean }
+    state: { selected: boolean; focus: boolean },
   ) => ReactNode;
 }
 
@@ -42,16 +38,19 @@ export function ShellListbox<T extends string>({
   buttonAriaLabel,
   buttonClassName,
   optionsClassName,
+  disabled = false,
   renderButton,
   renderOption,
 }: ShellListboxProps<T>) {
   return (
-    <Listbox value={value} onChange={onChange} as="div" className="relative">
+    <Listbox value={value} onChange={onChange} disabled={disabled} as="div" className="relative">
       {({ open }) => (
         <>
           <ListboxButton
+            disabled={disabled}
             aria-label={buttonAriaLabel}
             onKeyDown={(event) => {
+              if (disabled) return;
               if (!open && event.key === 'Enter') {
                 event.preventDefault();
                 event.currentTarget.click();
