@@ -1,15 +1,24 @@
 use crate::{
+    auth::{extract_authenticated_tenant, resolve_verified_tenant_id},
     metering::{UsageEvent, UsageLedger, UsageLedgerPort},
     preflight::HttpPreflightClient,
     royalty::{RoyaltyStatusArgs, RoyaltyStore},
-    runtime_client::{HttpRuntimeEvidenceClient, NoopRuntimeEvidenceClient, RuntimeEvidencePort},
+    runtime_client::{
+        HttpRuntimeEvidenceClient, NoopRuntimeEvidenceClient, RuntimeCredentialProvider,
+        RuntimeEvidencePort,
+    },
     settlement::{
-        BridgeSettlementDispatcher, NoopSolanaSettlement, RpcSolanaSettlement, SolanaSettlementPort,
+        parse_signer_keypair, BridgeRelayerConfig, DurableBridgeSettlementDispatcher,
+        NoopSolanaSettlement, PgCrossChainReceiptStore, RpcSolanaSettlement, SolanaSettlementPort,
     },
     tools::provenance::{ProvenanceService, VerifyProvenanceRequest},
 };
 use chrono::Utc;
-use rmcp::{handler::server::wrapper::Parameters, tool, tool_router};
+use http::request::Parts;
+use rmcp::{
+    handler::server::{common::Extension, wrapper::Parameters},
+    tool, tool_router,
+};
 use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -40,7 +49,7 @@ pub struct VerifyAnchorTransactionArgs {
     pub record_hash: String,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Clone, Default)]
 pub struct ArkheMcpConfig {
     pub sol_price_usd: Option<String>,
     pub verify_cost_usd: Option<String>,
@@ -59,7 +68,8 @@ pub struct ArkheMcpConfig {
     /// Explicit Wormhole guardian quorum threshold (required to enable live Wormhole NTT relayer).
     pub wormhole_min_guardian_quorum: Option<usize>,
     pub runtime_url: Option<String>,
-    pub runtime_token: Option<String>,
+    pub runtime_delegation_key: Option<String>,
+    pub runtime_token_exchange_url: Option<String>,
 }
 
 impl fmt::Debug for ArkheMcpConfig {
@@ -93,8 +103,12 @@ impl fmt::Debug for ArkheMcpConfig {
             )
             .field("runtime_url", &self.runtime_url)
             .field(
-                "runtime_token",
-                &self.runtime_token.as_ref().map(|_| "[REDACTED]"),
+                "runtime_delegation_key",
+                &self.runtime_delegation_key.as_ref().map(|_| "[REDACTED]"),
+            )
+            .field(
+                "runtime_token_exchange_url",
+                &self.runtime_token_exchange_url,
             )
             .finish()
     }
@@ -157,7 +171,8 @@ impl ArkheMcpConfig {
             wormhole_trusted_emitters,
             wormhole_min_guardian_quorum,
             runtime_url: std::env::var("ARKHE_RUNTIME_URL").ok(),
-            runtime_token: std::env::var("ARKHE_RUNTIME_TOKEN").ok(),
+            runtime_delegation_key: std::env::var("ARKHE_RUNTIME_DELEGATION_KEY").ok(),
+            runtime_token_exchange_url: std::env::var("ARKHE_RUNTIME_TOKEN_EXCHANGE_URL").ok(),
         }
     }
 
@@ -254,9 +269,26 @@ impl ArkheMcp {
         let receipt_store = Arc::new(PgCrossChainReceiptStore::new(pool.clone()));
 
         let runtime_evidence: Arc<dyn RuntimeEvidencePort> = match config.runtime_url.as_deref() {
-            Some(runtime_url) if !runtime_url.trim().is_empty() => Arc::new(
-                HttpRuntimeEvidenceClient::new(runtime_url, config.runtime_token.clone())?,
-            ),
+            Some(runtime_url) if !runtime_url.trim().is_empty() => {
+                let credentials = if let Some(exchange_url) = config
+                    .runtime_token_exchange_url
+                    .as_deref()
+                    .filter(|s| !s.trim().is_empty())
+                {
+                    RuntimeCredentialProvider::token_exchange(exchange_url)?
+                } else if let Some(delegation_key) = config
+                    .runtime_delegation_key
+                    .as_deref()
+                    .filter(|s| !s.trim().is_empty())
+                {
+                    RuntimeCredentialProvider::signed_delegation(delegation_key.as_bytes())?
+                } else {
+                    anyhow::bail!(
+                        "ARKHE_RUNTIME_URL requires ARKHE_RUNTIME_TOKEN_EXCHANGE_URL or ARKHE_RUNTIME_DELEGATION_KEY; static ARKHE_RUNTIME_TOKEN is disallowed"
+                    );
+                };
+                Arc::new(HttpRuntimeEvidenceClient::new(runtime_url, credentials)?)
+            }
             _ => Arc::new(NoopRuntimeEvidenceClient),
         };
 
@@ -273,7 +305,7 @@ impl ArkheMcp {
         let royalties = RoyaltyStore::with_settlement_and_receipts(
             pool,
             Arc::clone(&solana_settlement),
-            bridge_dispatcher,
+            receipt_store,
         );
 
         Ok(Self {
@@ -311,8 +343,18 @@ impl ArkheMcp {
     )]
     async fn verify_provenance(
         &self,
-        Parameters(req): Parameters<VerifyProvenanceRequest>,
+        Extension(parts): Extension<Parts>,
+        Parameters(mut req): Parameters<VerifyProvenanceRequest>,
     ) -> Result<rmcp::model::CallToolResult, rmcp::ErrorData> {
+        let auth = extract_authenticated_tenant(&parts).map_err(|e| {
+            rmcp::ErrorData::new(rmcp::model::ErrorCode(-32001), e.to_string(), None)
+        })?;
+        let verified_tenant =
+            resolve_verified_tenant_id(auth, Some(&req.tenant_id)).map_err(|e| {
+                rmcp::ErrorData::new(rmcp::model::ErrorCode(-32001), e.to_string(), None)
+            })?;
+        req.tenant_id = verified_tenant;
+
         let response =
             self.provenance_service.verify(req).await.map_err(|e| {
                 rmcp::ErrorData::new(rmcp::model::ErrorCode(0), e.to_string(), None)
@@ -329,8 +371,12 @@ impl ArkheMcp {
     )]
     async fn verify_anchor_transaction(
         &self,
+        Extension(parts): Extension<Parts>,
         Parameters(req): Parameters<VerifyAnchorTransactionArgs>,
     ) -> Result<rmcp::model::CallToolResult, rmcp::ErrorData> {
+        let _auth = extract_authenticated_tenant(&parts).map_err(|e| {
+            rmcp::ErrorData::new(rmcp::model::ErrorCode(-32001), e.to_string(), None)
+        })?;
         let verified = self
             .solana_settlement
             .verify_anchor_transaction(&req.tx_signature, &req.record_hash)
@@ -348,19 +394,29 @@ impl ArkheMcp {
     )]
     async fn get_royalty_status(
         &self,
-        Parameters(req): Parameters<RoyaltyStatusArgs>,
+        Extension(parts): Extension<Parts>,
+        Parameters(mut req): Parameters<RoyaltyStatusArgs>,
     ) -> Result<rmcp::model::CallToolResult, rmcp::ErrorData> {
-        if req.tenant_id.trim().is_empty() || req.idempotency_key.trim().is_empty() {
+        let auth = extract_authenticated_tenant(&parts).map_err(|e| {
+            rmcp::ErrorData::new(rmcp::model::ErrorCode(-32001), e.to_string(), None)
+        })?;
+        let verified_tenant =
+            resolve_verified_tenant_id(auth, Some(&req.tenant_id)).map_err(|e| {
+                rmcp::ErrorData::new(rmcp::model::ErrorCode(-32001), e.to_string(), None)
+            })?;
+        req.tenant_id = verified_tenant.clone();
+
+        if req.idempotency_key.trim().is_empty() {
             return Err(rmcp::ErrorData::new(
                 rmcp::model::ErrorCode(0),
-                "tenant_id and idempotency_key are required".to_owned(),
+                "idempotency_key is required".to_owned(),
                 None,
             ));
         }
 
         if self
             .usage
-            .find_idempotency(&req.tenant_id, &req.idempotency_key)
+            .find_idempotency(&verified_tenant, &req.idempotency_key)
             .await
             .map_err(|e| rmcp::ErrorData::new(rmcp::model::ErrorCode(0), e.to_string(), None))?
             .is_some()
@@ -378,10 +434,11 @@ impl ArkheMcp {
             .map_err(|e| rmcp::ErrorData::new(rmcp::model::ErrorCode(0), e.to_string(), None))?;
         let request_digest = format!("{:x}", Sha256::digest(&req_bytes));
 
-        let response =
-            self.royalties.get(&req.work_id).await.map_err(|e| {
-                rmcp::ErrorData::new(rmcp::model::ErrorCode(0), e.to_string(), None)
-            })?;
+        let response = self
+            .royalties
+            .get(&req.work_id, &verified_tenant)
+            .await
+            .map_err(|e| rmcp::ErrorData::new(rmcp::model::ErrorCode(0), e.to_string(), None))?;
 
         let payload = serde_json::to_string(&response)
             .map_err(|e| rmcp::ErrorData::new(rmcp::model::ErrorCode(0), e.to_string(), None))?;
@@ -390,7 +447,7 @@ impl ArkheMcp {
             request_id: Uuid::new_v4(),
             idempotency_key: req.idempotency_key,
             request_digest,
-            tenant_id: req.tenant_id,
+            tenant_id: verified_tenant,
             tool: "get_royalty_status".to_owned(),
             tool_version: env!("CARGO_PKG_VERSION").to_owned(),
             price_book_version: self.config.price_book_version.clone(),
@@ -432,21 +489,27 @@ impl ArkheMcp {
     }
 
     #[tool(
-        description = "Query verifiable PgWormGraph evidence envelopes and objects from arkhe-runtime via authenticated HTTP (GET /v1/evidence/{digest} and GET /v1/objects/{kind}/{digest})."
+        description = "Query verifiable PgWormGraph evidence envelopes and objects from arkhe-runtime via delegated per-tenant authenticated HTTP (GET /v1/evidence/{digest} and GET /v1/objects/{kind}/{digest})."
     )]
     async fn get_runtime_evidence(
         &self,
+        Extension(parts): Extension<Parts>,
         Parameters(req): Parameters<RuntimeEvidenceLookupArgs>,
     ) -> Result<rmcp::model::CallToolResult, rmcp::ErrorData> {
+        let auth = extract_authenticated_tenant(&parts).map_err(|e| {
+            rmcp::ErrorData::new(rmcp::model::ErrorCode(-32001), e.to_string(), None)
+        })?;
+        let verified_tenant = &auth.tenant_id;
+
         let envelope = self
             .runtime_evidence
-            .get_evidence(&req.digest)
+            .get_evidence(verified_tenant, &req.digest)
             .await
             .map_err(|e| rmcp::ErrorData::new(rmcp::model::ErrorCode(0), e.to_string(), None))?;
         let object = if let Some(kind) = req.object_kind.as_deref() {
             Some(
                 self.runtime_evidence
-                    .get_object(kind, &req.digest)
+                    .get_object(verified_tenant, kind, &req.digest)
                     .await
                     .map_err(|e| {
                         rmcp::ErrorData::new(rmcp::model::ErrorCode(0), e.to_string(), None)
@@ -456,6 +519,7 @@ impl ArkheMcp {
             None
         };
         let payload = serde_json::json!({
+            "tenant_id": verified_tenant,
             "envelope": envelope,
             "object": object,
         });

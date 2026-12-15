@@ -119,45 +119,61 @@ function extractTailwindColorsForTheme(
   theme: ThemeMode,
   bridgeCss: string,
   designTokensCss: string,
-  uiTokensCss: string | null,
-): ResolvedThemeTokens {
-  // Layer 1 & 2 from @arkhe/ui/theme.css (imported first in index.css)
-  const uiRootVars = uiTokensCss
-    ? extractAllMatchingBlocks(uiTokensCss, /:root\s*\{([^}]*)\}/g)
-    : {};
-  const uiLightVars = uiTokensCss
-    ? extractAllMatchingBlocks(uiTokensCss, /\[data-theme=['"]light['"]\]\s*\{([^}]*)\}/g)
-    : {};
+): {
+  colors: Record<string, string>;
+  lightColors: Record<string, string>;
+  darkVars: Record<string, string>;
+  lightVars: Record<string, string>;
+  bridgeLightVars: Record<string, string>;
+  bridgeDarkVars: Record<string, string>;
+  bridgeCssRaw: string;
+} {
+  const designLightMatch = designTokensCss.match(/:root\s*\{([^}]*)\}/);
+  const designLightVars = designLightMatch ? extractCssVars(designLightMatch[1]) : {};
+  const designDarkMatch = designTokensCss.match(/\[data-theme=['"]dark['"]\]\s*\{([^}]*)\}/);
+  const designDarkVars = designDarkMatch ? extractCssVars(designDarkMatch[1]) : {};
 
-  // Layer 2 from @arkhe/design-system/tokens.css (imported by arkhe-bridge.css)
-  const dsLightVars = extractAllMatchingBlocks(designTokensCss, /:root\s*\{([^}]*)\}/g);
-  const dsDarkVars = extractAllMatchingBlocks(
-    designTokensCss,
-    /\[data-theme=['"]dark['"]\]\s*\{([^}]*)\}/g,
-  );
+  const bridgeLightMatch = bridgeCss.match(/:root\s*\{([^}]*)\}/);
+  const bridgeLightVars = bridgeLightMatch ? extractCssVars(bridgeLightMatch[1]) : {};
+  const bridgeDarkMatch = bridgeCss.match(/\[data-theme=['"]dark['"]\]\s*\{([^}]*)\}/);
+  const bridgeDarkVars = bridgeDarkMatch ? extractCssVars(bridgeDarkMatch[1]) : {};
+  const themeBlockMatch = bridgeCss.match(/@theme\s+inline\s*\{([^}]*)\}/);
+  const themeVars = themeBlockMatch ? extractCssVars(themeBlockMatch[1]) : {};
 
-  // @theme inline mappings from arkhe-bridge.css
-  const themeVars = extractAllMatchingBlocks(bridgeCss, /@theme\s+inline\s*\{([^}]*)\}/g);
+  const lightVars = { ...designLightVars, ...bridgeLightVars, ...themeVars };
+  const darkVars = { ...designDarkVars, ...bridgeDarkVars, ...themeVars };
 
-  // Cascade order: @arkhe/ui/theme.css -> @arkhe/design-system/tokens.css -> arkhe-bridge.css
-  const allVars: Record<string, string> =
-    theme === 'dark'
-      ? { ...uiRootVars, ...dsLightVars, ...dsDarkVars, ...themeVars }
-      : { ...uiRootVars, ...uiLightVars, ...dsLightVars, ...themeVars };
-
-  const colors: Record<string, string> = {};
-  for (const [key, rawValue] of Object.entries(themeVars)) {
-    if (!key.startsWith('--color-')) continue;
-    const resolved = resolveCssColor(rawValue, allVars);
-    if (/^#[0-9a-fA-F]{6}$/.test(resolved)) {
-      colors[key.slice('--color-'.length)] = resolved;
+  const resolveColors = (vars: Record<string, string>): Record<string, string> => {
+    const resolvedMap: Record<string, string> = {};
+    for (const [key, rawValue] of Object.entries(themeVars)) {
+      if (!key.startsWith('--color-')) continue;
+      const resolved = resolveCssColor(rawValue, vars);
+      if (/^#[0-9a-fA-F]{6}$/.test(resolved)) {
+        resolvedMap[key.slice('--color-'.length)] = resolved;
+      }
     }
-  }
-  return { colors, vars: allVars };
+    return resolvedMap;
+  };
+
+  return {
+    colors: resolveColors(darkVars),
+    lightColors: resolveColors(lightVars),
+    darkVars,
+    lightVars,
+    bridgeLightVars,
+    bridgeDarkVars,
+    bridgeCssRaw: bridgeCss,
+  };
 }
 
 async function loadThemeTokens(): Promise<{
-  themes: Record<ThemeMode, ResolvedThemeTokens>;
+  colors: Record<string, string>;
+  lightColors: Record<string, string>;
+  darkVars: Record<string, string>;
+  lightVars: Record<string, string>;
+  bridgeLightVars: Record<string, string>;
+  bridgeDarkVars: Record<string, string>;
+  bridgeCssRaw: string;
   indexCssRaw: string;
 }> {
   const fsModuleName: string = 'node:fs';
@@ -240,25 +256,97 @@ describe('WCAG 2.2 border token, text contrast, and focus indicator contrast', (
     },
   );
 
-  it.each<ThemeMode>(['dark', 'light'])(
-    'meets >= 3:1 non-text contrast for outline-interactive and outline on container surfaces in [data-theme="%s"]',
-    async (theme) => {
-      const { themes } = await loadThemeTokens();
-      const { colors } = themes[theme];
-      const surfaces = [
-        colors['surface-container-low'],
-        colors['surface-container'],
-        colors['surface-container-high'],
-      ];
+  it('keeps @arkhe/design-system/tokens.css as the sole external import in arkhe-bridge.css', async () => {
+    const { bridgeCssRaw } = await loadThemeTokens();
+    const imports = [...bridgeCssRaw.matchAll(/@import\s+['"]([^'"]+)['"]\s*;/g)].map((m) => m[1]);
+    expect(imports).toEqual(['@arkhe/design-system/tokens.css']);
+    expect(imports).not.toContain('@arkhe/ui/theme.css');
+  });
 
-      expect(colors['outline-interactive']).toBeDefined();
-      expect(colors.outline).toBeDefined();
-      for (const surface of surfaces) {
-        expect(contrastRatio(colors['outline-interactive'], surface)).toBeGreaterThanOrEqual(3);
-        expect(contrastRatio(colors.outline, surface)).toBeGreaterThanOrEqual(3);
-      }
-    },
-  );
+  it('meets >= 4.5:1 text contrast and >= 3:1 focus-ring contrast in both light and dark blocks of arkhe-bridge.css', async () => {
+    const {
+      colors,
+      lightColors,
+      bridgeLightVars,
+      bridgeDarkVars,
+      lightVars,
+      darkVars,
+      indexCssRaw,
+    } = await loadThemeTokens();
+
+    const requiredLocalVars = [
+      '--solana-secondary-accent',
+      '--solana-tertiary-accent',
+      '--solana-warning',
+      '--solana-warning-soft',
+      '--solana-warning-border',
+      '--focus-ring',
+      '--brand-strong',
+      '--control',
+      '--border-default',
+      '--border-strong',
+      '--border-control',
+    ];
+
+    for (const token of requiredLocalVars) {
+      expect(bridgeLightVars[token], `missing ${token} in :root`).toBeDefined();
+      expect(bridgeDarkVars[token], `missing ${token} in [data-theme='dark']`).toBeDefined();
+    }
+
+    const lightSurfaces = [
+      lightColors['surface-container-low'],
+      lightColors['surface-container'],
+      lightColors['surface-container-high'],
+    ];
+    const darkSurfaces = [
+      colors['surface-container-low'],
+      colors['surface-container'],
+      colors['surface-container-high'],
+    ];
+
+    for (const surface of lightSurfaces) {
+      expect(contrastRatio(lightColors['secondary-fixed'], surface)).toBeGreaterThanOrEqual(4.5);
+      expect(contrastRatio(lightColors.tertiary, surface)).toBeGreaterThanOrEqual(4.5);
+      expect(contrastRatio(lightColors['solana-warning'], surface)).toBeGreaterThanOrEqual(4.5);
+      expect(
+        contrastRatio(resolveCssColor(bridgeLightVars['--focus-ring'], lightVars), surface),
+      ).toBeGreaterThanOrEqual(3);
+      expect(
+        contrastRatio(resolveCssColor(bridgeLightVars['--border-control'], lightVars), surface),
+      ).toBeGreaterThanOrEqual(3);
+    }
+    expect(
+      contrastRatio(lightColors['solana-warning'], lightColors['solana-warning-soft']),
+    ).toBeGreaterThanOrEqual(4.5);
+
+    for (const surface of darkSurfaces) {
+      expect(contrastRatio(colors['secondary-fixed'], surface)).toBeGreaterThanOrEqual(4.5);
+      expect(contrastRatio(colors.tertiary, surface)).toBeGreaterThanOrEqual(4.5);
+      expect(contrastRatio(colors['solana-warning'], surface)).toBeGreaterThanOrEqual(4.5);
+      expect(
+        contrastRatio(resolveCssColor(bridgeDarkVars['--focus-ring'], darkVars), surface),
+      ).toBeGreaterThanOrEqual(3);
+      expect(
+        contrastRatio(resolveCssColor(bridgeDarkVars['--border-control'], darkVars), surface),
+      ).toBeGreaterThanOrEqual(3);
+    }
+    expect(
+      contrastRatio(colors['solana-warning'], colors['solana-warning-soft']),
+    ).toBeGreaterThanOrEqual(4.5);
+
+    expect(indexCssRaw).toContain(
+      'outline: 2px solid var(--focus-ring, var(--arkhe-focus-ring)) !important;',
+    );
+    expect(indexCssRaw).toContain('outline-offset: 2px !important;');
+    expect(indexCssRaw).toMatch(/\[data-slot=['"]theme-toggle['"]\]/);
+  });
+
+  it('uses >= 3:1 border colors for wallet adapter modal overrides in index.css', async () => {
+    const { colors, darkVars, indexCssRaw } = await loadThemeTokens();
+    const modalWrapperMatch = indexCssRaw.match(/\.wallet-adapter-modal-wrapper\s*\{[^}]*\}/);
+    const modalButtonMatch = indexCssRaw.match(
+      /\.wallet-adapter-modal-list\s+\.wallet-adapter-button\s*\{[^}]*\}/,
+    );
 
   it.each<ThemeMode>(['dark', 'light'])(
     'meets >= 3:1 contrast for --focus-ring, primary, and tertiary focus rings in [data-theme="%s"]',
@@ -429,7 +517,7 @@ describe('Component and page accessibility integration', () => {
     expect(html).toContain('border-outline-interactive');
   });
 
-  it('RoyaltiesSolanaBlinks associates explicit labels and renders focus:ring-2 via getFormControlClassName on all inputs including Ed25519 voucher fields', () => {
+  it('RoyaltiesSolanaBlinks associates explicit labels and upgraded control borders and focus rings on all inputs including Ed25519 voucher fields', () => {
     const html = renderToStaticMarkup(
       <MemoryRouter>
         <RoyaltiesSolanaBlinks />
@@ -453,6 +541,19 @@ describe('Component and page accessibility integration', () => {
       expect(inputMatch![0]).toContain('focus:ring-2');
       expect(inputMatch![0]).toContain('focus:ring-primary');
       expect(inputMatch![0]).toContain('border-outline-interactive');
+    }
+
+    for (const voucherId of [
+      'voucher-authority',
+      'voucher-expiry-slot',
+      'voucher-settlement-id',
+      'voucher-signature',
+    ]) {
+      const inputMatch = html.match(new RegExp(`<input[^>]*id="${voucherId}"[^>]*>`));
+      expect(inputMatch?.[0], `missing input #${voucherId}`).toBeTruthy();
+      expect(inputMatch?.[0]).toContain('focus:ring-2');
+      expect(inputMatch?.[0]).toContain('focus:ring-primary');
+      expect(inputMatch?.[0]).toContain('border-outline-interactive');
     }
   });
 });

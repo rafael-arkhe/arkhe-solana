@@ -26,7 +26,4 @@ pub enum CctpError {
 
     #[error("solana settlement dispatch failed: {0}")]
     SolanaDispatch(String),
-
-    #[error("settlement nonce storage error: {0}")]
-    Storage(String),
 }

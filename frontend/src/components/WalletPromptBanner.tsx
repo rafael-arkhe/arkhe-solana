@@ -36,7 +36,7 @@ export function ConnectWalletBanner({ actionLabel }: ConnectWalletBannerProps) {
           <button
             type="button"
             onClick={() => setMode('demo')}
-            className="px-3.5 py-2 rounded-lg border border-warning-border bg-warning-soft hover:bg-warning/15 hover:border-warning text-warning text-xs font-medium transition-colors whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-tertiary focus-visible:ring-offset-2 focus-visible:ring-offset-surface-container"
+            className="px-3.5 py-2 rounded-lg border border-solana-warning-border bg-solana-warning-soft hover:bg-solana-warning/15 text-solana-warning text-xs font-medium transition-colors whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-tertiary focus-visible:ring-offset-2 focus-visible:ring-offset-surface-container"
           >
             Explorar Demo Offline
           </button>

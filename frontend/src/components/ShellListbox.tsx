@@ -17,6 +17,7 @@ export interface ShellListboxProps<T extends string> {
   buttonAriaLabel?: string;
   buttonClassName?: string;
   optionsClassName?: string;
+  disabled?: boolean;
   renderButton: (state: { open: boolean }) => ReactNode;
   renderOption: (
     option: ShellListboxOption<T>,
@@ -39,6 +40,7 @@ export function ShellListbox<T extends string>({
   buttonAriaLabel,
   buttonClassName,
   optionsClassName,
+  disabled = false,
   renderButton,
   renderOption,
 }: ShellListboxProps<T>) {

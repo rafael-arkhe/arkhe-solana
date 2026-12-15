@@ -99,7 +99,9 @@ export default function CreatorDashboard() {
                   </code>
                 </span>
               )}
-              {isDemo && <span className="text-warning">· Workspace Local (Demo Offline)</span>}
+              {isDemo && (
+                <span className="text-solana-warning">· Workspace Local (Demo Offline)</span>
+              )}
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2.5 shrink-0">
@@ -200,7 +202,7 @@ export default function CreatorDashboard() {
                             {displayTitle}
                           </h2>
                           {work.isDemo && (
-                            <span className="px-2 py-0.5 rounded bg-warning-soft border border-warning-border text-warning font-code-sm text-[11px] shrink-0">
+                            <span className="px-2 py-0.5 rounded bg-solana-warning-soft border border-solana-warning-border text-solana-warning font-code-sm text-[11px] shrink-0">
                               Demo Local
                             </span>
                           )}

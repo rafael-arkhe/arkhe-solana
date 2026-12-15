@@ -1,5 +1,5 @@
 use crate::error::WormholeNttError;
-use crate::types::{deterministic_ntt_nonce, NttMode, NttSettlementReceipt, VerifiedVaa};
+use crate::types::{NttMode, NttSettlementReceipt, VerifiedVaa};
 use crate::vaa::{parse_and_verify_vaa, GuardianSetProvider};
 use async_trait::async_trait;
 use base64::Engine as _;
@@ -620,7 +620,6 @@ pub struct WormholeNttRelayer {
     store: Arc<dyn VaaReplayStore>,
     guardian_sets: Arc<dyn GuardianSetProvider>,
     trusted_emitters: HashMap<u16, String>,
-    guardian_set: GuardianSet,
     min_guardian_quorum: usize,
 }
 
@@ -630,7 +629,6 @@ impl WormholeNttRelayer {
         store: Arc<dyn VaaReplayStore>,
         guardian_sets: Arc<dyn GuardianSetProvider>,
         trusted_emitters: HashMap<u16, String>,
-        guardian_set: GuardianSet,
         min_guardian_quorum: usize,
     ) -> Self {
         Self {
@@ -638,7 +636,6 @@ impl WormholeNttRelayer {
             store,
             guardian_sets,
             trusted_emitters,
-            guardian_set,
             min_guardian_quorum,
         }
     }

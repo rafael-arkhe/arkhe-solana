@@ -21,9 +21,6 @@ pub enum WormholeNttError {
     #[error("invalid guardian signature at index {guardian_index}: {reason}")]
     InvalidGuardianSignature { guardian_index: u8, reason: String },
 
-    #[error("unknown or expired guardian set {guardian_set_index}")]
-    UnknownGuardianSet { guardian_set_index: u32 },
-
     #[error("failed to synchronize guardian set {guardian_set_index}: {reason}")]
     GuardianSetSync {
         guardian_set_index: u32,
@@ -50,4 +47,7 @@ pub enum WormholeNttError {
 
     #[error("solana NTT settlement failed: {0}")]
     SolanaDispatch(String),
+
+    #[error("wormhole NTT settlement disabled: {0}")]
+    SettlementDisabled(String),
 }

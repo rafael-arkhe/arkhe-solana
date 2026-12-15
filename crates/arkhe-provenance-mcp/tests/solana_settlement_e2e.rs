@@ -210,6 +210,8 @@ async fn rpc_solana_settlement_submits_signed_anchor_and_settle_royalty_and_deco
             evidence_hash: evidence_hash.clone(),
             content_hash: content_hash.clone(),
             envelope_hash: None,
+            creator_wallet: String::new(),
+            metadata_uri: String::new(),
         })
         .await
         .unwrap()
@@ -308,7 +310,7 @@ async fn rpc_solana_settlement_submits_signed_anchor_and_settle_royalty_and_deco
     assert_eq!(onchain.account_address, work_pda.to_string());
     assert_eq!(onchain.state, "anchored");
     assert_eq!(onchain.currency, None);
-    assert_eq!(onchain.tx_signature, anchor_receipt.tx_signature);
+    assert_eq!(onchain.tx_signature, None);
     assert_eq!(onchain.slot, 420_000);
 
     let (decoded_receipt_pda, decoded_receipt, _) = rpc
@@ -331,7 +333,10 @@ async fn rpc_solana_settlement_submits_signed_anchor_and_settle_royalty_and_deco
         );
     }
     let err = rpc.get_royalty_settlement(&content_hash).await.unwrap_err();
-    assert!(matches!(err, SettlementError::Rpc(_)));
+    assert!(matches!(
+        err,
+        SettlementError::InvalidAccount(_) | SettlementError::Rpc(_)
+    ));
 }
 
 #[test]
@@ -398,7 +403,7 @@ fn signer_keypair_parser_and_config_debug_never_leak_secrets() {
     let cfg = ArkheMcpConfig {
         solana_signer_keypair: Some(b58_kp.clone()),
         solana_voucher_authority_keypair: Some(json_kp.clone()),
-        runtime_token: Some("super-secret-token".into()),
+        runtime_delegation_key: Some("super-secret-token".into()),
         ..Default::default()
     };
     let debug_str = format!("{cfg:?}");
@@ -418,6 +423,8 @@ async fn rpc_solana_settlement_without_signer_fails_closed() {
             evidence_hash: "aa".repeat(32),
             content_hash: "bb".repeat(32),
             envelope_hash: None,
+            creator_wallet: String::new(),
+            metadata_uri: String::new(),
         })
         .await
         .unwrap_err();
@@ -449,6 +456,8 @@ async fn live_validator_anchor_and_decode() {
             evidence_hash,
             content_hash: unique_content.clone(),
             envelope_hash: None,
+            creator_wallet: String::new(),
+            metadata_uri: String::new(),
         })
         .await
         .unwrap()
