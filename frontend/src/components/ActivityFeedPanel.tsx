@@ -1,15 +1,15 @@
 import {
-  Zap,
   CheckCircle2,
-  Loader2,
-  XCircle,
   ExternalLink,
+  Loader2,
+  PauseCircle,
   RefreshCw,
   RotateCcw,
-  PauseCircle,
+  XCircle,
+  Zap,
 } from 'lucide-react';
-import { useSolanaWorkspace } from '../solana/SolanaWorkspaceContext';
 import { getSolanaExplorerUrl, truncateAddress } from '../solana/config';
+import { useSolanaWorkspace } from '../solana/SolanaWorkspaceContext';
 
 function formatRelativeTime(timestamp: number): string {
   const diffSec = Math.max(0, Math.floor((Date.now() - timestamp) / 1000));
@@ -67,10 +67,7 @@ export function ActivityFeedPanel() {
           </h2>
         </div>
         {isDemo ? (
-          <span
-            className="w-2 h-2 rounded-full bg-amber-400 shrink-0"
-            title="Modo Demo Offline"
-          />
+          <span className="w-2 h-2 rounded-full bg-amber-400 shrink-0" title="Modo Demo Offline" />
         ) : (
           <span className="font-code-sm text-xs text-on-surface-variant shrink-0">
             Anchor v0.30
@@ -126,9 +123,7 @@ export function ActivityFeedPanel() {
                     {item.status === 'pending' && (
                       <Loader2 className="w-4 h-4 text-tertiary animate-spin shrink-0" />
                     )}
-                    {item.status === 'error' && (
-                      <XCircle className="w-4 h-4 text-error shrink-0" />
-                    )}
+                    {item.status === 'error' && <XCircle className="w-4 h-4 text-error shrink-0" />}
                     <span
                       className={`font-code-md text-sm font-medium truncate ${
                         item.status === 'error'
@@ -144,7 +139,9 @@ export function ActivityFeedPanel() {
                     </span>
                   </div>
                   <span className="font-code-sm text-xs tabular-nums text-on-surface-variant shrink-0">
-                    {item.isDemo ? `${formatRelativeTime(item.timestamp)} · local` : formatRelativeTime(item.timestamp)}
+                    {item.isDemo
+                      ? `${formatRelativeTime(item.timestamp)} · local`
+                      : formatRelativeTime(item.timestamp)}
                   </span>
                 </div>
 
@@ -215,7 +212,10 @@ export function ActivityFeedPanel() {
           </span>
         </div>
         {isDemo ? (
-          <PauseCircle className="w-4 h-4 text-on-surface-variant shrink-0" aria-label="RPC pausado" />
+          <PauseCircle
+            className="w-4 h-4 text-on-surface-variant shrink-0"
+            aria-label="RPC pausado"
+          />
         ) : (
           <button
             type="button"
@@ -223,7 +223,10 @@ export function ActivityFeedPanel() {
             disabled={isLoadingWorks}
             className="px-3 py-1.5 rounded-lg bg-surface-container-low border border-outline-interactive hover:border-outline text-on-surface text-xs font-medium transition-colors duration-150 flex items-center gap-1.5 shrink-0 disabled:opacity-60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-tertiary focus-visible:ring-offset-2 focus-visible:ring-offset-surface-container"
           >
-            <RefreshCw className={`w-3.5 h-3.5 ${isLoadingWorks ? 'animate-spin' : ''}`} aria-hidden="true" />
+            <RefreshCw
+              className={`w-3.5 h-3.5 ${isLoadingWorks ? 'animate-spin' : ''}`}
+              aria-hidden="true"
+            />
             <span>Atualizar Contas</span>
           </button>
         )}

@@ -1,19 +1,15 @@
+import { Disclosure, DisclosureButton, DisclosurePanel } from '@headlessui/react';
 import {
+  type ButtonHTMLAttributes,
   createContext,
   forwardRef,
+  type HTMLAttributes,
+  type ReactNode,
   useContext,
   useEffect,
   useId,
   useRef,
-  type ButtonHTMLAttributes,
-  type HTMLAttributes,
-  type ReactNode,
 } from 'react';
-import {
-  Disclosure,
-  DisclosureButton,
-  DisclosurePanel,
-} from '@headlessui/react';
 
 interface ShellDisclosureContextValue {
   open: boolean;
@@ -159,7 +155,7 @@ export function ShellDisclosureButton({
 const DisclosureNavPanel = forwardRef<HTMLElement, HTMLAttributes<HTMLElement>>(
   function DisclosureNavPanel({ id, 'aria-label': ariaLabel, ...props }, ref) {
     return <nav ref={ref} id={id} aria-label={ariaLabel} {...props} />;
-  }
+  },
 );
 
 export interface ShellDisclosurePanelProps {
