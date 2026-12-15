@@ -76,7 +76,7 @@ pub fn compute_vaa_digest(body: &[u8]) -> [u8; 32] {
 
 /// Derives the 20-byte Ethereum/Wormhole guardian address from a secp256k1 verifying key.
 pub fn ethereum_address_from_verifying_key(verifying_key: &VerifyingKey) -> [u8; 20] {
-    let uncompressed = verifying_key.to_encoded_point(false);
+    let uncompressed = verifying_key.to_sec1_point(false);
     let pubkey_bytes = &uncompressed.as_bytes()[1..]; // drop 0x04 prefix
     let hash = Keccak256::digest(pubkey_bytes);
     let mut addr = [0u8; 20];
@@ -335,9 +335,7 @@ pub fn sign_vaa(
     out.push(sig_count);
 
     for &(guardian_idx, signing_key) in guardian_signers {
-        let (sig, recovery_id) = signing_key.sign_prehash_recoverable(&digest).map_err(|e| {
-            WormholeNttError::InvalidRequest(format!("failed to sign VAA digest: {e}"))
-        })?;
+        let (sig, recovery_id) = signing_key.sign_prehash_recoverable(&digest);
         out.push(guardian_idx);
         out.extend_from_slice(&sig.to_bytes());
         out.push(recovery_id.to_byte());

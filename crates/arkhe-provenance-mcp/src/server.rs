@@ -167,7 +167,19 @@ impl ArkheMcpConfig {
                 .unwrap_or_else(|_| "phase-b-settlement-v1".into()),
             solana_rpc_url: std::env::var("ARKHE_SOLANA_RPC_URL").ok(),
             solana_program_id: std::env::var("ARKHE_SOLANA_PROGRAM_ID").ok(),
-            solana_signer_keypair: std::env::var("ARKHE_SOLANA_SIGNER_KEYPAIR").ok(),
+            solana_signer_keypair: std::env::var("ARKHE_SOLANA_SIGNER_KEYPAIR")
+                .ok()
+                .filter(|s| !s.trim().is_empty())
+                .or_else(|| {
+                    std::env::var("ARKHE_SOLANA_SIGNER_KEYPAIR_PATH")
+                        .ok()
+                        .filter(|s| !s.trim().is_empty())
+                })
+                .or_else(|| {
+                    std::env::var("ARKHE_SOLANA_SIGNER_KEYPAIR_JSON")
+                        .ok()
+                        .filter(|s| !s.trim().is_empty())
+                }),
             solana_voucher_authority_keypair: std::env::var(
                 "ARKHE_SOLANA_VOUCHER_AUTHORITY_KEYPAIR",
             )

@@ -27,6 +27,7 @@ use wormhole_ntt::{
     NttMode, NttSettlementReceipt, SolanaNttPort, StaticGuardianSetProvider, VaaReplayStore,
     VerifiedVaa, WormholeNttError, WormholeNttRelayer,
 };
+use zeroize::Zeroize;
 
 /// Deployed `arkhe-verify` Anchor program ID matching `programs/arkhe-verify/src/lib.rs`
 /// and `Anchor.toml`.
@@ -737,15 +738,21 @@ pub fn decode_anchor_account<T: BorshDeserialize>(
         )));
     }
     let mut slice = &data[8..];
-    T::deserialize(&mut slice).map_err(|e| {
+    let decoded = T::deserialize(&mut slice).map_err(|e| {
         SettlementError::Rpc(format!(
             "failed to Borsh-deserialize Anchor account {account_name}: {e}"
         ))
-    })
+    })?;
+    if !slice.iter().all(|byte| *byte == 0) {
+        return Err(SettlementError::Rpc(format!(
+            "Anchor account {account_name} contains unexpected non-zero trailing bytes"
+        )));
+    }
+    Ok(decoded)
 }
 
 /// Parses an Ed25519 Solana keypair from a JSON byte array, base58 keypair, or file path.
-/// Never echoes key material in error messages.
+/// Never echoes key material in error messages and zeroizes intermediate secret buffers.
 pub fn parse_signer_keypair(raw: &str) -> Result<SigningKey, SettlementError> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
@@ -754,7 +761,7 @@ pub fn parse_signer_keypair(raw: &str) -> Result<SigningKey, SettlementError> {
         ));
     }
 
-    let content = if !trimmed.starts_with('[') && Path::new(trimmed).exists() {
+    let mut content = if !trimmed.starts_with('[') && Path::new(trimmed).exists() {
         std::fs::read_to_string(trimmed).map_err(|_| {
             SettlementError::InvalidConfig("failed to read Solana signer keypair file".into())
         })?
@@ -762,42 +769,50 @@ pub fn parse_signer_keypair(raw: &str) -> Result<SigningKey, SettlementError> {
         trimmed.to_owned()
     };
 
-    let content = content.trim();
-    let bytes: Vec<u8> = if content.starts_with('[') {
-        serde_json::from_str(content).map_err(|_| {
-            SettlementError::InvalidConfig(
-                "invalid JSON byte array for Solana signer keypair".into(),
-            )
-        })?
-    } else {
-        bs58::decode(content).into_vec().map_err(|_| {
-            SettlementError::InvalidConfig("invalid base58 Solana signer keypair".into())
-        })?
+    let parse_result: Result<Vec<u8>, SettlementError> = {
+        let content_trimmed = content.trim();
+        if content_trimmed.starts_with('[') {
+            serde_json::from_str(content_trimmed).map_err(|_| {
+                SettlementError::InvalidConfig(
+                    "invalid JSON byte array for Solana signer keypair".into(),
+                )
+            })
+        } else {
+            bs58::decode(content_trimmed).into_vec().map_err(|_| {
+                SettlementError::InvalidConfig("invalid base58 Solana signer keypair".into())
+            })
+        }
     };
+    content.zeroize();
+    let mut bytes = parse_result?;
 
-    match bytes.len() {
+    let result = match bytes.len() {
         32 => {
-            let secret: [u8; 32] = bytes.try_into().map_err(|_| {
-                SettlementError::InvalidConfig("invalid 32-byte Ed25519 seed".into())
-            })?;
-            Ok(SigningKey::from_bytes(&secret))
+            let mut secret = [0u8; 32];
+            secret.copy_from_slice(&bytes);
+            let signing_key = SigningKey::from_bytes(&secret);
+            secret.zeroize();
+            Ok(signing_key)
         }
         64 => {
-            let secret: [u8; 32] = bytes[..32].try_into().map_err(|_| {
-                SettlementError::InvalidConfig("invalid 64-byte Ed25519 keypair".into())
-            })?;
+            let mut secret = [0u8; 32];
+            secret.copy_from_slice(&bytes[..32]);
             let signing_key = SigningKey::from_bytes(&secret);
+            secret.zeroize();
             if signing_key.verifying_key().as_bytes() != &bytes[32..64] {
-                return Err(SettlementError::InvalidConfig(
+                Err(SettlementError::InvalidConfig(
                     "Solana keypair public key does not match secret seed".into(),
-                ));
+                ))
+            } else {
+                Ok(signing_key)
             }
-            Ok(signing_key)
         }
         _ => Err(SettlementError::InvalidConfig(
             "Solana signer keypair must be 32 or 64 bytes".into(),
         )),
-    }
+    };
+    bytes.zeroize();
+    result
 }
 
 /// Compiles, signs, and serializes a single-signer legacy Solana transaction.
