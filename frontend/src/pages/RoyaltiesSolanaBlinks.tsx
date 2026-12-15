@@ -295,29 +295,21 @@ export default function RoyaltiesSolanaBlinks() {
                 Voucher Ed25519 Assinado pela Autoridade Arkhe
               </p>
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-                <div className="sm:col-span-2 space-y-1.5">
-                  <label
-                    htmlFor="voucher-authority"
-                    className="block text-xs font-medium text-on-surface-variant"
-                  >
-                    Autoridade do Checkpoint (Chave Pública Solana)
-                  </label>
+                <FormField
+                  id="voucher-authority"
+                  label="Autoridade do Checkpoint (Chave Pública Solana)"
+                  className="sm:col-span-2"
+                >
                   <input
                     id="voucher-authority"
                     type="text"
                     value={voucherAuthorityInput}
                     onChange={(e) => setVoucherAuthorityInput(e.target.value)}
                     placeholder="Chave pública configurada em MmrRootCheckpoint..."
-                    className="w-full bg-surface-container border border-outline-variant rounded-lg px-3.5 py-2.5 text-sm font-code-sm text-on-surface placeholder:text-outline focus:outline-none focus:border-primary"
+                    className={getFormControlClassName('primary', 'w-full px-3.5 py-2.5 font-code-sm')}
                   />
-                </div>
-                <div className="space-y-1.5">
-                  <label
-                    htmlFor="voucher-expiry-slot"
-                    className="block text-xs font-medium text-on-surface-variant"
-                  >
-                    Slot de Expiração
-                  </label>
+                </FormField>
+                <FormField id="voucher-expiry-slot" label="Slot de Expiração">
                   <input
                     id="voucher-expiry-slot"
                     type="text"
@@ -325,42 +317,39 @@ export default function RoyaltiesSolanaBlinks() {
                     value={expirySlotInput}
                     onChange={(e) => setExpirySlotInput(e.target.value)}
                     placeholder="295000000"
-                    className="w-full bg-surface-container border border-outline-variant rounded-lg px-3.5 py-2.5 text-sm font-code-sm text-on-surface tabular-nums placeholder:text-outline focus:outline-none focus:border-primary"
+                    className={getFormControlClassName(
+                      'primary',
+                      'w-full px-3.5 py-2.5 font-code-sm tabular-nums'
+                    )}
                   />
-                </div>
+                </FormField>
               </div>
-              <div className="space-y-1.5">
-                <label
-                  htmlFor="voucher-settlement-id"
-                  className="block text-xs font-medium text-on-surface-variant"
-                >
-                  ID da Liquidação (64 caracteres hexadecimais — uso único)
-                </label>
+              <FormField
+                id="voucher-settlement-id"
+                label="ID da Liquidação (64 caracteres hexadecimais — uso único)"
+              >
                 <input
                   id="voucher-settlement-id"
                   type="text"
                   value={settlementIdInput}
                   onChange={(e) => setSettlementIdInput(e.target.value)}
                   placeholder="0123456789abcdef..."
-                  className="w-full bg-surface-container border border-outline-variant rounded-lg px-3.5 py-2.5 text-sm font-code-sm text-on-surface placeholder:text-outline focus:outline-none focus:border-primary"
+                  className={getFormControlClassName('primary', 'w-full px-3.5 py-2.5 font-code-sm')}
                 />
-              </div>
-              <div className="space-y-1.5">
-                <label
-                  htmlFor="voucher-signature"
-                  className="block text-xs font-medium text-on-surface-variant"
-                >
-                  Assinatura Ed25519 do Voucher (128 caracteres hexadecimais)
-                </label>
+              </FormField>
+              <FormField
+                id="voucher-signature"
+                label="Assinatura Ed25519 do Voucher (128 caracteres hexadecimais)"
+              >
                 <input
                   id="voucher-signature"
                   type="text"
                   value={voucherSignatureInput}
                   onChange={(e) => setVoucherSignatureInput(e.target.value)}
                   placeholder="Assinatura Ed25519 de 64 bytes em hexadecimal..."
-                  className="w-full bg-surface-container border border-outline-variant rounded-lg px-3.5 py-2.5 text-sm font-code-sm text-on-surface placeholder:text-outline focus:outline-none focus:border-primary"
+                  className={getFormControlClassName('primary', 'w-full px-3.5 py-2.5 font-code-sm')}
                 />
-              </div>
+              </FormField>
             </div>
           )}
 

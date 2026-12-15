@@ -40,17 +40,17 @@
 
   --color-secondary: var(--arkhe-pass);
   --color-secondary-container: #00ec91;
-  --color-secondary-fixed: #56ffa8;
-  --color-secondary-fixed-dim: #00e38b;
+  --color-secondary-fixed: var(--arkhe-pass);
+  --color-secondary-fixed-dim: var(--arkhe-pass);
   --color-on-secondary: #00391f;
   --color-on-secondary-container: #00653b;
   --color-on-secondary-fixed: #002110;
   --color-on-secondary-fixed-variant: #00522f;
 
-  --color-tertiary: #00dbe9;
-  --color-tertiary-container: #00838c;
+  --color-tertiary: var(--arkhe-tertiary);
+  --color-tertiary-container: var(--arkhe-tertiary-container);
   --color-tertiary-fixed: #7df4ff;
-  --color-tertiary-fixed-dim: #00dbe9;
+  --color-tertiary-fixed-dim: var(--arkhe-tertiary);
   --color-on-tertiary: #00363a;
   --color-on-tertiary-container: #ffffff;
   --color-on-tertiary-fixed: #002022;

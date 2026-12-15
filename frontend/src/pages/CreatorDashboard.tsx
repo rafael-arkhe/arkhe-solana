@@ -98,7 +98,7 @@ export default function CreatorDashboard() {
                 </span>
               )}
               {isDemo && (
-                <span className="text-amber-300">· Workspace Local (Demo Offline)</span>
+                <span className="text-warning">· Workspace Local (Demo Offline)</span>
               )}
             </p>
           </div>
@@ -195,7 +195,7 @@ export default function CreatorDashboard() {
                             {displayTitle}
                           </h2>
                           {work.isDemo && (
-                            <span className="px-2 py-0.5 rounded bg-amber-500/15 border border-amber-400/35 text-amber-300 font-code-sm text-[11px] shrink-0">
+                            <span className="px-2 py-0.5 rounded bg-warning-soft border border-warning-border text-warning font-code-sm text-[11px] shrink-0">
                               Demo Local
                             </span>
                           )}

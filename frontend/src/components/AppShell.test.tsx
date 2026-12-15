@@ -8,7 +8,10 @@ import { AppShell } from './AppShell';
 import { getNetworkOptions, type SolanaNetworkId } from '../solana/config';
 
 const mockSetNetwork = vi.fn();
+const mockSetMode = vi.fn();
+const mockResetDemoWorkspace = vi.fn();
 let currentNetwork: SolanaNetworkId = 'devnet';
+let currentMode: 'live' | 'demo' = 'live';
 
 vi.mock('@solana/wallet-adapter-react', () => ({
   useWallet: () => ({
@@ -29,6 +32,12 @@ vi.mock('../solana/SolanaWorkspaceContext', () => ({
   useSolanaWorkspace: () => {
     const options = getNetworkOptions();
     return {
+      mode: currentMode,
+      setMode: (next: 'live' | 'demo') => {
+        currentMode = next;
+        mockSetMode(next);
+      },
+      resetDemoWorkspace: mockResetDemoWorkspace,
       network: currentNetwork,
       networkOption: options[currentNetwork],
       setNetwork: (next: SolanaNetworkId) => {
@@ -80,7 +89,10 @@ function StatefulAppShellHarness({ initialEntries = ['/creator'] }: { initialEnt
 describe('AppShell accessibility', () => {
   beforeEach(() => {
     currentNetwork = 'devnet';
+    currentMode = 'live';
     mockSetNetwork.mockReset();
+    mockSetMode.mockReset();
+    mockResetDemoWorkspace.mockReset();
     if (typeof globalThis.ResizeObserver === 'undefined') {
       globalThis.ResizeObserver = class ResizeObserver {
         observe() {}
@@ -205,5 +217,23 @@ describe('AppShell accessibility', () => {
       expect(screen.queryByRole('navigation', { name: 'Navegação Mobile' })).toBeNull();
     });
     expect(screen.getByRole('heading', { name: 'Página de Royalties' })).toBeTruthy();
+  });
+
+  it('disables the network ShellListbox trigger programmatically in Demo mode and blocks Enter/Space activation', async () => {
+    currentMode = 'demo';
+    const user = userEvent.setup();
+    render(<StatefulAppShellHarness />);
+
+    const trigger = screen.getByRole('button', { name: /Solana Devnet/i }) as HTMLButtonElement;
+    expect(trigger.disabled).toBe(true);
+    expect(trigger.hasAttribute('disabled')).toBe(true);
+    expect(trigger.className).not.toContain('pointer-events-none');
+
+    trigger.focus();
+    await user.keyboard('{Enter}');
+    expect(screen.queryByRole('listbox')).toBeNull();
+
+    await user.keyboard(' ');
+    expect(screen.queryByRole('listbox')).toBeNull();
   });
 });
