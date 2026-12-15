@@ -223,23 +223,13 @@ async fn relayer_verifies_vaa_and_prevents_replay_and_tampering() {
     ));
     assert_eq!(solana.calls.load(Ordering::SeqCst), 0);
 
-    // Valid VAA succeeds
-    let receipt = relayer
+    // Valid cryptographically signed VAA fails closed with SettlementDisabled until Phase 2
+    let disabled = relayer
         .relay_vaa(&vaa, &payload.work_id, &payload.provenance_hash)
         .await
-        .expect("valid VAA must settle");
-    assert_eq!(receipt.sequence, 77);
-    assert_eq!(solana.calls.load(Ordering::SeqCst), 1);
-
-    // Replaying VAA fails idempotently
-    let replay = relayer
-        .relay_vaa(&vaa, &payload.work_id, &payload.provenance_hash)
-        .await;
-    assert!(matches!(
-        replay,
-        Err(WormholeNttError::VaaAlreadyConsumed { .. })
-    ));
-    assert_eq!(solana.calls.load(Ordering::SeqCst), 1);
+        .unwrap_err();
+    assert!(matches!(disabled, WormholeNttError::SettlementDisabled(_)));
+    assert_eq!(solana.calls.load(Ordering::SeqCst), 0);
 
     // Synthetic unsigned VAA rejected before Solana dispatch
     let synthetic = encode_vaa(&params, &payload).unwrap();
@@ -248,7 +238,7 @@ async fn relayer_verifies_vaa_and_prevents_replay_and_tampering() {
         .await
         .unwrap_err();
     assert!(matches!(err, WormholeNttError::InvalidSignature { .. }));
-    assert_eq!(solana.calls.load(Ordering::SeqCst), 1);
+    assert_eq!(solana.calls.load(Ordering::SeqCst), 0);
 }
 
 async fn temporary_postgres() -> (PostgreSQL, PgPool) {
@@ -322,22 +312,45 @@ async fn postgres_vaa_store_prevents_replay_across_instances_and_recovers_stale_
         .collect();
     let vaa = sign_vaa(&params, &payload, &signers).unwrap();
 
-    // Relayer A settles the VAA
-    let receipt = relayer_a
+    // Phase 1 guardrail: relayer_a fails closed before Solana dispatch
+    let disabled = relayer_a
         .relay_vaa(&vaa, &payload.work_id, &payload.provenance_hash)
         .await
-        .expect("first relay must succeed");
-    assert_eq!(solana.calls.load(Ordering::SeqCst), 1);
+        .unwrap_err();
+    assert!(matches!(disabled, WormholeNttError::SettlementDisabled(_)));
+    assert_eq!(solana.calls.load(Ordering::SeqCst), 0);
 
-    // Relayer B (separate store instance / restart) rejects duplicate and reads persisted receipt
-    let dup = relayer_b
-        .relay_vaa(&vaa, &payload.work_id, &payload.provenance_hash)
-        .await;
+    // Store A reserves and persists a settled VAA receipt
+    let vaa_hash = hex::encode(compute_vaa_digest(&vaa));
+    store_a
+        .try_reserve(&vaa_hash)
+        .await
+        .expect("first reservation must succeed");
+    let receipt = wormhole_ntt::NttSettlementReceipt {
+        deterministic_nonce: "ntt-nonce-101".into(),
+        vaa_hash: vaa_hash.clone(),
+        work_id: payload.work_id.clone(),
+        provenance_hash: payload.provenance_hash.clone(),
+        emitter_chain: WormholeChainId::Ethereum.id(),
+        emitter_address: hex::encode(emitter_bytes()),
+        sequence: 101,
+        amount_minor_units: payload.amount_minor_units,
+        recipient: payload.recipient.clone(),
+        mode: payload.mode,
+        solana_tx_signature: "sol_ntt_sig_101_persisted".into(),
+        settled_at: chrono::Utc::now(),
+    };
+    store_a
+        .record(receipt.clone())
+        .await
+        .expect("recording receipt must succeed");
+
+    // Store B (separate instance / restart) rejects duplicate and reads persisted receipt
+    let dup = store_b.try_reserve(&vaa_hash).await;
     assert!(matches!(
         dup,
         Err(WormholeNttError::VaaAlreadyConsumed { .. })
     ));
-    assert_eq!(solana.calls.load(Ordering::SeqCst), 1);
 
     let persisted = relayer_b
         .get_receipt(&receipt.vaa_hash)

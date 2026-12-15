@@ -54,7 +54,7 @@ export function ActivityFeedPanel() {
   };
 
   const healthDotClass = isDemo
-    ? 'bg-amber-400'
+    ? 'bg-solana-warning'
     : telemetry.status === 'online'
       ? 'bg-secondary-fixed'
       : telemetry.status === 'error'
@@ -83,7 +83,10 @@ export function ActivityFeedPanel() {
           </h2>
         </div>
         {isDemo ? (
-          <span className="w-2 h-2 rounded-full bg-amber-400 shrink-0" title="Modo Demo Offline" />
+          <span
+            className="w-2 h-2 rounded-full bg-solana-warning shrink-0"
+            title="Modo Demo Offline"
+          />
         ) : (
           showTechnicalDetails && (
             <span className="font-code-sm text-xs text-on-surface-variant shrink-0">
@@ -128,7 +131,7 @@ export function ActivityFeedPanel() {
                     {item.status === 'confirmed' && (
                       <CheckCircle2
                         className={`w-4 h-4 shrink-0 ${
-                          item.isDemo ? 'text-amber-300' : 'text-secondary-fixed'
+                          item.isDemo ? 'text-solana-warning' : 'text-secondary-fixed'
                         }`}
                         aria-hidden="true"
                       />

@@ -1,6 +1,6 @@
 use arkhe_provenance_mcp::{
-    build_router, ArkheMcp, ArkheMcpConfig, JwtAuthConfig, JwtAuthenticator, JwtKeySource,
-    SCOPE_RUNTIME_EVIDENCE_READ,
+    build_router, runtime_client::verify_delegated_runtime_token, ArkheMcp, ArkheMcpConfig,
+    JwtAuthConfig, JwtAuthenticator, JwtKeySource, SCOPE_RUNTIME_EVIDENCE_READ,
 };
 use axum::{
     extract::Path,
@@ -9,6 +9,7 @@ use axum::{
     Json, Router,
 };
 use base64::Engine;
+use chrono::Utc;
 use jsonwebtoken::{encode, Algorithm, EncodingKey, Header};
 use postgresql_embedded::{PostgreSQL, SettingsBuilder, VersionReq};
 use reqwest::Client;
@@ -145,7 +146,7 @@ async fn temporary_postgres() -> anyhow::Result<(Option<PostgreSQL>, PgPool)> {
     .execute(&pool)
     .await?;
     sqlx::raw_sql(include_str!(
-        "../../../database/migrations/005_works_tenant_binding.sql"
+        "../../../database/migrations/005_tenant_rls.sql"
     ))
     .execute(&pool)
     .await?;
@@ -163,11 +164,18 @@ async fn start_mock_runtime_server() -> (String, Arc<AtomicUsize>, tokio::task::
             let hits = Arc::clone(&hits_clone);
             async move {
                 hits.fetch_add(1, Ordering::SeqCst);
-                let auth = headers
+                let bearer = headers
                     .get("authorization")
                     .and_then(|v| v.to_str().ok())
+                    .and_then(|v| v.strip_prefix("Bearer "))
                     .unwrap_or("");
-                if auth != format!("Bearer {TEST_RUNTIME_SECRET}") {
+                if verify_delegated_runtime_token(
+                    bearer,
+                    TEST_RUNTIME_SECRET.as_bytes(),
+                    Utc::now().timestamp(),
+                )
+                .is_err()
+                {
                     return (StatusCode::UNAUTHORIZED, Json(json!({ "error": "denied" })));
                 }
                 (
@@ -359,14 +367,10 @@ async fn mcp_enforces_jwt_auth_tenant_isolation_and_runtime_evidence_scope() -> 
     assert_eq!(tenant_b_initial_usage, 1);
 
     let mcp_config = ArkheMcpConfig {
-        sol_price_usd: None,
-        verify_cost_usd: None,
-        royalty_lookup_cost_usd: None,
         price_book_version: "phase-a-free-v1".into(),
-        solana_rpc_url: None,
-        solana_program_id: None,
         runtime_url: Some(runtime_url),
-        runtime_token: Some(TEST_RUNTIME_SECRET.into()),
+        runtime_delegation_key: Some(TEST_RUNTIME_SECRET.into()),
+        ..Default::default()
     };
     let mcp = ArkheMcp::new(
         pool.clone(),

@@ -12,10 +12,12 @@ export interface ShellListboxProps<T extends string> {
   value: T;
   onChange: (value: T) => void;
   options: ReadonlyArray<ShellListboxOption<T>>;
+  disabled?: boolean;
   ariaLabel: string;
   buttonAriaLabel?: string;
   buttonClassName?: string;
   optionsClassName?: string;
+  disabled?: boolean;
   renderButton: (state: { open: boolean }) => ReactNode;
   renderOption: (
     option: ShellListboxOption<T>,
@@ -33,20 +35,24 @@ export function ShellListbox<T extends string>({
   value,
   onChange,
   options,
+  disabled = false,
   ariaLabel,
   buttonAriaLabel,
   buttonClassName,
   optionsClassName,
+  disabled = false,
   renderButton,
   renderOption,
 }: ShellListboxProps<T>) {
   return (
-    <Listbox value={value} onChange={onChange} as="div" className="relative">
+    <Listbox value={value} onChange={onChange} disabled={disabled} as="div" className="relative">
       {({ open }) => (
         <>
           <ListboxButton
+            disabled={disabled}
             aria-label={buttonAriaLabel}
             onKeyDown={(event) => {
+              if (disabled) return;
               if (!open && event.key === 'Enter') {
                 event.preventDefault();
                 event.currentTarget.click();

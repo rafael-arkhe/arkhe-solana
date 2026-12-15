@@ -52,6 +52,27 @@
     "type": "error"
   },
   {
+    "inputs": [],
+    "name": "CctpMetadataMismatch",
+    "type": "error"
+  },
+  {
+    "inputs": [
+      {
+        "internalType": "bytes32",
+        "name": "expectedWorkId",
+        "type": "bytes32"
+      },
+      {
+        "internalType": "bytes32",
+        "name": "expectedProvenanceHash",
+        "type": "bytes32"
+      }
+    ],
+    "name": "CctpProvenanceMismatch",
+    "type": "error"
+  },
+  {
     "inputs": [
       {
         "internalType": "uint64",
@@ -159,6 +180,26 @@
   },
   {
     "inputs": [],
+    "name": "InvalidCctpHookData",
+    "type": "error"
+  },
+  {
+    "inputs": [],
+    "name": "InvalidCctpMessage",
+    "type": "error"
+  },
+  {
+    "inputs": [],
+    "name": "InvalidCctpHookData",
+    "type": "error"
+  },
+  {
+    "inputs": [],
+    "name": "InvalidCctpMessage",
+    "type": "error"
+  },
+  {
+    "inputs": [],
     "name": "InvalidClientNonce",
     "type": "error"
   },
@@ -208,6 +249,22 @@
   {
     "inputs": [],
     "name": "InvalidWorkId",
+    "type": "error"
+  },
+  {
+    "inputs": [
+      {
+        "internalType": "bytes32",
+        "name": "expectedWorkId",
+        "type": "bytes32"
+      },
+      {
+        "internalType": "bytes32",
+        "name": "expectedProvenanceHash",
+        "type": "bytes32"
+      }
+    ],
+    "name": "ProvenanceMetadataMismatch",
     "type": "error"
   },
   {
@@ -904,6 +961,35 @@
     "inputs": [
       {
         "internalType": "bytes32",
+        "name": "workId",
+        "type": "bytes32"
+      },
+      {
+        "internalType": "bytes32",
+        "name": "provenanceHash",
+        "type": "bytes32"
+      },
+      {
+        "internalType": "bytes32",
+        "name": "splitsHash",
+        "type": "bytes32"
+      }
+    ],
+    "name": "encodeCctpHookData",
+    "outputs": [
+      {
+        "internalType": "bytes",
+        "name": "",
+        "type": "bytes"
+      }
+    ],
+    "stateMutability": "pure",
+    "type": "function"
+  },
+  {
+    "inputs": [
+      {
+        "internalType": "bytes32",
         "name": "role",
         "type": "bytes32"
       }
@@ -1026,6 +1112,40 @@
       }
     ],
     "stateMutability": "view",
+    "type": "function"
+  },
+  {
+    "inputs": [
+      {
+        "internalType": "bytes",
+        "name": "cctpMessage",
+        "type": "bytes"
+      }
+    ],
+    "name": "parseCctpV2Message",
+    "outputs": [
+      {
+        "internalType": "uint32",
+        "name": "sourceDomain",
+        "type": "uint32"
+      },
+      {
+        "internalType": "bytes32",
+        "name": "sourceNonce",
+        "type": "bytes32"
+      },
+      {
+        "internalType": "bytes32",
+        "name": "workId",
+        "type": "bytes32"
+      },
+      {
+        "internalType": "bytes32",
+        "name": "provenanceHash",
+        "type": "bytes32"
+      }
+    ],
+    "stateMutability": "pure",
     "type": "function"
   },
   {
