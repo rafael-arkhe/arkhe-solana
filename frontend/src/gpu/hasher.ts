@@ -1,7 +1,7 @@
 export interface HashResult {
-    hash: Uint8Array;
-    timeMs: number;
-    backend: string;
+  hash: Uint8Array;
+  timeMs: number;
+  backend: string;
 }
 
 /**
@@ -11,8 +11,8 @@ export interface HashResult {
  * when their underlying backend is unavailable.
  */
 export interface Blake3Hasher {
-    readonly backend: string;
-    hash(data: Uint8Array): Promise<Uint8Array>;
+  readonly backend: string;
+  hash(data: Uint8Array): Promise<Uint8Array>;
 }
 
 export type Hasher = Blake3Hasher;

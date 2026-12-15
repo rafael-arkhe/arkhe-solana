@@ -123,6 +123,11 @@ interface SolanaWorkspaceProviderProps {
   children: ReactNode;
 }
 
+interface SolanaWorkspaceProviderInnerProps extends SolanaWorkspaceProviderProps {
+  routerLocation?: Location;
+  routerNavigate?: NavigateFunction;
+}
+
 const PAUSED_TELEMETRY: RpcTelemetry = {
   slot: null,
   latencyMs: null,
@@ -130,11 +135,6 @@ const PAUSED_TELEMETRY: RpcTelemetry = {
   lastUpdated: null,
   error: null,
 };
-
-interface SolanaWorkspaceProviderInnerProps extends SolanaWorkspaceProviderProps {
-  routerLocation?: Location;
-  routerNavigate?: NavigateFunction;
-}
 
 function SolanaWorkspaceProviderInner({
   network,
@@ -148,13 +148,10 @@ function SolanaWorkspaceProviderInner({
 
   // Resolve initial mode: explicit ?mode=demo|live overrides sessionStorage; bare routes inherit session mode.
   const [mode, setModeState] = useState<WorkspaceMode>(() => {
-    const search =
-      routerLocation !== undefined
-        ? routerLocation.search
-        : typeof window !== 'undefined'
-          ? window.location.search
-          : '';
-    return resolveWorkspaceMode(search);
+    if (routerLocation) {
+      return resolveWorkspaceMode(routerLocation.search);
+    }
+    return typeof window !== 'undefined' ? resolveWorkspaceMode(window.location.search) : 'live';
   });
 
   const networkOption = useMemo(() => getNetworkOptions()[network], [network]);
@@ -231,8 +228,9 @@ function SolanaWorkspaceProviderInner({
 
   // Keep workspace mode synchronized with router location search changes.
   useEffect(() => {
-    if (!routerLocation) return;
-    syncModeFromSearch(routerLocation.search);
+    if (routerLocation) {
+      syncModeFromSearch(routerLocation.search);
+    }
   }, [routerLocation, syncModeFromSearch]);
 
   // Keep workspace mode synchronized with browser history navigation (back/forward).

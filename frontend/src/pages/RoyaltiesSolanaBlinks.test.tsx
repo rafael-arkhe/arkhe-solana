@@ -1,8 +1,9 @@
 // @vitest-environment jsdom
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+import { PublicKey } from '@solana/web3.js';
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { PublicKey } from '@solana/web3.js';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import RoyaltiesSolanaBlinks from './RoyaltiesSolanaBlinks';
 
 const CHECKPOINT_AUTHORITY = new PublicKey(new Uint8Array(32).fill(5)).toBase58();
@@ -17,7 +18,7 @@ const CURRENT_SLOT = 532_876_487;
 const mockExecuteAnchorTransaction = vi.fn();
 const mockSettleDemoRoyalty = vi.fn();
 
-let mockWorkspaceState = {
+const mockWorkspaceState = {
   mode: 'live' as 'live' | 'demo',
   works: [
     {
@@ -106,10 +107,10 @@ describe('RoyaltiesSolanaBlinks guided 3-step settlement stepper', () => {
     // Navigate back to Step 1 and verify entered data is preserved
     await user.click(screen.getByRole('button', { name: 'Voltar' }));
     expect((screen.getByLabelText(/Identificador da Obra/i) as HTMLInputElement).value).toBe(
-      RECORD_HASH
+      RECORD_HASH,
     );
     expect((screen.getByLabelText(/Destinatário do Royalty/i) as HTMLInputElement).value).toBe(
-      RECIPIENT_KEY
+      RECIPIENT_KEY,
     );
 
     // Return to Step 2 and paste a valid voucher JSON
