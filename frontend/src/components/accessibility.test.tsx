@@ -1,16 +1,16 @@
-import { describe, expect, it, vi } from 'vitest';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { MemoryRouter } from 'react-router-dom';
-import { StatusBanner } from './StatusBanner';
+import { describe, expect, it, vi } from 'vitest';
+import ProvenanceWormgraph from '../pages/ProvenanceWormgraph';
+import RoyaltiesSolanaBlinks from '../pages/RoyaltiesSolanaBlinks';
+import WorkRegistrationC2Pa from '../pages/WorkRegistrationC2Pa';
+import HashBenchmarkUI from '../ui/components/HashBenchmarkUI';
+import { ActivityFeedPanel } from './ActivityFeedPanel';
 import { FileDropzone } from './FileDropzone';
 import { FormField } from './FormField';
 import { getFormControlClassName } from './formStyles';
+import { StatusBanner } from './StatusBanner';
 import { ConnectWalletBanner, RpcErrorBanner } from './WalletPromptBanner';
-import { ActivityFeedPanel } from './ActivityFeedPanel';
-import HashBenchmarkUI from '../ui/components/HashBenchmarkUI';
-import ProvenanceWormgraph from '../pages/ProvenanceWormgraph';
-import WorkRegistrationC2Pa from '../pages/WorkRegistrationC2Pa';
-import RoyaltiesSolanaBlinks from '../pages/RoyaltiesSolanaBlinks';
 
 vi.mock('@solana/wallet-adapter-react', () => ({
   useWallet: () => ({
@@ -119,10 +119,12 @@ function extractTailwindColorsForTheme(
   theme: ThemeMode,
   bridgeCss: string,
   designTokensCss: string,
-  uiTokensCss: string | null
+  uiTokensCss: string | null,
 ): ResolvedThemeTokens {
   // Layer 1 & 2 from @arkhe/ui/theme.css (imported first in index.css)
-  const uiRootVars = uiTokensCss ? extractAllMatchingBlocks(uiTokensCss, /:root\s*\{([^}]*)\}/g) : {};
+  const uiRootVars = uiTokensCss
+    ? extractAllMatchingBlocks(uiTokensCss, /:root\s*\{([^}]*)\}/g)
+    : {};
   const uiLightVars = uiTokensCss
     ? extractAllMatchingBlocks(uiTokensCss, /\[data-theme=['"]light['"]\]\s*\{([^}]*)\}/g)
     : {};
@@ -131,7 +133,7 @@ function extractTailwindColorsForTheme(
   const dsLightVars = extractAllMatchingBlocks(designTokensCss, /:root\s*\{([^}]*)\}/g);
   const dsDarkVars = extractAllMatchingBlocks(
     designTokensCss,
-    /\[data-theme=['"]dark['"]\]\s*\{([^}]*)\}/g
+    /\[data-theme=['"]dark['"]\]\s*\{([^}]*)\}/g,
   );
 
   // @theme inline mappings from arkhe-bridge.css
@@ -165,13 +167,16 @@ async function loadThemeTokens(): Promise<{
   const bridgeCss = readFileSync(new URL('../tokens/arkhe-bridge.css', import.meta.url), 'utf-8');
   const designTokensCss = readFileSync(
     new URL('../../node_modules/@arkhe/design-system/styles/tokens.css', import.meta.url),
-    'utf-8'
+    'utf-8',
   );
   const indexCssRaw = readFileSync(new URL('../index.css', import.meta.url), 'utf-8');
 
   const importsArkheUiTheme = /@import\s+['"]@arkhe\/ui\/theme\.css['"]\s*;/.test(indexCssRaw);
   const uiTokensCss = importsArkheUiTheme
-    ? readFileSync(new URL('../../node_modules/@arkhe/ui/dist/tokens.css', import.meta.url), 'utf-8')
+    ? readFileSync(
+        new URL('../../node_modules/@arkhe/ui/dist/tokens.css', import.meta.url),
+        'utf-8',
+      )
     : null;
 
   return {
@@ -188,7 +193,7 @@ describe('WCAG 2.2 border token, text contrast, and focus indicator contrast', (
     const { indexCssRaw } = await loadThemeTokens();
     const uiThemeImportIdx = indexCssRaw.search(/@import\s+['"]@arkhe\/ui\/theme\.css['"]\s*;/);
     const bridgeImportIdx = indexCssRaw.search(
-      /@import\s+['"]\.\/tokens\/arkhe-bridge\.css['"]\s*;/
+      /@import\s+['"]\.\/tokens\/arkhe-bridge\.css['"]\s*;/,
     );
 
     expect(uiThemeImportIdx).toBeGreaterThan(-1);
@@ -213,26 +218,26 @@ describe('WCAG 2.2 border token, text contrast, and focus indicator contrast', (
         'error',
       ]) {
         expect(colors[token], `Missing token --color-${token} in ${theme}`).toMatch(
-          /^#[0-9a-fA-F]{6}$/
+          /^#[0-9a-fA-F]{6}$/,
         );
         for (const surface of baseSurfaces) {
           expect(
             contrastRatio(colors[token], surface),
-            `Expected ${token} (${colors[token]}) on ${surface} in ${theme} >= 4.5:1`
+            `Expected ${token} (${colors[token]}) on ${surface} in ${theme} >= 4.5:1`,
           ).toBeGreaterThanOrEqual(4.5);
         }
       }
 
       // Active navigation links render text-tertiary on surface-container-high
-      expect(contrastRatio(colors.tertiary, colors['surface-container-high'])).toBeGreaterThanOrEqual(
-        4.5
-      );
+      expect(
+        contrastRatio(colors.tertiary, colors['surface-container-high']),
+      ).toBeGreaterThanOrEqual(4.5);
 
       // Demo warning pill/banner renders text-warning on bg-warning-soft
       expect(colors['warning-soft']).toMatch(/^#[0-9a-fA-F]{6}$/);
       expect(colors['warning-border']).toMatch(/^#[0-9a-fA-F]{6}$/);
       expect(contrastRatio(colors.warning, colors['warning-soft'])).toBeGreaterThanOrEqual(4.5);
-    }
+    },
   );
 
   it.each<ThemeMode>(['dark', 'light'])(
@@ -252,7 +257,7 @@ describe('WCAG 2.2 border token, text contrast, and focus indicator contrast', (
         expect(contrastRatio(colors['outline-interactive'], surface)).toBeGreaterThanOrEqual(3);
         expect(contrastRatio(colors.outline, surface)).toBeGreaterThanOrEqual(3);
       }
-    }
+    },
   );
 
   it.each<ThemeMode>(['dark', 'light'])(
@@ -271,7 +276,7 @@ describe('WCAG 2.2 border token, text contrast, and focus indicator contrast', (
         expect(contrastRatio(colors.tertiary, surface)).toBeGreaterThanOrEqual(3);
         expect(contrastRatio(colors.primary, surface)).toBeGreaterThanOrEqual(3);
       }
-    }
+    },
   );
 
   it.each<ThemeMode>(['dark', 'light'])(
@@ -281,7 +286,7 @@ describe('WCAG 2.2 border token, text contrast, and focus indicator contrast', (
       const { colors, vars } = themes[theme];
       const modalWrapperMatch = indexCssRaw.match(/\.wallet-adapter-modal-wrapper\s*\{[^}]*\}/);
       const modalButtonMatch = indexCssRaw.match(
-        /\.wallet-adapter-modal-list\s+\.wallet-adapter-button\s*\{[^}]*\}/
+        /\.wallet-adapter-modal-list\s+\.wallet-adapter-button\s*\{[^}]*\}/,
       );
 
       expect(modalWrapperMatch?.[0]).toBeTruthy();
@@ -294,33 +299,37 @@ describe('WCAG 2.2 border token, text contrast, and focus indicator contrast', (
         .match(/border:\s*1px solid ([^;!]+?)(?:\s*!important)?;/)?.[1]
         ?.trim();
 
-      const wrapperBorderHex = wrapperBorderRaw ? resolveCssColor(wrapperBorderRaw, vars) : undefined;
+      const wrapperBorderHex = wrapperBorderRaw
+        ? resolveCssColor(wrapperBorderRaw, vars)
+        : undefined;
       const buttonBorderHex = buttonBorderRaw ? resolveCssColor(buttonBorderRaw, vars) : undefined;
 
       expect(wrapperBorderHex).toMatch(/^#[0-9a-fA-F]{6}$/);
       expect(buttonBorderHex).toMatch(/^#[0-9a-fA-F]{6}$/);
-      expect(contrastRatio(wrapperBorderHex!, colors['surface-container-low'])).toBeGreaterThanOrEqual(
-        3
+      expect(
+        contrastRatio(wrapperBorderHex!, colors['surface-container-low']),
+      ).toBeGreaterThanOrEqual(3);
+      expect(contrastRatio(buttonBorderHex!, colors['surface-container'])).toBeGreaterThanOrEqual(
+        3,
       );
-      expect(contrastRatio(buttonBorderHex!, colors['surface-container'])).toBeGreaterThanOrEqual(3);
-      expect(contrastRatio(buttonBorderHex!, colors['surface-container-high'])).toBeGreaterThanOrEqual(
-        3
-      );
-    }
+      expect(
+        contrastRatio(buttonBorderHex!, colors['surface-container-high']),
+      ).toBeGreaterThanOrEqual(3);
+    },
   );
 });
 
 describe('Accessible shared primitives', () => {
   it('StatusBanner maps error to role="alert" and status/success/info to role="status" with aria-live="polite"', () => {
     const errorHtml = renderToStaticMarkup(
-      <StatusBanner variant="error">Erro de validação</StatusBanner>
+      <StatusBanner variant="error">Erro de validação</StatusBanner>,
     );
     expect(errorHtml).toContain('role="alert"');
     expect(errorHtml).not.toContain('aria-live="polite"');
 
     for (const variant of ['success', 'status', 'info'] as const) {
       const html = renderToStaticMarkup(
-        <StatusBanner variant={variant}>Operação concluída</StatusBanner>
+        <StatusBanner variant={variant}>Operação concluída</StatusBanner>,
       );
       expect(html).toContain('role="status"');
       expect(html).toContain('aria-live="polite"');
@@ -334,7 +343,7 @@ describe('Accessible shared primitives', () => {
         onChange={() => {}}
         title="Selecionar arquivo"
         description="Apenas hash local"
-      />
+      />,
     );
 
     expect(html).toContain('for="test-file-input"');
@@ -350,7 +359,7 @@ describe('Accessible shared primitives', () => {
     const html = renderToStaticMarkup(
       <FormField id="sample-field" label="Campo de teste">
         <input id="sample-field" type="text" className={getFormControlClassName('tertiary')} />
-      </FormField>
+      </FormField>,
     );
 
     expect(html).toContain('<label for="sample-field"');
@@ -364,13 +373,13 @@ describe('Accessible shared primitives', () => {
 describe('Component and page accessibility integration', () => {
   it('WalletPromptBanner uses status and alert roles appropriately', () => {
     const connectHtml = renderToStaticMarkup(
-      <ConnectWalletBanner actionLabel="assinar transações" />
+      <ConnectWalletBanner actionLabel="assinar transações" />,
     );
     expect(connectHtml).toContain('role="status"');
     expect(connectHtml).toContain('aria-live="polite"');
 
     const errorHtml = renderToStaticMarkup(
-      <RpcErrorBanner message="Timeout RPC" onRetry={() => {}} />
+      <RpcErrorBanner message="Timeout RPC" onRetry={() => {}} />,
     );
     expect(errorHtml).toContain('role="alert"');
   });
@@ -395,7 +404,7 @@ describe('Component and page accessibility integration', () => {
     const html = renderToStaticMarkup(
       <MemoryRouter>
         <ProvenanceWormgraph />
-      </MemoryRouter>
+      </MemoryRouter>,
     );
 
     for (const id of ['wormgraph-lookup', 'verify-hash', 'verify-root', 'verify-proof']) {
@@ -409,7 +418,7 @@ describe('Component and page accessibility integration', () => {
     const html = renderToStaticMarkup(
       <MemoryRouter>
         <WorkRegistrationC2Pa />
-      </MemoryRouter>
+      </MemoryRouter>,
     );
 
     for (const id of ['c2pa-file-upload', 'payload-text', 'metadata-uri']) {
@@ -424,7 +433,7 @@ describe('Component and page accessibility integration', () => {
     const html = renderToStaticMarkup(
       <MemoryRouter>
         <RoyaltiesSolanaBlinks />
-      </MemoryRouter>
+      </MemoryRouter>,
     );
 
     const allInputIds = [

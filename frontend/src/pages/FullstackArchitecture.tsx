@@ -1,16 +1,8 @@
+import { ArrowRight, Code2, Cpu, Database, RefreshCw, Server, Shield } from 'lucide-react';
 import { Link } from 'react-router-dom';
-import {
-  Server,
-  Cpu,
-  Shield,
-  Database,
-  Code2,
-  ArrowRight,
-  RefreshCw,
-} from 'lucide-react';
-import { IDL, formatIdlType } from '../anchor/arkhe_verify';
-import { useSolanaWorkspace } from '../solana/SolanaWorkspaceContext';
+import { formatIdlType, IDL } from '../anchor/arkhe_verify';
 import { RpcErrorBanner } from '../components/WalletPromptBanner';
+import { useSolanaWorkspace } from '../solana/SolanaWorkspaceContext';
 
 export default function FullstackArchitecture() {
   const { mode, networkOption, programId, telemetry, refreshTelemetry } = useSolanaWorkspace();
@@ -130,10 +122,7 @@ export default function FullstackArchitecture() {
                 <div className="text-xs text-on-surface-variant">
                   <span className="text-outline">Contas: </span>
                   {ix.accounts.map((a) => (
-                    <code
-                      key={a.name}
-                      className="font-code-sm text-[11px] text-on-surface mr-2"
-                    >
+                    <code key={a.name} className="font-code-sm text-[11px] text-on-surface mr-2">
                       {a.name}
                       {a.isSigner ? '(signer)' : ''}
                       {a.isMut ? '(mut)' : ''}
@@ -143,10 +132,7 @@ export default function FullstackArchitecture() {
                 <div className="text-xs text-on-surface-variant">
                   <span className="text-outline">Args: </span>
                   {ix.args.map((arg) => (
-                    <code
-                      key={arg.name}
-                      className="font-code-sm text-[11px] text-primary mr-2"
-                    >
+                    <code key={arg.name} className="font-code-sm text-[11px] text-primary mr-2">
                       {arg.name}: {formatIdlType(arg.type)}
                     </code>
                   ))}

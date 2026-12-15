@@ -1,5 +1,5 @@
-import type { ChangeEventHandler } from 'react';
 import { Upload } from 'lucide-react';
+import type { ChangeEventHandler } from 'react';
 
 export interface FileDropzoneProps {
   id: string;

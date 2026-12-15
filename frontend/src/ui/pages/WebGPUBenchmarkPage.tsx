@@ -1,9 +1,9 @@
+import { AlertTriangle, ArrowLeft, CheckCircle2, Cpu } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { Cpu, CheckCircle2, AlertTriangle, ArrowLeft } from 'lucide-react';
-import HashBenchmarkUI from '../components/HashBenchmarkUI';
 import { detectBackend } from '../../gpu/backend';
 import { disposeWebGPUHasher } from '../../gpu/hash';
+import HashBenchmarkUI from '../components/HashBenchmarkUI';
 
 export default function WebGPUBenchmarkPage() {
   const [backend, setBackend] = useState<string>('detectando...');
