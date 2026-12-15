@@ -8,9 +8,8 @@ const indexHtml = readFileSync(resolve(frontendRoot, 'index.html'), 'utf-8');
 const prototypeHtml = readFileSync(resolve(frontendRoot, 'prototipo', 'registrar.html'), 'utf-8');
 const indexCss = readFileSync(resolve(frontendRoot, 'src', 'index.css'), 'utf-8');
 const mainTsx = readFileSync(resolve(frontendRoot, 'src', 'main.tsx'), 'utf-8');
-const bridgeCss = readFileSync(resolve(frontendRoot, 'src', 'tokens', 'arkhe-bridge.css'), 'utf-8');
-const designTokensCss = readFileSync(
-  resolve(frontendRoot, 'node_modules', '@arkhe', 'design-system', 'styles', 'tokens.css'),
+const tokensCss = readFileSync(
+  resolve(frontendRoot, 'node_modules', '@arkhe', 'tokens', 'dist', 'tailwind-v4.css'),
   'utf-8',
 );
 const packageJson = JSON.parse(readFileSync(resolve(frontendRoot, 'package.json'), 'utf-8')) as {
@@ -58,21 +57,17 @@ describe('arkhe-solana frontend offline assets, typography, and CSP guardrails',
   });
 
   it('maps Tailwind body font tokens to bundled Inter with system fallbacks rather than Geist', () => {
-    expect(bridgeCss).not.toMatch(/\bGeist\b/);
-    expect(designTokensCss).not.toMatch(/\bGeist\b/);
-
-    const fontSansMatch = designTokensCss.match(/--arkhe-font-sans\s*:\s*([^;]+);/);
-    expect(fontSansMatch?.[1]).toBeTruthy();
-    const fontSansStack = fontSansMatch![1];
-    expect(fontSansStack).toMatch(/\bInter\b/);
-    expect(fontSansStack).toMatch(/\bsystem-ui\b/);
-    expect(fontSansStack).toMatch(/-apple-system/);
-    expect(fontSansStack).toMatch(/\bsans-serif\b/);
-
+    expect(indexCss).not.toMatch(/\bGeist\b/);
+    expect(tokensCss).not.toMatch(/\bGeist\b/);
+    expect(indexCss).toMatch(/@import\s+["']@fontsource-variable\/inter["'];/);
+    expect(indexCss).toMatch(/@import\s+["']@arkhe\/tokens\/tailwind-v4\.css["'];/);
     for (const token of ['body-sm', 'body-md', 'body-lg']) {
       const pattern = new RegExp(`--font-${token}\\s*:\\s*var\\(--arkhe-font-sans\\);`);
-      expect(bridgeCss).toMatch(pattern);
+      expect(indexCss).toMatch(pattern);
     }
+    expect(tokensCss).toMatch(
+      /--font-sans\s*:\s*[^;]*"Inter Variable"[^;]*"Inter"[^;]*system-ui[^;]*-apple-system[^;]*sans-serif/,
+    );
   });
 
   it('configures strict Content-Security-Policy headers in vercel.json', () => {
@@ -88,7 +83,6 @@ describe('arkhe-solana frontend offline assets, typography, and CSP guardrails',
     expect(csp).not.toMatch(
       /fonts\.googleapis\.com|fonts\.gstatic\.com|vitals\.vercel-insights\.com/i,
     );
-
     const directives = parseCsp(csp);
     expect(directives.get('default-src')).toEqual(["'self'"]);
     expect(directives.get('font-src')).toEqual(["'self'"]);

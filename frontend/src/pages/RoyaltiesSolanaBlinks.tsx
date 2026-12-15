@@ -761,7 +761,7 @@ export default function RoyaltiesSolanaBlinks({
 
                 {/* Dashed Upload & Paste Dropzone */}
                 <section
-                  aria-label={t('royalties.step2Heading')}
+                  aria-label={t('royalties.loadJsonButton')}
                   onDragOver={handleDropzoneDragOver}
                   onDragLeave={handleDropzoneDragLeave}
                   onDrop={(e) => void handleDropzoneDrop(e)}
