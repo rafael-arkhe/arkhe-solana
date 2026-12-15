@@ -1,4 +1,4 @@
-@import '@arkhe/design-system/tokens.css';
+@import "@arkhe/design-system/tokens.css";
 
 /* Thin CSS bridge: maps @arkhe/design-system semantic tokens into Tailwind v4 @theme inline
  * for arkhe-solana/frontend. Every declared font family (Inter, Space Grotesk, JetBrains Mono)
@@ -62,21 +62,21 @@
 
   /* Typography — aligned with bundled offline fonts and @arkhe/design-system stacks */
   --font-sans: var(--arkhe-font-sans);
-  --font-mono: 'JetBrains Mono', var(--arkhe-font-mono);
+  --font-mono: "JetBrains Mono", var(--arkhe-font-mono);
   --font-body-sm: var(--arkhe-font-sans);
   --font-body-md: var(--arkhe-font-sans);
   --font-body-lg: var(--arkhe-font-sans);
-  --font-display-lg: 'Space Grotesk', var(--arkhe-font-display);
-  --font-display-lg-mobile: 'Space Grotesk', var(--arkhe-font-display);
-  --font-headline-sm: 'Space Grotesk', var(--arkhe-font-display);
-  --font-headline-md: 'Space Grotesk', var(--arkhe-font-display);
-  --font-headline-lg: 'Space Grotesk', var(--arkhe-font-display);
-  --font-headline-lg-mobile: 'Space Grotesk', var(--arkhe-font-display);
-  --font-label-sm: 'JetBrains Mono', var(--arkhe-font-mono);
-  --font-label-md: 'JetBrains Mono', var(--arkhe-font-mono);
-  --font-code-sm: 'JetBrains Mono', var(--arkhe-font-mono);
-  --font-code-md: 'JetBrains Mono', var(--arkhe-font-mono);
-  --font-code-lg: 'JetBrains Mono', var(--arkhe-font-mono);
+  --font-display-lg: "Space Grotesk", var(--arkhe-font-display);
+  --font-display-lg-mobile: "Space Grotesk", var(--arkhe-font-display);
+  --font-headline-sm: "Space Grotesk", var(--arkhe-font-display);
+  --font-headline-md: "Space Grotesk", var(--arkhe-font-display);
+  --font-headline-lg: "Space Grotesk", var(--arkhe-font-display);
+  --font-headline-lg-mobile: "Space Grotesk", var(--arkhe-font-display);
+  --font-label-sm: "JetBrains Mono", var(--arkhe-font-mono);
+  --font-label-md: "JetBrains Mono", var(--arkhe-font-mono);
+  --font-code-sm: "JetBrains Mono", var(--arkhe-font-mono);
+  --font-code-md: "JetBrains Mono", var(--arkhe-font-mono);
+  --font-code-lg: "JetBrains Mono", var(--arkhe-font-mono);
 
   /* Type scale */
   --text-label-md: 0.75rem;
