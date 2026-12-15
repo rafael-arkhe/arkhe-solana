@@ -1,7 +1,7 @@
-import { useId, useState } from 'react';
 import { Loader2, Play } from 'lucide-react';
-import { computeHash } from '../../gpu/hash';
+import { useId, useState } from 'react';
 import { StatusBanner } from '../../components/StatusBanner';
+import { computeHash } from '../../gpu/hash';
 
 interface BenchmarkRow {
   backend: string;
@@ -73,9 +73,7 @@ export default function HashBenchmarkUI() {
           <label htmlFor={dataSizeId} className="font-medium text-on-surface-variant">
             Tamanho dos Dados
           </label>
-          <span className="font-code-sm tabular-nums text-tertiary">
-            {dataSizeMb} MB
-          </span>
+          <span className="font-code-sm tabular-nums text-tertiary">{dataSizeMb} MB</span>
         </div>
         <input
           id={dataSizeId}
@@ -163,8 +161,11 @@ export default function HashBenchmarkUI() {
               </tr>
             </thead>
             <tbody className="divide-y divide-outline-variant/40">
-              {results.map((r, i) => (
-                <tr key={i} className="hover:bg-surface-container/50">
+              {results.map((r) => (
+                <tr
+                  key={`${r.backend}-${r.sizeMb}-${r.timeMs}`}
+                  className="hover:bg-surface-container/50"
+                >
                   <td className="px-4 py-3 whitespace-nowrap font-code-sm uppercase text-on-surface">
                     {r.backend}
                   </td>

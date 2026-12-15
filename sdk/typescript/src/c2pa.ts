@@ -31,6 +31,12 @@ export function verify_c2pa_manifest(data, format) {
     } finally {
         wasm.__wbindgen_free(deferred4_0, deferred4_1, 1);
     }
+    deferred4_0 = ptr3;
+    deferred4_1 = len3;
+    return getStringFromWasm0(ptr3, len3);
+  } finally {
+    wasm.__wbindgen_free(deferred4_0, deferred4_1, 1);
+  }
 }
 function __wbg_get_imports() {
     const import0 = {
@@ -79,18 +85,18 @@ function __wbg_get_imports() {
 }
 
 function addToExternrefTable0(obj) {
-    const idx = wasm.__externref_table_alloc();
-    wasm.__wbindgen_externrefs.set(idx, obj);
-    return idx;
+  const idx = wasm.__externref_table_alloc();
+  wasm.__wbindgen_externrefs.set(idx, obj);
+  return idx;
 }
 
 function getArrayU8FromWasm0(ptr, len) {
-    ptr = ptr >>> 0;
-    return getUint8ArrayMemory0().subarray(ptr / 1, ptr / 1 + len);
+  ptr = ptr >>> 0;
+  return getUint8ArrayMemory0().subarray(ptr / 1, ptr / 1 + len);
 }
 
 function getStringFromWasm0(ptr, len) {
-    return decodeText(ptr >>> 0, len);
+  return decodeText(ptr >>> 0, len);
 }
 
 let cachedUint8ArrayMemory0 = null;
@@ -105,19 +111,19 @@ function getUint8ArrayMemory0() {
 }
 
 function handleError(f, args) {
-    try {
-        return f.apply(this, args);
-    } catch (e) {
-        const idx = addToExternrefTable0(e);
-        wasm.__wbindgen_exn_store(idx);
-    }
+  try {
+    return f.apply(this, args);
+  } catch (e) {
+    const idx = addToExternrefTable0(e);
+    wasm.__wbindgen_exn_store(idx);
+  }
 }
 
 function passArray8ToWasm0(arg, malloc) {
-    const ptr = malloc(arg.length * 1, 1) >>> 0;
-    getUint8ArrayMemory0().set(arg, ptr / 1);
-    WASM_VECTOR_LEN = arg.length;
-    return ptr;
+  const ptr = malloc(arg.length * 1, 1) >>> 0;
+  getUint8ArrayMemory0().set(arg, ptr / 1);
+  WASM_VECTOR_LEN = arg.length;
+  return ptr;
 }
 
 function passStringToWasm0(arg, malloc, realloc) {
@@ -131,12 +137,12 @@ function passStringToWasm0(arg, malloc, realloc) {
         return ptr;
     }
 
-    let len = arg.length;
-    let ptr = malloc(len, 1) >>> 0;
+  let len = arg.length;
+  let ptr = malloc(len, 1) >>> 0;
 
-    const mem = getUint8ArrayMemory0();
+  const mem = getUint8ArrayMemory0();
 
-    let offset = 0;
+  let offset = 0;
 
     for (; offset < len; offset++) {
         const code = arg.charCodeAt(offset);
@@ -151,18 +157,18 @@ function passStringToWasm0(arg, malloc, realloc) {
         const view = getUint8ArrayMemory0().subarray(ptr + offset, ptr + len);
         const ret = cachedTextEncoder.encodeInto(arg, view);
 
-        offset += ret.written;
-        ptr = realloc(ptr, len, offset, 1) >>> 0;
-    }
+    offset += ret.written;
+    ptr = realloc(ptr, len, offset, 1) >>> 0;
+  }
 
-    WASM_VECTOR_LEN = offset;
-    return ptr;
+  WASM_VECTOR_LEN = offset;
+  return ptr;
 }
 
 function takeFromExternrefTable0(idx) {
-    const value = wasm.__wbindgen_externrefs.get(idx);
-    wasm.__externref_table_dealloc(idx);
-    return value;
+  const value = wasm.__wbindgen_externrefs.get(idx);
+  wasm.__externref_table_dealloc(idx);
+  return value;
 }
 
 let cachedTextDecoder = new TextDecoder("utf-8", {
@@ -198,18 +204,19 @@ if (!("encodeInto" in cachedTextEncoder)) {
             written: buf.length,
         };
     };
+  };
 }
 
 let WASM_VECTOR_LEN = 0;
 
 let wasmModule, wasmInstance, wasm;
 function __wbg_finalize_init(instance, module) {
-    wasmInstance = instance;
-    wasm = instance.exports;
-    wasmModule = module;
-    cachedUint8ArrayMemory0 = null;
-    wasm.__wbindgen_start();
-    return wasm;
+  wasmInstance = instance;
+  wasm = instance.exports;
+  wasmModule = module;
+  cachedUint8ArrayMemory0 = null;
+  wasm.__wbindgen_start();
+  return wasm;
 }
 
 async function __wbg_load(module, imports) {
@@ -245,11 +252,21 @@ async function __wbg_load(module, imports) {
     } else {
         const instance = await WebAssembly.instantiate(module, imports);
 
-        if (instance instanceof WebAssembly.Instance) {
-            return { instance, module };
+    if (typeof WebAssembly.instantiateStreaming === 'function') {
+      try {
+        return await WebAssembly.instantiateStreaming(module, imports);
+      } catch (e) {
+        const validResponse = expectedResponseType(module.type);
+
+        if (validResponse && module.headers.get('Content-Type') !== 'application/wasm') {
+          console.warn(
+            '`WebAssembly.instantiateStreaming` failed because your server does not serve Wasm with `application/wasm` MIME type. Falling back to `WebAssembly.instantiate` which is slower. Original error:\n',
+            e,
+          );
         } else {
-            return instance;
+          throw e;
         }
+      }
     }
 
     function expectedResponseType(type) {
@@ -261,6 +278,8 @@ async function __wbg_load(module, imports) {
         }
         return false;
     }
+    return false;
+  }
 }
 
 function initSync(module) {
@@ -280,12 +299,18 @@ function initSync(module) {
     if (!(module instanceof WebAssembly.Module)) {
         module = new WebAssembly.Module(module);
     }
-    const instance = new WebAssembly.Instance(module, imports);
-    return __wbg_finalize_init(instance, module);
+  }
+
+  const imports = __wbg_get_imports();
+  if (!(module instanceof WebAssembly.Module)) {
+    module = new WebAssembly.Module(module);
+  }
+  const instance = new WebAssembly.Instance(module, imports);
+  return __wbg_finalize_init(instance, module);
 }
 
 async function __wbg_init(module_or_path) {
-    if (wasm !== undefined) return wasm;
+  if (wasm !== undefined) return wasm;
 
     if (module_or_path !== undefined) {
         if (Object.getPrototypeOf(module_or_path) === Object.prototype) {
@@ -296,6 +321,7 @@ async function __wbg_init(module_or_path) {
             );
         }
     }
+  }
 
     if (module_or_path === undefined) {
         module_or_path = new URL("arkhe_c2pa_verify_bg.wasm", import.meta.url);
@@ -315,7 +341,7 @@ async function __wbg_init(module_or_path) {
         imports,
     );
 
-    return __wbg_finalize_init(instance, module);
+  return __wbg_finalize_init(instance, module);
 }
 
-export { initSync, __wbg_init as default };
+export { __wbg_init as default, initSync };

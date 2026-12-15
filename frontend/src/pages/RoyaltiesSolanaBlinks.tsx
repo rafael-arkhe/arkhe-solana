@@ -1,41 +1,15 @@
-import {
-  useEffect,
-  useMemo,
-  useRef,
-  useState,
-  type ChangeEvent,
-  type ClipboardEvent,
-  type DragEvent,
-  type FormEvent,
-} from 'react';
 import { useWallet } from '@solana/wallet-adapter-react';
 import { LAMPORTS_PER_SOL, PublicKey } from '@solana/web3.js';
-import {
-  AlertTriangle,
-  Check,
-  CheckCircle2,
-  ChevronDown,
-  ChevronUp,
-  Clock,
-  Loader2,
-  Send,
-  ShieldCheck,
-  UploadCloud,
-  XCircle,
-} from 'lucide-react';
+import { Banknote, Coins, Loader2, Send, ShieldAlert } from 'lucide-react';
+import { type FormEvent, useState } from 'react';
 import { buildSettleRoyaltyTx } from '../anchor/client';
-import { hexToBytes, truncateAddress } from '../solana/config';
-import { useSolanaWorkspace } from '../solana/SolanaWorkspaceContext';
-import {
-  parseSettlementVoucherJson,
-  validateSettlementVoucher,
-} from '../solana/settlementVoucher';
-import { useSolanaCopy } from '../i18n/solanaCopy';
 import { ActivityFeedPanel } from '../components/ActivityFeedPanel';
-import { ConnectWalletBanner } from '../components/WalletPromptBanner';
 import { FormField } from '../components/FormField';
 import { getFormControlClassName } from '../components/formStyles';
 import { StatusBanner } from '../components/StatusBanner';
+import { ConnectWalletBanner } from '../components/WalletPromptBanner';
+import { hexToBytes, truncateAddress } from '../solana/config';
+import { useSolanaWorkspace } from '../solana/SolanaWorkspaceContext';
 
 type SettlementStep = 1 | 2 | 3;
 
@@ -139,13 +113,13 @@ export default function RoyaltiesSolanaBlinks() {
     try {
       recordHash = hexToBytes(recordHashInput);
       if (recordHash.length !== 32) {
-        return { ok: false, error: t('royalties.errorRecordHashLength') };
+        throw new Error(
+          'O resumo BLAKE3 da obra deve conter exatamente 32 bytes (64 caracteres hexadecimais).',
+        );
       }
     } catch (err) {
-      return {
-        ok: false,
-        error: err instanceof Error ? err.message : t('royalties.errorRecordHashInvalid'),
-      };
+      setFormError(err instanceof Error ? err.message : 'Resumo BLAKE3 da obra inválido.');
+      return;
     }
 
     let recipient: PublicKey;
@@ -233,90 +207,45 @@ export default function RoyaltiesSolanaBlinks() {
     }
   };
 
-  const handleDropzonePaste = (event: ClipboardEvent<HTMLDivElement>) => {
-    const text = event.clipboardData.getData('text/plain');
-    if (text) {
-      event.preventDefault();
-      setVoucherJsonDraft(text);
-      applyVoucherJson(text);
-    }
-  };
-
-  const handlePasteButtonClick = async () => {
-    setFormError(null);
-    if (typeof navigator !== 'undefined' && navigator.clipboard?.readText) {
-      try {
-        const text = await navigator.clipboard.readText();
-        if (text.trim()) {
-          setVoucherJsonDraft(text);
-          applyVoucherJson(text);
-          return;
-        }
-      } catch {
-        // Fallback to inline paste textarea if clipboard read permission is denied
+    let settlementId: Uint8Array;
+    try {
+      settlementId = hexToBytes(settlementIdInput);
+      if (settlementId.length !== 32) {
+        throw new Error(
+          'O identificador de liquidação deve conter exatamente 32 bytes (64 caracteres hexadecimais).',
+        );
       }
-    }
-    setShowPasteArea(true);
-    window.setTimeout(() => {
-      pasteTextareaRef.current?.focus();
-    }, 0);
-  };
-
-  const handleAdvanceToStep2 = () => {
-    setFormError(null);
-    const check = validateStep1();
-    if (!check.ok) {
-      setFormError(check.error ?? null);
+    } catch (err) {
+      setFormError(err instanceof Error ? err.message : 'Identificador de liquidação inválido.');
       return;
     }
     setCurrentStep(2);
   };
 
-  const handleAdvanceToStep3 = () => {
-    setFormError(null);
-    const check = canProceedFromStep2();
-    if (!check.ok) {
-      setFormError(check.error ?? null);
+    let expirySlot: bigint;
+    try {
+      const trimmedSlot = expirySlotInput.trim();
+      if (!/^\d+$/.test(trimmedSlot)) {
+        throw new Error('Informe um slot de expiração numérico válido.');
+      }
+      expirySlot = BigInt(trimmedSlot);
+    } catch (err) {
+      setFormError(err instanceof Error ? err.message : 'Slot de expiração inválido.');
       return;
     }
     setCurrentStep(3);
   };
 
-  const handleStepHeaderClick = (targetStep: SettlementStep) => {
-    setFormError(null);
-    if (targetStep === currentStep) return;
-    if (targetStep < currentStep) {
-      setCurrentStep(targetStep);
-      return;
-    }
-    if (targetStep === 2) {
-      handleAdvanceToStep2();
-      return;
-    }
-    if (targetStep === 3) {
-      const step1Check = validateStep1();
-      if (!step1Check.ok) {
-        setFormError(step1Check.error ?? null);
-        return;
+    let voucherSignature: Uint8Array;
+    try {
+      voucherSignature = hexToBytes(voucherSignatureInput);
+      if (voucherSignature.length !== 64) {
+        throw new Error(
+          'A assinatura Ed25519 do voucher deve conter exatamente 64 bytes (128 caracteres hexadecimais).',
+        );
       }
-      const step2Check = canProceedFromStep2();
-      if (!step2Check.ok) {
-        setFormError(step2Check.error ?? null);
-        return;
-      }
-      setCurrentStep(3);
-    }
-  };
-
-  const handleSubmit = async (event: FormEvent) => {
-    event.preventDefault();
-    setFormError(null);
-    setLastSig(null);
-
-    const step1Check = validateStep1();
-    if (!step1Check.ok || !step1Check.recordHash || !step1Check.recipient) {
-      setFormError(step1Check.error ?? null);
-      setCurrentStep(1);
+    } catch (err) {
+      setFormError(err instanceof Error ? err.message : 'Assinatura Ed25519 do voucher inválida.');
       return;
     }
 
@@ -367,7 +296,9 @@ export default function RoyaltiesSolanaBlinks() {
         },
       });
       if (!result) {
-        setFormError(t('royalties.errorTxUnconfirmed'));
+        setFormError(
+          'A instrução settleRoyalty não foi confirmada. Consulte o painel Atividade Anchor & RPC ao lado.',
+        );
       }
     } finally {
       setIsSubmitting(false);
@@ -721,12 +652,51 @@ export default function RoyaltiesSolanaBlinks() {
               </div>
             )}
 
-            {/* STEP 2: Voucher */}
-            {currentStep === 2 && (
-              <div className="space-y-5" data-testid="settlement-step-2">
-                <h2 className="font-headline-sm text-base font-semibold text-on-surface">
-                  {t('royalties.step2Heading')}
-                </h2>
+          <FormField
+            id="royalty-record-hash"
+            label="Resumo BLAKE3 da Obra (64 caracteres hexadecimais)"
+          >
+            <input
+              id="royalty-record-hash"
+              type="text"
+              value={recordHashInput}
+              onChange={(e) => setRecordHashInput(e.target.value)}
+              placeholder="e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+              className={getFormControlClassName('primary', 'w-full px-3.5 py-2.5 font-code-sm')}
+            />
+          </FormField>
+
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+            <FormField
+              id="royalty-recipient"
+              label="Destinatário do Royalty (Chave Pública Solana)"
+              className="sm:col-span-2"
+            >
+              <input
+                id="royalty-recipient"
+                type="text"
+                value={recipientInput}
+                onChange={(e) => setRecipientInput(e.target.value)}
+                placeholder="Endereço da carteira criadora..."
+                className={getFormControlClassName('primary', 'w-full px-3.5 py-2.5 font-code-sm')}
+              />
+            </FormField>
+
+            <FormField id="royalty-amount" label="Valor (SOL)">
+              <input
+                id="royalty-amount"
+                type="number"
+                min="0.000001"
+                step="0.001"
+                value={amountSol}
+                onChange={(e) => setAmountSol(e.target.value)}
+                className={getFormControlClassName(
+                  'primary',
+                  'w-full px-3.5 py-2.5 font-code-sm tabular-nums',
+                )}
+              />
+            </FormField>
+          </div>
 
                 {isDemo && (
                   <StatusBanner variant="info">

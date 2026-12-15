@@ -1,31 +1,31 @@
-import { useEffect, useState, type FormEvent } from 'react';
-import { useSearchParams } from 'react-router-dom';
 import { useConnection } from '@solana/wallet-adapter-react';
 import {
-  Search,
-  GitBranch,
-  FileCheck2,
-  Loader2,
   ExternalLink,
+  FileCheck2,
+  GitBranch,
+  Loader2,
   RefreshCw,
+  Search,
   ShieldCheck,
 } from 'lucide-react';
+import { type FormEvent, useEffect, useState } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import {
+  type AnchoredMemoRecord,
   fetchAnchoredMemoBySignature,
   formatSolanaError,
-  type AnchoredMemoRecord,
 } from '../anchor/client';
-import {
-  verifyAkgMmrV2InclusionProof,
-  type MmrVerificationResult,
-} from '../mmr/verifier';
-import { getSolanaExplorerUrl, truncateAddress } from '../solana/config';
-import { useSolanaWorkspace } from '../solana/SolanaWorkspaceContext';
 import { ActivityFeedPanel } from '../components/ActivityFeedPanel';
 import { FormField } from '../components/FormField';
 import { getFormControlClassName } from '../components/formStyles';
 import { StatusBanner } from '../components/StatusBanner';
-import { useSolanaCopy } from '../i18n/solanaCopy';
+import {
+  AKG_MMR_PROFILE_ID,
+  type MmrVerificationResult,
+  verifyAkgMmrV2InclusionProof,
+} from '../mmr/verifier';
+import { getSolanaExplorerUrl, truncateAddress } from '../solana/config';
+import { useSolanaWorkspace } from '../solana/SolanaWorkspaceContext';
 
 export default function ProvenanceWormgraph() {
   const [searchParams] = useSearchParams();
@@ -60,7 +60,7 @@ export default function ProvenanceWormgraph() {
       // First check loaded wallet-scoped memo records by signature or 64-char BLAKE3 hash
       const normalizedHex = trimmed.replace(/^0x/i, '').toLowerCase();
       const localMatch = works.find(
-        (w) => w.signature === trimmed || w.recordHashHex === normalizedHex
+        (w) => w.signature === trimmed || w.recordHashHex === normalizedHex,
       );
       if (localMatch) {
         setSelectedWork(localMatch);
@@ -71,7 +71,7 @@ export default function ProvenanceWormgraph() {
       if (isDemo) {
         setSelectedWork(null);
         setSearchError(
-          `Nenhuma obra local encontrada para "${truncateAddress(trimmed, 8, 8)}" no Modo Demo Offline.`
+          `Nenhuma obra local encontrada para "${truncateAddress(trimmed, 8, 8)}" no Modo Demo Offline.`,
         );
         return;
       }
@@ -81,7 +81,7 @@ export default function ProvenanceWormgraph() {
       if (!record) {
         setSelectedWork(null);
         setSearchError(
-          `Nenhum registro SPL Memo (arkhe-memo-v1) encontrado para "${truncateAddress(trimmed, 8, 8)}" nesta rede.`
+          `Nenhum registro SPL Memo (arkhe-memo-v1) encontrado para "${truncateAddress(trimmed, 8, 8)}" nesta rede.`,
         );
         return;
       }
@@ -106,7 +106,7 @@ export default function ProvenanceWormgraph() {
         const trimmed = param.trim();
         const normalizedHex = trimmed.replace(/^0x/i, '').toLowerCase();
         const localMatch = works.find(
-          (w) => w.signature === trimmed || w.recordHashHex === normalizedHex
+          (w) => w.signature === trimmed || w.recordHashHex === normalizedHex,
         );
         if (localMatch) {
           if (!cancelled) {
@@ -120,7 +120,7 @@ export default function ProvenanceWormgraph() {
           if (!cancelled) {
             setSelectedWork(null);
             setSearchError(
-              `Nenhuma obra local encontrada para "${truncateAddress(trimmed, 8, 8)}" no Modo Demo Offline.`
+              `Nenhuma obra local encontrada para "${truncateAddress(trimmed, 8, 8)}" no Modo Demo Offline.`,
             );
           }
           return;
@@ -134,7 +134,7 @@ export default function ProvenanceWormgraph() {
         } else {
           setSelectedWork(null);
           setSearchError(
-            `Nenhum registro SPL Memo encontrado para a assinatura ${truncateAddress(trimmed, 8, 8)} nesta rede.`
+            `Nenhum registro SPL Memo encontrado para a assinatura ${truncateAddress(trimmed, 8, 8)} nesta rede.`,
           );
         }
       } catch (err) {
@@ -164,7 +164,7 @@ export default function ProvenanceWormgraph() {
     const trimmedProof = proofInput.trim();
     if (!trimmedProof) {
       setVerifyError(
-        'Informe uma prova de inclusão AKG-MMR-v2 em JSON válida. Provas vazias são rejeitadas.'
+        'Informe uma prova de inclusão AKG-MMR-v2 em JSON válida. Provas vazias são rejeitadas.',
       );
       return;
     }
@@ -172,7 +172,7 @@ export default function ProvenanceWormgraph() {
     const activeRoot = expectedRootHex.trim() || mmrCheckpoint?.rootHex || '';
     if (!activeRoot) {
       setVerifyError(
-        'Nenhuma raiz MMR de checkpoint disponível. Aguarde o checkpoint on-chain ou informe uma raiz MMR hexadecimal de 64 caracteres.'
+        'Nenhuma raiz MMR de checkpoint disponível. Aguarde o checkpoint on-chain ou informe uma raiz MMR hexadecimal de 64 caracteres.',
       );
       return;
     }
@@ -192,7 +192,7 @@ export default function ProvenanceWormgraph() {
       setVerifyError(
         err instanceof Error
           ? err.message
-          : 'Falha ao executar o verificador WASM arkhe-mmr no navegador.'
+          : 'Falha ao executar o verificador WASM arkhe-mmr no navegador.',
       );
     } finally {
       setIsVerifying(false);
@@ -258,7 +258,9 @@ export default function ProvenanceWormgraph() {
             </div>
           ) : (
             <p className="text-xs text-on-surface-variant">
-              {t('wormgraph.checkpointEmpty')}
+              Nenhum checkpoint <code className="font-code-sm text-primary">MmrRootCheckpoint</code>{' '}
+              publicado neste cluster ainda. Você ainda pode informar uma raiz MMR hexadecimal
+              abaixo para verificação determinística local via WASM.
             </p>
           )}
         </div>

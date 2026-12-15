@@ -1,17 +1,16 @@
 import { useState } from 'react';
 import {
-  Zap,
   CheckCircle2,
-  Loader2,
-  XCircle,
   ExternalLink,
+  Loader2,
+  PauseCircle,
   RefreshCw,
   RotateCcw,
-  PauseCircle,
+  XCircle,
+  Zap,
 } from 'lucide-react';
-import { useSolanaWorkspace } from '../solana/SolanaWorkspaceContext';
 import { getSolanaExplorerUrl, truncateAddress } from '../solana/config';
-import { getInstructionPlainLabel, useSolanaCopy } from '../i18n/solanaCopy';
+import { useSolanaWorkspace } from '../solana/SolanaWorkspaceContext';
 
 function formatRelativeTime(timestamp: number): string {
   const diffSec = Math.max(0, Math.floor((Date.now() - timestamp) / 1000));
@@ -74,10 +73,7 @@ export function ActivityFeedPanel() {
           </h2>
         </div>
         {isDemo ? (
-          <span
-            className="w-2 h-2 rounded-full bg-amber-400 shrink-0"
-            title="Modo Demo Offline"
-          />
+          <span className="w-2 h-2 rounded-full bg-amber-400 shrink-0" title="Modo Demo Offline" />
         ) : (
           showTechnicalDetails && (
             <span className="font-code-sm text-xs text-on-surface-variant shrink-0">
@@ -133,9 +129,7 @@ export function ActivityFeedPanel() {
                         aria-hidden="true"
                       />
                     )}
-                    {item.status === 'error' && (
-                      <XCircle className="w-4 h-4 text-error shrink-0" aria-hidden="true" />
-                    )}
+                    {item.status === 'error' && <XCircle className="w-4 h-4 text-error shrink-0" />}
                     <span
                       className={`text-sm font-medium truncate ${
                         item.status === 'error'
@@ -264,15 +258,12 @@ export function ActivityFeedPanel() {
             </button>
           )}
         </div>
-
-        {/* Optional Technical Details Toggle */}
-        <div className="flex items-center justify-between pt-2.5 border-t border-outline-variant/60">
-          <label
-            htmlFor="activity-technical-details-toggle"
-            className="text-xs text-on-surface-variant cursor-pointer select-none"
-          >
-            {t('activity.technicalDetailsLabel')}
-          </label>
+        {isDemo ? (
+          <PauseCircle
+            className="w-4 h-4 text-on-surface-variant shrink-0"
+            aria-label="RPC pausado"
+          />
+        ) : (
           <button
             id="activity-technical-details-toggle"
             type="button"
@@ -285,12 +276,11 @@ export function ActivityFeedPanel() {
                 : 'bg-surface-container-low border-outline-interactive'
             }`}
           >
-            <span
+            <RefreshCw
+              className={`w-3.5 h-3.5 ${isLoadingWorks ? 'animate-spin' : ''}`}
               aria-hidden="true"
-              className={`pointer-events-none inline-block h-3.5 w-3.5 rounded-full bg-on-surface shadow transition-transform duration-200 ${
-                showTechnicalDetails ? 'translate-x-4 bg-white' : 'translate-x-0.5'
-              }`}
             />
+            <span>Atualizar Contas</span>
           </button>
         </div>
       </div>

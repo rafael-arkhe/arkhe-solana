@@ -9,15 +9,9 @@ import path from 'node:path';
 
 const ROOT = process.cwd();
 
-const HTML_LANG_TARGETS = [
-  'frontend/index.html',
-];
+const HTML_LANG_TARGETS = ['frontend/index.html'];
 
-const PT_PT_SCAN_ROOTS = [
-  'frontend/index.html',
-  'frontend/src',
-  'arkhe-preflight-verifier',
-];
+const PT_PT_SCAN_ROOTS = ['frontend/index.html', 'frontend/src', 'arkhe-preflight-verifier'];
 
 const FORBIDDEN_PT_PT = [
   { label: 'ficheiro(s)', regex: /\bficheiros?\b/gi },

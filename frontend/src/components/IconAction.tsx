@@ -58,8 +58,7 @@ export function IconActionLink({
   ...rest
 }: IconActionLinkProps) {
   const resolvedTarget = target ?? (external ? '_blank' : undefined);
-  const resolvedRel =
-    rel ?? (resolvedTarget === '_blank' ? 'noopener noreferrer' : undefined);
+  const resolvedRel = rel ?? (resolvedTarget === '_blank' ? 'noopener noreferrer' : undefined);
 
   return (
     <a
