@@ -48,7 +48,7 @@ async fn temporary_postgres() -> anyhow::Result<(PostgreSQL, PgPool)> {
     .await?;
 
     sqlx::raw_sql(include_str!(
-        "../../../database/migrations/004_durable_bridge_settlement.sql"
+        "../../../database/migrations/005_durable_bridge_settlement.sql"
     ))
     .execute(&pool)
     .await?;
@@ -224,7 +224,7 @@ async fn rls_and_royalty_store_block_cross_tenant_reads_and_billing_spoofing() -
 
     // Apply RLS migration on top of 003_phase_a_metering.sql.
     sqlx::raw_sql(include_str!(
-        "../../../database/migrations/005_tenant_rls.sql"
+        "../../../database/migrations/008_tenant_rls.sql"
     ))
     .execute(&admin_pool)
     .await?;

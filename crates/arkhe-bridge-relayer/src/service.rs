@@ -46,7 +46,8 @@ impl UnifiedBridgeRelayerService {
             guardians,
             trusted_wormhole_emitters,
             min_guardian_quorum,
-        );
+        )
+        .with_settlement_enabled(true);
 
         Ok(Self {
             cctp,

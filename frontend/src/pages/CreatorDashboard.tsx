@@ -11,10 +11,10 @@ import {
   PlusCircle,
 } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
-import { Link } from 'react-router-dom';
 import { ActivityFeedPanel } from '../components/ActivityFeedPanel';
 import { IconActionButton, IconActionLink } from '../components/IconAction';
 import { ConnectWalletBanner, RpcErrorBanner } from '../components/WalletPromptBanner';
+import { WorkspaceLink } from '../components/WorkspaceLink';
 import { getSolanaExplorerUrl, truncateAddress } from '../solana/config';
 import { useSolanaWorkspace } from '../solana/SolanaWorkspaceContext';
 

@@ -193,7 +193,7 @@ async fn temporary_postgres() -> anyhow::Result<(PostgreSQL, PgPool)> {
     let pool = PgPool::connect(&database_url).await?;
 
     sqlx::raw_sql(include_str!(
-        "../../../database/migrations/004_bridge_settlement_replay.sql"
+        "../../../database/migrations/006_bridge_settlement_replay.sql"
     ))
     .execute(&pool)
     .await?;
