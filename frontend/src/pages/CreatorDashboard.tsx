@@ -105,20 +105,20 @@ export default function CreatorDashboard() {
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2.5 shrink-0">
-            <Link
+            <WorkspaceLink
               to="/royalties"
               className="px-3.5 py-2 rounded-lg bg-surface-container border border-outline-interactive hover:border-outline text-on-surface text-xs font-medium transition-colors duration-150 inline-flex items-center gap-1.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-tertiary focus-visible:ring-offset-2 focus-visible:ring-offset-surface-container-low"
             >
               <Banknote className="w-4 h-4 text-secondary-fixed" />
               <span>Liquidar Royalty</span>
-            </Link>
-            <Link
+            </WorkspaceLink>
+            <WorkspaceLink
               to="/registration"
               className="px-3.5 py-2 rounded-lg bg-[#7c3aed] hover:bg-[#6d28d9] text-white text-xs font-medium transition-colors duration-150 inline-flex items-center gap-1.5"
             >
               <PlusCircle className="w-4 h-4" />
               <span>Ancorar Nova Obra</span>
-            </Link>
+            </WorkspaceLink>
           </div>
         </div>
 
@@ -158,20 +158,20 @@ export default function CreatorDashboard() {
               <code className="font-code-sm text-primary">SPL Memo</code> sem custo de aluguel PDA.
             </p>
             <div className="mt-5 flex flex-wrap items-center justify-center gap-3">
-              <Link
+              <WorkspaceLink
                 to="/registration"
                 className="px-4 py-2 rounded-lg bg-[#7c3aed] hover:bg-[#6d28d9] text-white text-xs font-medium transition-colors inline-flex items-center gap-1.5"
               >
                 <PlusCircle className="w-4 h-4" />
                 <span>Ancorar Primeira Obra</span>
-              </Link>
-              <Link
+              </WorkspaceLink>
+              <WorkspaceLink
                 to="/wormgraph"
                 className="px-4 py-2 rounded-lg bg-surface-container border border-outline-interactive hover:border-outline text-on-surface text-xs font-medium transition-colors inline-flex items-center gap-1.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-tertiary focus-visible:ring-offset-2 focus-visible:ring-offset-surface-container-low"
               >
                 <FileCheck2 className="w-4 h-4 text-tertiary" />
                 <span>Explorar WormGraph</span>
-              </Link>
+              </WorkspaceLink>
             </div>
           </div>
         ) : (
@@ -286,13 +286,13 @@ export default function CreatorDashboard() {
                       </div>
                     </div>
 
-                    <Link
+                    <WorkspaceLink
                       to={`/wormgraph?sig=${encodeURIComponent(work.signature)}`}
                       className="shrink-0 px-3 py-1.5 rounded-lg bg-surface-container border border-outline-interactive hover:border-tertiary text-on-surface hover:text-tertiary text-xs font-medium transition-colors duration-150 inline-flex items-center gap-1.5 self-start whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-tertiary focus-visible:ring-offset-2 focus-visible:ring-offset-surface-container-low"
                     >
                       <FileCheck2 className="w-4 h-4" />
                       <span>Verificar Inclusão</span>
-                    </Link>
+                    </WorkspaceLink>
                   </div>
                 </article>
               );
