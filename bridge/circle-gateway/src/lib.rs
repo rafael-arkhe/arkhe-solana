@@ -2,12 +2,19 @@
 
 pub mod client;
 pub mod error;
+pub mod postgres_store;
 pub mod relayer;
+pub mod solana_rpc;
 pub mod types;
 
 pub use client::{AttestationProvider, CircleIrisClient};
 pub use error::CctpError;
-pub use relayer::{CctpRelayer, InMemoryNonceStore, SettlementNonceStore, SolanaSettlementPort};
+#[cfg(any(test, feature = "in-memory-store"))]
+pub use relayer::InMemoryNonceStore;
+pub use relayer::{
+    CctpRelayer, PostgresNonceStore, SettlementNonceStore, SolanaCctpRpcConfig,
+    SolanaRpcSettlementPort, SolanaSettlementPort,
+};
 pub use types::{
     deterministic_settlement_nonce, validate_splits, CctpBurnEvent, CctpBurnRequest, CctpDomain,
     CctpGatewayConfig, CctpSettlementReceipt, CircleAttestation, RoyaltySplit,
