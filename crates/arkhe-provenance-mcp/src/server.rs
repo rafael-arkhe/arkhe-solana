@@ -1,5 +1,8 @@
 use crate::{
-    auth::{extract_authenticated_tenant, resolve_verified_tenant_id},
+    auth::{
+        extract_authenticated_tenant, jwt_auth_middleware, resolve_verified_tenant_id, AuthSource,
+        JwtAuthenticator, SCOPE_RUNTIME_EVIDENCE_READ,
+    },
     metering::{UsageEvent, UsageLedger, UsageLedgerPort},
     preflight::HttpPreflightClient,
     royalty::{RoyaltyStatusArgs, RoyaltyStore},
@@ -19,6 +22,9 @@ use http::request::Parts;
 use rmcp::{
     handler::server::{common::Extension, wrapper::Parameters},
     tool, tool_router,
+    transport::streamable_http_server::{
+        session::local::LocalSessionManager, StreamableHttpServerConfig, StreamableHttpService,
+    },
 };
 use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
@@ -383,31 +389,12 @@ pub fn build_router(
         .merge(mcp_router)
 }
 
-fn extract_authenticated_tenant(
-    ctx: &RequestContext<RoleServer>,
-) -> Result<AuthenticatedTenant, rmcp::ErrorData> {
-    let parts = ctx
-        .extensions
-        .get::<axum::http::request::Parts>()
-        .ok_or_else(|| {
-            rmcp::ErrorData::new(
-                rmcp::model::ErrorCode(0),
-                "unauthorized: missing HTTP request context".to_owned(),
-                None,
-            )
-        })?;
-    parts
-        .extensions
-        .get::<AuthenticatedTenant>()
-        .cloned()
-        .filter(|auth| !auth.tenant_id.trim().is_empty())
-        .ok_or_else(|| {
-            rmcp::ErrorData::new(
-                rmcp::model::ErrorCode(0),
-                "unauthorized: missing verified tenant identity".to_owned(),
-                None,
-            )
-        })
+fn normalize_digest_hex(raw: &str) -> Result<String, &'static str> {
+    let trimmed = raw.trim().to_ascii_lowercase();
+    if trimmed.len() != 64 || !trimmed.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err("digest must be a 64-character hexadecimal string");
+    }
+    Ok(trimmed)
 }
 
 #[tool_router(server_handler)]
@@ -429,10 +416,11 @@ impl ArkheMcp {
             })?;
         req.tenant_id = verified_tenant;
 
-        let response =
-            self.provenance_service.verify(req).await.map_err(|e| {
-                rmcp::ErrorData::new(rmcp::model::ErrorCode(0), e.to_string(), None)
-            })?;
+        let response = self
+            .provenance_service
+            .verify(auth, req)
+            .await
+            .map_err(|e| rmcp::ErrorData::new(rmcp::model::ErrorCode(0), e.to_string(), None))?;
         let payload = serde_json::to_string(&response)
             .map_err(|e| rmcp::ErrorData::new(rmcp::model::ErrorCode(0), e.to_string(), None))?;
         Ok(rmcp::model::CallToolResult::success(vec![
@@ -575,6 +563,128 @@ impl ArkheMcp {
         })?;
         let verified_tenant = &auth.tenant_id;
 
+        if auth.auth_source == AuthSource::BearerJwt {
+            if !auth.has_scope(SCOPE_RUNTIME_EVIDENCE_READ) {
+                return Err(rmcp::ErrorData::new(
+                    rmcp::model::ErrorCode(0),
+                    format!(
+                        "authorization denied: missing required scope {SCOPE_RUNTIME_EVIDENCE_READ}"
+                    ),
+                    None,
+                ));
+            }
+
+            let normalized_digest = normalize_digest_hex(&req.digest)
+                .map_err(|e| rmcp::ErrorData::new(rmcp::model::ErrorCode(0), e.to_owned(), None))?;
+
+            let owns_evidence = self
+                .usage
+                .tenant_owns_evidence(verified_tenant, &normalized_digest)
+                .await
+                .map_err(|e| {
+                    rmcp::ErrorData::new(rmcp::model::ErrorCode(0), e.to_string(), None)
+                })?;
+            if !owns_evidence {
+                return Err(rmcp::ErrorData::new(
+                    rmcp::model::ErrorCode(0),
+                    "authorization denied: evidence digest not owned by authenticated tenant"
+                        .to_owned(),
+                    None,
+                ));
+            }
+
+            let request_id = Uuid::new_v4();
+            let idempotency_key = req
+                .idempotency_key
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(ToOwned::to_owned)
+                .unwrap_or_else(|| request_id.to_string());
+
+            if self
+                .usage
+                .find_idempotency(verified_tenant, &idempotency_key)
+                .await
+                .map_err(|e| rmcp::ErrorData::new(rmcp::model::ErrorCode(0), e.to_string(), None))?
+                .is_some()
+            {
+                return Err(rmcp::ErrorData::new(
+                    rmcp::model::ErrorCode(0),
+                    "duplicate idempotency key".to_owned(),
+                    None,
+                ));
+            }
+
+            let started_at = Utc::now();
+            let started = Instant::now();
+            let req_bytes = serde_json::to_vec(&req).map_err(|e| {
+                rmcp::ErrorData::new(rmcp::model::ErrorCode(0), e.to_string(), None)
+            })?;
+            let request_digest = format!("{:x}", Sha256::digest(&req_bytes));
+
+            let envelope = self
+                .runtime_evidence
+                .get_evidence(verified_tenant, &normalized_digest)
+                .await
+                .map_err(|e| {
+                    rmcp::ErrorData::new(rmcp::model::ErrorCode(0), e.to_string(), None)
+                })?;
+            let object = if let Some(kind) = req.object_kind.as_deref() {
+                Some(
+                    self.runtime_evidence
+                        .get_object(verified_tenant, kind, &normalized_digest)
+                        .await
+                        .map_err(|e| {
+                            rmcp::ErrorData::new(rmcp::model::ErrorCode(0), e.to_string(), None)
+                        })?,
+                )
+            } else {
+                None
+            };
+            let payload = serde_json::json!({
+                "tenant_id": verified_tenant,
+                "envelope": envelope,
+                "object": object,
+            })
+            .to_string();
+
+            let event = UsageEvent {
+                request_id,
+                idempotency_key,
+                request_digest,
+                tenant_id: verified_tenant.clone(),
+                tool: "get_runtime_evidence".to_owned(),
+                tool_version: env!("CARGO_PKG_VERSION").to_owned(),
+                price_book_version: self.config.price_book_version.clone(),
+                pricing_rule_id: "runtime-evidence-read".to_owned(),
+                started_at,
+                duration_ms: started.elapsed().as_millis().try_into().unwrap_or(i64::MAX),
+                bytes_in: req_bytes.len() as i64,
+                bytes_out: payload.len() as i64,
+                execution_status: "completed".to_owned(),
+                domain_outcome: "FOUND".to_owned(),
+                verification_level: None,
+                estimated_cost_usd: None,
+                billable_units: 1,
+                billable_amount_usd: Decimal::ZERO,
+                evidence_hash: Some(normalized_digest.clone()),
+                metadata: serde_json::json!({
+                    "runtime_evidence_digest": normalized_digest,
+                    "object_kind": req.object_kind,
+                }),
+            };
+
+            // Fail-closed metering before returning runtime evidence.
+            self.usage.append(event).await.map_err(|e| {
+                rmcp::ErrorData::new(rmcp::model::ErrorCode(0), e.to_string(), None)
+            })?;
+
+            return Ok(rmcp::model::CallToolResult::success(vec![
+                rmcp::model::ContentBlock::text(payload),
+            ]));
+        }
+
         let envelope = self
             .runtime_evidence
             .get_evidence(verified_tenant, &req.digest)
@@ -598,38 +708,6 @@ impl ArkheMcp {
             "object": object,
         })
         .to_string();
-
-        let event = UsageEvent {
-            request_id,
-            idempotency_key,
-            request_digest,
-            tenant_id: auth.tenant_id,
-            tool: "get_runtime_evidence".to_owned(),
-            tool_version: env!("CARGO_PKG_VERSION").to_owned(),
-            price_book_version: self.config.price_book_version.clone(),
-            pricing_rule_id: "runtime-evidence-read".to_owned(),
-            started_at,
-            duration_ms: started.elapsed().as_millis().try_into().unwrap_or(i64::MAX),
-            bytes_in: req_bytes.len() as i64,
-            bytes_out: payload.len() as i64,
-            execution_status: "completed".to_owned(),
-            domain_outcome: "FOUND".to_owned(),
-            verification_level: None,
-            estimated_cost_usd: None,
-            billable_units: 1,
-            billable_amount_usd: Decimal::ZERO,
-            evidence_hash: Some(normalized_digest.clone()),
-            metadata: serde_json::json!({
-                "runtime_evidence_digest": normalized_digest,
-                "object_kind": req.object_kind,
-            }),
-        };
-
-        // Fail-closed metering before returning runtime evidence.
-        self.usage
-            .append(event)
-            .await
-            .map_err(|e| rmcp::ErrorData::new(rmcp::model::ErrorCode(0), e.to_string(), None))?;
 
         Ok(rmcp::model::CallToolResult::success(vec![
             rmcp::model::ContentBlock::text(payload),

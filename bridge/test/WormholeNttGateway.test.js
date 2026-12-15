@@ -57,9 +57,6 @@ describe("Wormhole NTT ArkheRoyaltyGateway", function () {
             .connect(sender)
             .approve(await gateway.getAddress(), 20_000_000_000n);
 
-        // Fund gateway custody for LOCKING mode inbound settlements
-        await token.mint(await gateway.getAddress(), 10_000_000_000n);
-
         return {
             admin,
             sender,
@@ -125,7 +122,7 @@ describe("Wormhole NTT ArkheRoyaltyGateway", function () {
                 ),
         ).to.be.revertedWithCustomError(
             gateway,
-            "InsufficientSettlementLiquidity",
+            "InsufficientGatewayBalance",
         );
         expect(await token.balanceOf(creator.address)).to.equal(0n);
 

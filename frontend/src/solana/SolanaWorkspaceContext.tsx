@@ -124,6 +124,11 @@ interface SolanaWorkspaceProviderProps {
   children: ReactNode;
 }
 
+interface SolanaWorkspaceProviderInnerProps extends SolanaWorkspaceProviderProps {
+  routerLocation?: Location;
+  routerNavigate?: NavigateFunction;
+}
+
 const PAUSED_TELEMETRY: RpcTelemetry = {
   slot: null,
   latencyMs: null,
@@ -131,11 +136,6 @@ const PAUSED_TELEMETRY: RpcTelemetry = {
   lastUpdated: null,
   error: null,
 };
-
-interface SolanaWorkspaceProviderInnerProps extends SolanaWorkspaceProviderProps {
-  routerLocation?: Location;
-  routerNavigate?: NavigateFunction;
-}
 
 function SolanaWorkspaceProviderInner({
   network,

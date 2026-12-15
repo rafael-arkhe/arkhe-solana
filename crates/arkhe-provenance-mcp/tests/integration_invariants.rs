@@ -146,9 +146,13 @@ impl PreflightPort for FakePreflight {
     }
 }
 
+fn auth_tenant() -> AuthenticatedTenant {
+    AuthenticatedTenant::new("tenant-integration", ["provenance:verify"])
+}
+
 fn request(creator_wallet: Option<String>) -> VerifyProvenanceRequest {
     VerifyProvenanceRequest {
-        tenant_id: None,
+        tenant_id: "tenant-integration".into(),
         idempotency_key: "integration-idem".into(),
         report: serde_json::json!({"content_hash": "a".repeat(64)}),
         mode: "release".into(),
@@ -168,7 +172,7 @@ async fn public_behavior_success_commits_usage_event() {
     let preflight = FakePreflight::default();
     let service = ProvenanceService::new(Arc::new(ledger.clone()), Arc::new(preflight.clone()));
 
-    let response = service.verify(request(None)).await.unwrap();
+    let response = service.verify(&auth_tenant(), request(None)).await.unwrap();
 
     assert_eq!(response.result, "PASS");
     assert!(!response.onchain_write);
@@ -183,7 +187,7 @@ async fn public_behavior_metering_failure_is_fail_closed() {
     let preflight = FakePreflight::default();
     let service = ProvenanceService::new(Arc::new(ledger), Arc::new(preflight));
 
-    let result = service.verify(request(None)).await;
+    let result = service.verify(&auth_tenant(), request(None)).await;
 
     assert!(matches!(result, Err(ProvenanceError::Metering(_))));
 }
@@ -194,7 +198,7 @@ async fn public_behavior_duplicate_idempotency_does_not_execute_preflight() {
     let preflight = FakePreflight::default();
     let service = ProvenanceService::new(Arc::new(ledger), Arc::new(preflight.clone()));
 
-    let result = service.verify(request(None)).await;
+    let result = service.verify(&auth_tenant(), request(None)).await;
 
     assert!(matches!(result, Err(ProvenanceError::DuplicateRequest)));
     assert_eq!(preflight.calls(), 0);
@@ -245,7 +249,7 @@ async fn verify_provenance_prepares_unsigned_anchor_tx_targeting_deployed_progra
         Arc::new(settlement),
     );
     let response = service
-        .verify(request(Some(creator_pubkey.to_string())))
+        .verify(&auth_tenant(), request(Some(creator_pubkey.to_string())))
         .await
         .unwrap();
 
@@ -343,7 +347,7 @@ async fn verify_provenance_rejects_bridge_dispatch_fail_closed() {
         }
     });
 
-    let err = service.verify(req).await.unwrap_err();
+    let err = service.verify(&auth_tenant(), req).await.unwrap_err();
     assert!(matches!(
         err,
         ProvenanceError::Settlement(SettlementError::BridgeDispatchUnsupported(_))
@@ -520,7 +524,7 @@ async fn live_solana_test_validator_signs_submits_and_verifies_prepared_anchor_t
         Arc::new(settlement.clone()),
     );
     let response = service
-        .verify(request(Some(creator_pubkey.to_string())))
+        .verify(&auth_tenant(), request(Some(creator_pubkey.to_string())))
         .await
         .unwrap();
     assert!(!response.onchain_write);

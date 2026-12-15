@@ -83,7 +83,6 @@ describe('arkhe-solana frontend offline assets, typography, and CSP guardrails',
     expect(csp).not.toMatch(
       /fonts\.googleapis\.com|fonts\.gstatic\.com|vitals\.vercel-insights\.com/i,
     );
-
     const directives = parseCsp(csp);
     expect(directives.get('default-src')).toEqual(["'self'"]);
     expect(directives.get('font-src')).toEqual(["'self'"]);

@@ -1,6 +1,6 @@
 use crate::error::WormholeNttError;
-use crate::types::{NttMode, NttSettlementReceipt, VerifiedVaa};
-use crate::vaa::{parse_and_verify_vaa, GuardianSetProvider};
+use crate::types::{deterministic_ntt_nonce, NttMode, NttSettlementReceipt, VerifiedVaa};
+use crate::vaa::{parse_and_verify_vaa_async, GuardianSetProvider};
 use async_trait::async_trait;
 use base64::Engine as _;
 use chrono::{DateTime, Utc};
@@ -616,11 +616,12 @@ impl VaaReplayStore for InMemoryVaaStore {
 /// `SolanaRpcNttPort`, and `PostgresVaaStore`.
 #[derive(Clone)]
 pub struct WormholeNttRelayer {
-    _solana: Arc<dyn SolanaNttPort>,
+    solana: Arc<dyn SolanaNttPort>,
     store: Arc<dyn VaaReplayStore>,
     guardian_sets: Arc<dyn GuardianSetProvider>,
     trusted_emitters: HashMap<u16, String>,
     min_guardian_quorum: usize,
+    settlement_enabled: bool,
 }
 
 impl WormholeNttRelayer {
@@ -632,12 +633,20 @@ impl WormholeNttRelayer {
         min_guardian_quorum: usize,
     ) -> Self {
         Self {
-            _solana: solana,
+            solana,
             store,
             guardian_sets,
             trusted_emitters,
             min_guardian_quorum,
+            settlement_enabled: false,
         }
+    }
+
+    /// Explicitly enables or disables Solana settlement dispatch after VAA verification.
+    /// Defaults to `false` (Phase 1 fail-closed guardrail).
+    pub fn with_settlement_enabled(mut self, enabled: bool) -> Self {
+        self.settlement_enabled = enabled;
+        self
     }
 
     /// Production constructor requiring a persistent `PostgresVaaStore` and `SolanaRpcNttPort`.
@@ -658,19 +667,20 @@ impl WormholeNttRelayer {
     }
 
     /// Verifies a raw VAA, checks provenance binding against expected work ID & provenance hash,
-    /// enforces idempotent replay protection, and dispatches Solana NTT settlement.
+    /// enforces idempotent replay protection, and dispatches Solana NTT settlement when enabled.
     pub async fn relay_vaa(
         &self,
         raw_vaa: &[u8],
         expected_work_id: &str,
         expected_provenance_hash: &str,
     ) -> Result<NttSettlementReceipt, WormholeNttError> {
-        let verified = parse_and_verify_vaa(
+        let verified = parse_and_verify_vaa_async(
             raw_vaa,
             self.min_guardian_quorum,
             &self.trusted_emitters,
             self.guardian_sets.as_ref(),
-        )?;
+        )
+        .await?;
 
         if verified.payload.work_id != expected_work_id
             || verified.payload.provenance_hash != expected_provenance_hash
@@ -681,10 +691,50 @@ impl WormholeNttRelayer {
             });
         }
 
-        Err(WormholeNttError::SettlementDisabled(
-            "Wormhole NTT inbound settlement is paused on-chain and disabled in relayer until Phase 2"
-                .into(),
-        ))
+        if !self.settlement_enabled {
+            return Err(WormholeNttError::SettlementDisabled(
+                "Wormhole NTT inbound settlement is paused on-chain and disabled in relayer until Phase 2"
+                    .into(),
+            ));
+        }
+
+        self.store.try_reserve(&verified.vaa_hash).await?;
+
+        let deterministic_nonce = deterministic_ntt_nonce(
+            verified.emitter_chain,
+            &verified.emitter_address,
+            verified.sequence,
+            &verified.vaa_hash,
+        );
+
+        match self
+            .solana
+            .complete_ntt_settlement(&verified, &deterministic_nonce)
+            .await
+        {
+            Ok(solana_tx_signature) => {
+                let receipt = NttSettlementReceipt {
+                    deterministic_nonce,
+                    vaa_hash: verified.vaa_hash,
+                    work_id: verified.payload.work_id,
+                    provenance_hash: verified.payload.provenance_hash,
+                    emitter_chain: verified.emitter_chain,
+                    emitter_address: verified.emitter_address,
+                    sequence: verified.sequence,
+                    amount_minor_units: verified.payload.amount_minor_units,
+                    recipient: verified.payload.recipient,
+                    mode: verified.payload.mode,
+                    solana_tx_signature,
+                    settled_at: Utc::now(),
+                };
+                self.store.record(receipt.clone()).await?;
+                Ok(receipt)
+            }
+            Err(err) => {
+                self.store.release(&verified.vaa_hash).await;
+                Err(err)
+            }
+        }
     }
 
     pub async fn get_receipt(&self, vaa_hash: &str) -> Option<NttSettlementReceipt> {
