@@ -566,13 +566,10 @@ def main(argv: list[str] | None = None) -> int:
             print(f"  - {rel}: {reason}")
 
     if orphaned_manifests:
-        print(
-            f"repo hygiene FAILED: found {len(orphaned_manifests)} Cargo manifest(s) excluded from "
-            f"root [workspace].members:"
-        )
+        print(f"repo hygiene FAILED: found {len(orphaned_manifests)} orphaned Cargo manifest(s):")
         for rel in orphaned_manifests:
             print(
-                f"::error file={rel}::Package manifest omitted from root Cargo.toml workspace: {rel}"
+                f"::error file={rel}::Orphaned Cargo.toml not registered in root [workspace].members: {rel}"
             )
             print(f"  - {rel}")
 

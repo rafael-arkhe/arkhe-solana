@@ -1,316 +1,347 @@
-import { PublicKey } from '@solana/web3.js';
+import { PublicKey } from "@solana/web3.js";
 import {
-  ARKHE_MEMO_VERSION,
-  type AnchorInstructionName,
-  type AnchoredMemoRecord,
-  type MmrRootCheckpointAccount,
-} from '../anchor/client';
-import { hexToBytes } from './config';
+    ARKHE_MEMO_VERSION,
+    type AnchorInstructionName,
+    type AnchoredMemoRecord,
+    type MmrRootCheckpointAccount,
+} from "../anchor/client";
+import { hexToBytes } from "./config";
 
-export type WorkspaceMode = 'live' | 'demo';
+export type WorkspaceMode = "live" | "demo";
 
-export const WORKSPACE_MODE_QUERY_PARAM = 'mode';
-export const DEMO_MODE_QUERY_VALUE = 'demo';
+export const WORKSPACE_MODE_QUERY_PARAM = "mode";
+export const DEMO_MODE_QUERY_VALUE = "demo";
 
 export function parseWorkspaceModeFromSearch(search: string): WorkspaceMode {
-  const params = new URLSearchParams(search);
-  return params.get(WORKSPACE_MODE_QUERY_PARAM) === DEMO_MODE_QUERY_VALUE ? 'demo' : 'live';
+    const params = new URLSearchParams(search);
+    return params.get(WORKSPACE_MODE_QUERY_PARAM) === DEMO_MODE_QUERY_VALUE
+        ? "demo"
+        : "live";
 }
 
-export function buildUrlWithWorkspaceMode(currentHref: string, mode: WorkspaceMode): string {
-  const url = new URL(currentHref, 'http://localhost');
-  if (mode === 'demo') {
-    url.searchParams.set(WORKSPACE_MODE_QUERY_PARAM, DEMO_MODE_QUERY_VALUE);
-  } else {
-    url.searchParams.delete(WORKSPACE_MODE_QUERY_PARAM);
-  }
-  return `${url.pathname}${url.search}${url.hash}`;
+export function buildUrlWithWorkspaceMode(
+    currentHref: string,
+    mode: WorkspaceMode,
+): string {
+    const url = new URL(currentHref, "http://localhost");
+    if (mode === "demo") {
+        url.searchParams.set(WORKSPACE_MODE_QUERY_PARAM, DEMO_MODE_QUERY_VALUE);
+    } else {
+        url.searchParams.delete(WORKSPACE_MODE_QUERY_PARAM);
+    }
+    return `${url.pathname}${url.search}${url.hash}`;
 }
 
-export const DEMO_WORKSPACE_STORAGE_KEY = 'arkhe-solana-demo-workspace-v1';
+export const DEMO_WORKSPACE_STORAGE_KEY = "arkhe-solana-demo-workspace-v1";
 
 /**
  * Valid deterministic Solana public key used only for local offline demo records.
  */
-export const DEMO_AUTHORITY_ADDRESS = new PublicKey(new Uint8Array(32).fill(7)).toBase58();
+export const DEMO_AUTHORITY_ADDRESS = new PublicKey(
+    new Uint8Array(32).fill(7),
+).toBase58();
 
 export interface WorkspaceWorkRecord extends AnchoredMemoRecord {
-  title?: string;
-  royaltyPercent?: number;
-  isDemo?: boolean;
+    title?: string;
+    royaltyPercent?: number;
+    isDemo?: boolean;
 }
 
 export interface PersistedDemoWork {
-  signature: string;
-  slot: number;
-  blockTime: number | null;
-  authority: string;
-  recordHashHex: string;
-  metadataUri: string;
-  title: string;
-  royaltyPercent: number;
+    signature: string;
+    slot: number;
+    blockTime: number | null;
+    authority: string;
+    recordHashHex: string;
+    metadataUri: string;
+    title: string;
+    royaltyPercent: number;
 }
 
 export interface PersistedDemoActivity {
-  id: string;
-  instruction: AnchorInstructionName;
-  status: 'confirmed';
-  summary: string;
-  signature: string;
-  slot: number;
-  timestamp: number;
-  isDemo: true;
+    id: string;
+    instruction: AnchorInstructionName;
+    status: "confirmed";
+    summary: string;
+    signature: string;
+    slot: number;
+    timestamp: number;
+    isDemo: true;
 }
 
 export interface PersistedDemoWorkspaceState {
-  works: PersistedDemoWork[];
-  activities: PersistedDemoActivity[];
-  mmrRootHex: string;
-  leafCount: number;
-  checkpointSlot: number;
+    works: PersistedDemoWork[];
+    activities: PersistedDemoActivity[];
+    mmrRootHex: string;
+    leafCount: number;
+    checkpointSlot: number;
 }
 
 const INITIAL_DEMO_WORKS: PersistedDemoWork[] = [
-  {
-    signature: '8xK9DemoSig014SinfoniaCriptograficaArkheLocalm4Qp',
-    slot: 294_029_103,
-    blockTime: 1_765_463_528,
-    authority: DEMO_AUTHORITY_ADDRESS,
-    recordHashHex: 'b3a9f4c82d1e7094a5b6c3d2e1f08a7b9c4d5e6f1a2b3c4d5e6f7a8b9c0d1e2f',
-    metadataUri: 'ipfs://bafybeigarkhesinfoniacriptografica014demo',
-    title: 'Sinfonia Criptográfica #014',
-    royaltyPercent: 7.5,
-  },
-  {
-    signature: '5tW7DemoSig013MonolitoDeEstadoPdaArkheLocalk1Jx',
-    slot: 294_028_980,
-    blockTime: 1_765_462_519,
-    authority: DEMO_AUTHORITY_ADDRESS,
-    recordHashHex: '7e21d9a40f8c3b15e6a2d4f8c9b0a1e3d5f7b9c2a4b6c8d0e2f4a6b8c0d2e4f6',
-    metadataUri: 'ipfs://bafybeigarkhemonolitodeestadopda013demo',
-    title: 'Monólito de Estado PDA',
-    royaltyPercent: 5.0,
-  },
+    {
+        signature: "8xK9DemoSig014SinfoniaCriptograficaArkheLocalm4Qp",
+        slot: 294_029_103,
+        blockTime: 1_765_463_528,
+        authority: DEMO_AUTHORITY_ADDRESS,
+        recordHashHex:
+            "b3a9f4c82d1e7094a5b6c3d2e1f08a7b9c4d5e6f1a2b3c4d5e6f7a8b9c0d1e2f",
+        metadataUri: "ipfs://bafybeigarkhesinfoniacriptografica014demo",
+        title: "Sinfonia Criptográfica #014",
+        royaltyPercent: 7.5,
+    },
+    {
+        signature: "5tW7DemoSig013MonolitoDeEstadoPdaArkheLocalk1Jx",
+        slot: 294_028_980,
+        blockTime: 1_765_462_519,
+        authority: DEMO_AUTHORITY_ADDRESS,
+        recordHashHex:
+            "7e21d9a40f8c3b15e6a2d4f8c9b0a1e3d5f7b9c2a4b6c8d0e2f4a6b8c0d2e4f6",
+        metadataUri: "ipfs://bafybeigarkhemonolitodeestadopda013demo",
+        title: "Monólito de Estado PDA",
+        royaltyPercent: 5.0,
+    },
 ];
 
-function createInitialDemoActivities(now = Date.now()): PersistedDemoActivity[] {
-  return [
-    {
-      id: 'demo-act-1',
-      instruction: 'anchorMemo',
-      status: 'confirmed',
-      summary: 'Manifesto C2PA assinado para Sinfonia Criptográfica #014.',
-      signature: '8xK9DemoSig014SinfoniaCriptograficaArkheLocalm4Qp',
-      slot: 294_029_103,
-      timestamp: now - 120_000,
-      isDemo: true,
-    },
-    {
-      id: 'demo-act-2',
-      instruction: 'settleRoyalty',
-      status: 'confirmed',
-      summary: 'Liquidação local de 0.42 SOL distribuída ao criador.',
-      signature: '3vR2DemoRoyaltySettle042SolArkheLocaln9Lz',
-      slot: 294_029_042,
-      timestamp: now - 360_000,
-      isDemo: true,
-    },
-    {
-      id: 'demo-act-3',
-      instruction: 'anchorMemo',
-      status: 'confirmed',
-      summary: 'Hash BLAKE3 ancorado para Monólito de Estado PDA.',
-      signature: '5tW7DemoSig013MonolitoDeEstadoPdaArkheLocalk1Jx',
-      slot: 294_028_980,
-      timestamp: now - 900_000,
-      isDemo: true,
-    },
-  ];
+function createInitialDemoActivities(
+    now = Date.now(),
+): PersistedDemoActivity[] {
+    return [
+        {
+            id: "demo-act-1",
+            instruction: "anchorMemo",
+            status: "confirmed",
+            summary:
+                "Manifesto C2PA assinado para Sinfonia Criptográfica #014.",
+            signature: "8xK9DemoSig014SinfoniaCriptograficaArkheLocalm4Qp",
+            slot: 294_029_103,
+            timestamp: now - 120_000,
+            isDemo: true,
+        },
+        {
+            id: "demo-act-2",
+            instruction: "settleRoyalty",
+            status: "confirmed",
+            summary: "Liquidação local de 0.42 SOL distribuída ao criador.",
+            signature: "3vR2DemoRoyaltySettle042SolArkheLocaln9Lz",
+            slot: 294_029_042,
+            timestamp: now - 360_000,
+            isDemo: true,
+        },
+        {
+            id: "demo-act-3",
+            instruction: "anchorMemo",
+            status: "confirmed",
+            summary: "Hash BLAKE3 ancorado para Monólito de Estado PDA.",
+            signature: "5tW7DemoSig013MonolitoDeEstadoPdaArkheLocalk1Jx",
+            slot: 294_028_980,
+            timestamp: now - 900_000,
+            isDemo: true,
+        },
+    ];
 }
 
-export function createInitialDemoState(now = Date.now()): PersistedDemoWorkspaceState {
-  return {
-    works: INITIAL_DEMO_WORKS.map((w) => ({ ...w })),
-    activities: createInitialDemoActivities(now),
-    mmrRootHex: '7391a82f3c09b0bda7e8d7cf32918bb81734af8903c7320b9e83ca910901e8a9',
-    leafCount: 40_192,
-    checkpointSlot: 294_029_103,
-  };
+export function createInitialDemoState(
+    now = Date.now(),
+): PersistedDemoWorkspaceState {
+    return {
+        works: INITIAL_DEMO_WORKS.map((w) => ({ ...w })),
+        activities: createInitialDemoActivities(now),
+        mmrRootHex:
+            "7391a82f3c09b0bda7e8d7cf32918bb81734af8903c7320b9e83ca910901e8a9",
+        leafCount: 40_192,
+        checkpointSlot: 294_029_103,
+    };
 }
 
 export function loadDemoWorkspaceState(): PersistedDemoWorkspaceState {
-  if (typeof window === 'undefined') {
-    return createInitialDemoState();
-  }
-  try {
-    const raw = window.localStorage.getItem(DEMO_WORKSPACE_STORAGE_KEY);
-    if (!raw) {
-      return createInitialDemoState();
+    if (typeof window === "undefined") {
+        return createInitialDemoState();
     }
-    const parsed = JSON.parse(raw) as Partial<PersistedDemoWorkspaceState>;
-    if (!Array.isArray(parsed.works) || parsed.works.length === 0) {
-      return createInitialDemoState();
+    try {
+        const raw = window.localStorage.getItem(DEMO_WORKSPACE_STORAGE_KEY);
+        if (!raw) {
+            return createInitialDemoState();
+        }
+        const parsed = JSON.parse(raw) as Partial<PersistedDemoWorkspaceState>;
+        if (!Array.isArray(parsed.works) || parsed.works.length === 0) {
+            return createInitialDemoState();
+        }
+        return {
+            works: parsed.works,
+            activities: Array.isArray(parsed.activities)
+                ? parsed.activities
+                : createInitialDemoActivities(),
+            mmrRootHex:
+                typeof parsed.mmrRootHex === "string" &&
+                parsed.mmrRootHex.length === 64
+                    ? parsed.mmrRootHex
+                    : "7391a82f3c09b0bda7e8d7cf32918bb81734af8903c7320b9e83ca910901e8a9",
+            leafCount:
+                typeof parsed.leafCount === "number"
+                    ? parsed.leafCount
+                    : 40_192,
+            checkpointSlot:
+                typeof parsed.checkpointSlot === "number"
+                    ? parsed.checkpointSlot
+                    : 294_029_103,
+        };
+    } catch {
+        return createInitialDemoState();
     }
-    return {
-      works: parsed.works,
-      activities: Array.isArray(parsed.activities)
-        ? parsed.activities
-        : createInitialDemoActivities(),
-      mmrRootHex:
-        typeof parsed.mmrRootHex === 'string' && parsed.mmrRootHex.length === 64
-          ? parsed.mmrRootHex
-          : '7391a82f3c09b0bda7e8d7cf32918bb81734af8903c7320b9e83ca910901e8a9',
-      leafCount: typeof parsed.leafCount === 'number' ? parsed.leafCount : 40_192,
-      checkpointSlot:
-        typeof parsed.checkpointSlot === 'number' ? parsed.checkpointSlot : 294_029_103,
-    };
-  } catch {
-    return createInitialDemoState();
-  }
 }
 
-export function saveDemoWorkspaceState(state: PersistedDemoWorkspaceState): void {
-  if (typeof window === 'undefined') return;
-  try {
-    window.localStorage.setItem(DEMO_WORKSPACE_STORAGE_KEY, JSON.stringify(state));
-  } catch {
-    // Ignore storage quota or private browsing errors
-  }
+export function saveDemoWorkspaceState(
+    state: PersistedDemoWorkspaceState,
+): void {
+    if (typeof window === "undefined") return;
+    try {
+        window.localStorage.setItem(
+            DEMO_WORKSPACE_STORAGE_KEY,
+            JSON.stringify(state),
+        );
+    } catch {
+        // Ignore storage quota or private browsing errors
+    }
 }
 
 export function clearDemoWorkspaceState(): PersistedDemoWorkspaceState {
-  if (typeof window !== 'undefined') {
-    try {
-      window.localStorage.removeItem(DEMO_WORKSPACE_STORAGE_KEY);
-    } catch {
-      // Ignore storage errors
+    if (typeof window !== "undefined") {
+        try {
+            window.localStorage.removeItem(DEMO_WORKSPACE_STORAGE_KEY);
+        } catch {
+            // Ignore storage errors
+        }
     }
-  }
-  return createInitialDemoState();
+    return createInitialDemoState();
 }
 
-export function toWorkspaceWorkRecords(works: PersistedDemoWork[]): WorkspaceWorkRecord[] {
-  return works.map((item) => ({
-    signature: item.signature,
-    slot: item.slot,
-    blockTime: item.blockTime,
-    version: ARKHE_MEMO_VERSION,
-    authority: item.authority,
-    recordHash: hexToBytes(item.recordHashHex),
-    recordHashHex: item.recordHashHex,
-    metadataUri: item.metadataUri,
-    title: item.title,
-    royaltyPercent: item.royaltyPercent,
-    isDemo: true,
-  }));
+export function toWorkspaceWorkRecords(
+    works: PersistedDemoWork[],
+): WorkspaceWorkRecord[] {
+    return works.map((item) => ({
+        signature: item.signature,
+        slot: item.slot,
+        blockTime: item.blockTime,
+        version: ARKHE_MEMO_VERSION,
+        authority: item.authority,
+        recordHash: hexToBytes(item.recordHashHex),
+        recordHashHex: item.recordHashHex,
+        metadataUri: item.metadataUri,
+        title: item.title,
+        royaltyPercent: item.royaltyPercent,
+        isDemo: true,
+    }));
 }
 
 export function toDemoMmrCheckpoint(
-  state: PersistedDemoWorkspaceState
+    state: PersistedDemoWorkspaceState,
 ): MmrRootCheckpointAccount {
-  const rootBytes = hexToBytes(state.mmrRootHex);
-  return {
-    pda: 'DemoMmrRootCheckpointPDA11111111111111111111',
-    authority: DEMO_AUTHORITY_ADDRESS,
-    pendingAuthority: '11111111111111111111111111111111',
-    root: rootBytes,
-    rootHex: state.mmrRootHex,
-    leafCount: BigInt(state.leafCount),
-    updatedAtSlot: BigInt(state.checkpointSlot),
-    rootHistory: [rootBytes],
-    rootHistoryHex: [state.mmrRootHex],
-    rootHistoryIndex: 1,
-    rootHistoryLen: 1,
-    bump: 255,
-  };
+    const rootBytes = hexToBytes(state.mmrRootHex);
+    return {
+        pda: "DemoMmrRootCheckpointPDA11111111111111111111",
+        authority: DEMO_AUTHORITY_ADDRESS,
+        pendingAuthority: "11111111111111111111111111111111",
+        root: rootBytes,
+        rootHex: state.mmrRootHex,
+        leafCount: BigInt(state.leafCount),
+        updatedAtSlot: BigInt(state.checkpointSlot),
+        rootHistory: [rootBytes],
+        rootHistoryHex: [state.mmrRootHex],
+        rootHistoryIndex: 1,
+        rootHistoryLen: 1,
+        bump: 255,
+    };
 }
 
 export function appendDemoWork(
-  prev: PersistedDemoWorkspaceState,
-  params: {
-    recordHashHex: string;
-    metadataUri: string;
-    title?: string;
-    royaltyPercent?: number;
-  },
-  now = Date.now()
-): { nextState: PersistedDemoWorkspaceState; signature: string; slot: number } {
-  const normalizedHex = params.recordHashHex.replace(/^0x/i, '').toLowerCase();
-  const nextSlot = prev.checkpointSlot + 1;
-  const suffix = now.toString(36).slice(-4);
-  const signature = `Demo${normalizedHex.slice(0, 12)}ArkheLocal${suffix}`;
-  const cleanUri = params.metadataUri.trim();
-  const resolvedTitle =
-    params.title?.trim() ||
-    (cleanUri.startsWith('ipfs://') || cleanUri.startsWith('https://')
-      ? `Obra Local #${prev.works.length + 1}`
-      : cleanUri);
-
-  const newWork: PersistedDemoWork = {
-    signature,
-    slot: nextSlot,
-    blockTime: Math.floor(now / 1000),
-    authority: DEMO_AUTHORITY_ADDRESS,
-    recordHashHex: normalizedHex,
-    metadataUri: cleanUri,
-    title: resolvedTitle,
-    royaltyPercent: params.royaltyPercent ?? 5.0,
-  };
-
-  const newActivity: PersistedDemoActivity = {
-    id: `demo-anchor-${now}-${Math.random().toString(36).slice(2, 6)}`,
-    instruction: 'anchorMemo',
-    status: 'confirmed',
-    summary: `Hash BLAKE3 ancorado localmente para ${resolvedTitle}.`,
-    signature,
-    slot: nextSlot,
-    timestamp: now,
-    isDemo: true,
-  };
-
-  return {
-    signature,
-    slot: nextSlot,
-    nextState: {
-      works: [newWork, ...prev.works],
-      activities: [newActivity, ...prev.activities],
-      mmrRootHex: normalizedHex.length === 64 ? normalizedHex : prev.mmrRootHex,
-      leafCount: prev.leafCount + 1,
-      checkpointSlot: nextSlot,
+    prev: PersistedDemoWorkspaceState,
+    params: {
+        recordHashHex: string;
+        metadataUri: string;
+        title?: string;
+        royaltyPercent?: number;
     },
-  };
+    now = Date.now(),
+): { nextState: PersistedDemoWorkspaceState; signature: string; slot: number } {
+    const normalizedHex = params.recordHashHex
+        .replace(/^0x/i, "")
+        .toLowerCase();
+    const nextSlot = prev.checkpointSlot + 1;
+    const suffix = now.toString(36).slice(-4);
+    const signature = `Demo${normalizedHex.slice(0, 12)}ArkheLocal${suffix}`;
+    const cleanUri = params.metadataUri.trim();
+    const resolvedTitle =
+        params.title?.trim() ||
+        (cleanUri.startsWith("ipfs://") || cleanUri.startsWith("https://")
+            ? `Obra Local #${prev.works.length + 1}`
+            : cleanUri);
+
+    const newWork: PersistedDemoWork = {
+        signature,
+        slot: nextSlot,
+        blockTime: Math.floor(now / 1000),
+        authority: DEMO_AUTHORITY_ADDRESS,
+        recordHashHex: normalizedHex,
+        metadataUri: cleanUri,
+        title: resolvedTitle,
+        royaltyPercent: params.royaltyPercent ?? 5.0,
+    };
+
+    const newActivity: PersistedDemoActivity = {
+        id: `demo-anchor-${now}-${Math.random().toString(36).slice(2, 6)}`,
+        instruction: "anchorMemo",
+        status: "confirmed",
+        summary: `Hash BLAKE3 ancorado localmente para ${resolvedTitle}.`,
+        signature,
+        slot: nextSlot,
+        timestamp: now,
+        isDemo: true,
+    };
+
+    return {
+        signature,
+        slot: nextSlot,
+        nextState: {
+            works: [newWork, ...prev.works],
+            activities: [newActivity, ...prev.activities],
+            mmrRootHex:
+                normalizedHex.length === 64 ? normalizedHex : prev.mmrRootHex,
+            leafCount: prev.leafCount + 1,
+            checkpointSlot: nextSlot,
+        },
+    };
 }
 
 export function appendDemoRoyaltyActivity(
-  prev: PersistedDemoWorkspaceState,
-  params: {
-    summary: string;
-    recordHashHex?: string;
-  },
-  now = Date.now()
-): { nextState: PersistedDemoWorkspaceState; signature: string; slot: number } {
-  const nextSlot = prev.checkpointSlot + 1;
-  const seed = (params.recordHashHex ?? prev.mmrRootHex).slice(0, 10);
-  const signature = `DemoRoyalty${seed}${now.toString(36).slice(-4)}`;
-
-  const newActivity: PersistedDemoActivity = {
-    id: `demo-royalty-${now}-${Math.random().toString(36).slice(2, 6)}`,
-    instruction: 'settleRoyalty',
-    status: 'confirmed',
-    summary: params.summary,
-    signature,
-    slot: nextSlot,
-    timestamp: now,
-    isDemo: true,
-  };
-
-  return {
-    signature,
-    slot: nextSlot,
-    nextState: {
-      ...prev,
-      activities: [newActivity, ...prev.activities],
-      checkpointSlot: nextSlot,
+    prev: PersistedDemoWorkspaceState,
+    params: {
+        summary: string;
+        recordHashHex?: string;
     },
-  };
+    now = Date.now(),
+): { nextState: PersistedDemoWorkspaceState; signature: string; slot: number } {
+    const nextSlot = prev.checkpointSlot + 1;
+    const seed = (params.recordHashHex ?? prev.mmrRootHex).slice(0, 10);
+    const signature = `DemoRoyalty${seed}${now.toString(36).slice(-4)}`;
+
+    const newActivity: PersistedDemoActivity = {
+        id: `demo-royalty-${now}-${Math.random().toString(36).slice(2, 6)}`,
+        instruction: "settleRoyalty",
+        status: "confirmed",
+        summary: params.summary,
+        signature,
+        slot: nextSlot,
+        timestamp: now,
+        isDemo: true,
+    };
+
+    return {
+        signature,
+        slot: nextSlot,
+        nextState: {
+            ...prev,
+            activities: [newActivity, ...prev.activities],
+            checkpointSlot: nextSlot,
+        },
+    };
 }

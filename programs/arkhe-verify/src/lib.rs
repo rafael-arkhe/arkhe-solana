@@ -972,4 +972,69 @@ mod tests {
         // 8 disc + 32 record_hash + 8 amount + 32 settlement_id + 4 vec len + 64 proof
         assert_eq!(settle_data.len(), 8 + 32 + 8 + 32 + 4 + proof.len());
     }
+
+    #[test]
+    fn on_chain_verifier_matches_federated_conformance_vector_and_fails_closed() {
+        const FEDERATED_JSON: &str =
+            include_str!("../../../tests/vectors/akg_federated_conformance_v1.json");
+        let root_hex = "ee920177eec7fb7222df7ad4bfd2b7296ed9701d40d752a4353347ec723bee93";
+        let leaf_hex = "4e72da1ba1c323826d500e3c935fd26029f01e6e3b250f2bcd3ef56e00289b2c";
+        let h0_hex = "3759cff88a5531cd47ebd9fa8e0cdb3e662567186fa09744ac9001020e7e987d";
+        let h1_hex = "97c1d540abddca22d7f7c6296dbb92d8245c959cd4ecb0e2536791f027eb9401";
+        let h2_hex = "12536b7e56c823b404f4d73e4aa68a1bbcf785d7148166def4cd58220ad4d743";
+        assert!(FEDERATED_JSON.contains(root_hex));
+        assert!(FEDERATED_JSON.contains(leaf_hex));
+
+        let root = hex_to_32(root_hex);
+        let leaf = hex_to_32(leaf_hex);
+        let hashes = vec![hex_to_32(h0_hex), hex_to_32(h1_hex), hex_to_32(h2_hex)];
+        let directions = vec![
+            "right".to_string(),
+            "left".to_string(),
+            "bag_peak_1".to_string(),
+        ];
+
+        let valid_proof = SerializedInclusionProof {
+            expected_root: root,
+            leaf_index: 2,
+            total_leaves: 5,
+            hashes: hashes.clone(),
+            directions: directions.clone(),
+        };
+        let valid_bytes = encode_proof(&valid_proof);
+        assert_eq!(
+            verify_mmr_inclusion_proof_bytes(&leaf, &valid_bytes).unwrap(),
+            root
+        );
+
+        // Tampered leaf fails closed
+        let mut bad_leaf = leaf;
+        bad_leaf[0] ^= 0xff;
+        assert!(verify_mmr_inclusion_proof_bytes(&bad_leaf, &valid_bytes).is_err());
+
+        // Tampered expected root fails closed
+        let mut bad_root_proof = valid_proof.clone();
+        bad_root_proof.expected_root[0] ^= 0xff;
+        assert!(verify_mmr_inclusion_proof_bytes(&leaf, &encode_proof(&bad_root_proof)).is_err());
+
+        // Out-of-bounds leaf index fails closed
+        let mut oob_proof = valid_proof.clone();
+        oob_proof.leaf_index = 5;
+        assert!(verify_mmr_inclusion_proof_bytes(&leaf, &encode_proof(&oob_proof)).is_err());
+
+        // Mismatched hashes/directions length fails closed
+        let mut mismatch_proof = valid_proof.clone();
+        mismatch_proof.hashes.pop();
+        assert!(verify_mmr_inclusion_proof_bytes(&leaf, &encode_proof(&mismatch_proof)).is_err());
+
+        // Invalid direction fails closed
+        let mut bad_dir_proof = valid_proof.clone();
+        bad_dir_proof.directions[1] = "up".to_string();
+        assert!(verify_mmr_inclusion_proof_bytes(&leaf, &encode_proof(&bad_dir_proof)).is_err());
+
+        // Duplicate peak index fails closed
+        let mut dup_peak_proof = valid_proof;
+        dup_peak_proof.directions[2] = "bag_peak_0".to_string();
+        assert!(verify_mmr_inclusion_proof_bytes(&leaf, &encode_proof(&dup_peak_proof)).is_err());
+    }
 }
