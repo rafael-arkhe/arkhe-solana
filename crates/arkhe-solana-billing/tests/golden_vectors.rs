@@ -57,13 +57,13 @@ fn run_golden_vectors() {
             "GGUF Canonicalization" => {
                 let expected = v.expected_output["canonical_cbor_hex"].as_str().unwrap();
                 assert_eq!(
-                    native.canonicalize_gguf(&v.input["metadata"]),
+                    native.canonicalize_gguf(&v.input["metadata"]).unwrap(),
                     expected,
                     "Native GGUF failed on {}",
                     v.id
                 );
                 assert_eq!(
-                    wasm.canonicalize_gguf(&v.input["metadata"]),
+                    wasm.canonicalize_gguf(&v.input["metadata"]).unwrap(),
                     expected,
                     "WASM GGUF failed on {}",
                     v.id
@@ -92,8 +92,9 @@ fn run_golden_vectors() {
                     .map(|s| s.as_str().unwrap().to_string())
                     .collect();
 
-                let (native_root, native_hashes, native_dirs) = native.mmr_root(&leaves, index);
-                let (wasm_root, wasm_hashes, wasm_dirs) = wasm.mmr_root(&leaves, index);
+                let (native_root, native_hashes, native_dirs) =
+                    native.mmr_root(&leaves, index).unwrap();
+                let (wasm_root, wasm_hashes, wasm_dirs) = wasm.mmr_root(&leaves, index).unwrap();
 
                 assert_eq!(
                     native_root, expected_root,
@@ -126,28 +127,25 @@ fn run_golden_vectors() {
             "C2PA Manifest Parsing" => {
                 if v.expected_output.get("error").is_some() {
                     assert!(
-                        native
-                            .canonicalize_c2pa_checked(&v.input["claim_json"])
-                            .is_err(),
+                        native.canonicalize_c2pa(&v.input["claim_json"]).is_err(),
                         "Native C2PA should reject invalid claim {}",
                         v.id
                     );
                     assert!(
-                        wasm.canonicalize_c2pa_checked(&v.input["claim_json"])
-                            .is_err(),
+                        wasm.canonicalize_c2pa(&v.input["claim_json"]).is_err(),
                         "WASM C2PA should reject invalid claim {}",
                         v.id
                     );
                 } else {
                     let expected = v.expected_output["canonical_cbor_hex"].as_str().unwrap();
                     assert_eq!(
-                        native.canonicalize_c2pa(&v.input["claim_json"]),
+                        native.canonicalize_c2pa(&v.input["claim_json"]).unwrap(),
                         expected,
                         "Native C2PA failed on {}",
                         v.id
                     );
                     assert_eq!(
-                        wasm.canonicalize_c2pa(&v.input["claim_json"]),
+                        wasm.canonicalize_c2pa(&v.input["claim_json"]).unwrap(),
                         expected,
                         "WASM C2PA failed on {}",
                         v.id

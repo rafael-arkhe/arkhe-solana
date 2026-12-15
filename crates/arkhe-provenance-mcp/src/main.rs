@@ -68,7 +68,11 @@ async fn main() -> anyhow::Result<()> {
 
     let addr = SocketAddr::from(([0, 0, 0, 0], port));
     let listener = tokio::net::TcpListener::bind(addr).await?;
-    tracing::info!(%addr, "Arkhe metered MCP server listening");
+    tracing::info!(
+        %addr,
+        runtime_client_configured = shared.runtime_client().is_some(),
+        "Arkhe metered MCP server listening"
+    );
 
     axum::serve(listener, app)
         .with_graceful_shutdown(async move {

@@ -1,6 +1,7 @@
 import { initWebGPU } from './backend';
 import blake3WGSL from './shaders/blake3.wgsl?raw';
 
+export const WEBGPU_MOCK_SHADER_VERSION = 'v1.0-mock-poc' as const;
 export const HASH_BYTE_LENGTH = 32;
 export const BLOCK_BYTE_LENGTH = 64;
 export const WORKGROUP_SIZE = 64;
@@ -60,7 +61,17 @@ function computeBoundedChunkByteSize(device: GPUDevice, requestedMaxBytes: numbe
   return Math.max(BLOCK_BYTE_LENGTH, Math.floor(bounded / BLOCK_BYTE_LENGTH) * BLOCK_BYTE_LENGTH);
 }
 
+/**
+ * @experimental Non-production WebGPU compute pipeline simulation (`v1.0-mock-poc`).
+ *
+ * Uses the simplified POC shader (`shaders/blake3.wgsl`) which does NOT implement
+ * full canonical BLAKE3 Merkle chaining or message scheduling. Excluded from the
+ * production `computeHash` import graph — use `computeHash` (`blake3-wasm-rs`)
+ * for all cryptographic hashing and on-chain anchoring.
+ */
 export class WebGPUHasher {
+  readonly shaderVersion = WEBGPU_MOCK_SHADER_VERSION;
+  readonly isExperimentalMock = true as const;
   private readonly requestedChunkBytes: number;
   private resources: PooledResources | null = null;
   private queueTail: Promise<void> = Promise.resolve();
