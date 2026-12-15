@@ -104,6 +104,8 @@ function resolveCssColor(value: string, vars: Record<string, string>, depth = 0)
   return resolveCssColor(resolved, vars, depth + 1);
 }
 
+type ThemeMode = 'dark' | 'light';
+
 function extractLightCssVars(tokensCss: string): Record<string, string> {
   const vars: Record<string, string> = {};
   const rootMatch = tokensCss.match(/:root\s*\{([^}]*)\}/);
@@ -134,12 +136,10 @@ function extractThemeColors(
   return colors;
 }
 
-describe('WCAG 2.2 border token and focus indicator contrast', () => {
+describe('WCAG 2.2 border token, text contrast, and focus indicator contrast', () => {
   let indexCssRaw = '';
-  let darkVars: Record<string, string> = {};
-  let lightVars: Record<string, string> = {};
-  let colors: Record<string, string> = {};
-  let lightColors: Record<string, string> = {};
+  let themeVars: Record<ThemeMode, Record<string, string>> = { dark: {}, light: {} };
+  let themeColors: Record<ThemeMode, Record<string, string>> = { dark: {}, light: {} };
 
   beforeAll(async () => {
     const fsModuleName: string = 'node:fs';
@@ -151,31 +151,13 @@ describe('WCAG 2.2 border token and focus indicator contrast', () => {
       new URL('../../node_modules/@arkhe/tokens/dist/tokens.css', import.meta.url),
       'utf-8',
     );
-    darkVars = extractDarkCssVars(tokensCssRaw);
-    lightVars = extractLightCssVars(tokensCssRaw);
-    colors = extractThemeColors(indexCssRaw, darkVars);
-    lightColors = extractThemeColors(indexCssRaw, lightVars);
-  });
-
-  it('meets >= 3:1 non-text contrast for outline-interactive and outline on dark container surfaces', () => {
-    const surfaces = [
-      colors['surface-container-low'],
-      colors['surface-container'],
-      colors['surface-container-high'],
-    ];
-
-    expect(colors['outline-interactive']).toMatch(/^#[0-9a-fA-F]{6}$/);
-    expect(colors.outline).toMatch(/^#[0-9a-fA-F]{6}$/);
-    for (const surface of surfaces) {
-      expect(surface).toMatch(/^#[0-9a-fA-F]{6}$/);
-      expect(contrastRatio(colors['outline-interactive'], surface)).toBeGreaterThanOrEqual(3);
-      expect(contrastRatio(colors.outline, surface)).toBeGreaterThanOrEqual(3);
-    }
-  });
-
-  it('meets >= 3:1 contrast for primary and tertiary focus rings against surface-container', () => {
-    expect(contrastRatio(colors.tertiary, colors['surface-container'])).toBeGreaterThanOrEqual(3);
-    expect(contrastRatio(colors.primary, colors['surface-container'])).toBeGreaterThanOrEqual(3);
+    const darkVars = extractDarkCssVars(tokensCssRaw);
+    const lightVars = extractLightCssVars(tokensCssRaw);
+    themeVars = { dark: darkVars, light: lightVars };
+    themeColors = {
+      dark: extractThemeColors(indexCssRaw, darkVars),
+      light: extractThemeColors(indexCssRaw, lightVars),
+    };
   });
 
   it('keeps @arkhe/tokens/tailwind-v4.css as the canonical token import in index.css', () => {
@@ -184,87 +166,133 @@ describe('WCAG 2.2 border token and focus indicator contrast', () => {
     expect(imports).not.toContain('@arkhe/ui/theme.css');
   });
 
-  it('meets >= 4.5:1 text contrast and >= 3:1 focus-ring contrast in both light and dark themes', () => {
-    const lightSurfaces = [
-      lightColors['surface-container-low'],
-      lightColors['surface-container'],
-      lightColors['surface-container-high'],
-    ];
-    const darkSurfaces = [
-      colors['surface-container-low'],
-      colors['surface-container'],
-      colors['surface-container-high'],
-    ];
+  it.each<ThemeMode>(['dark', 'light'])(
+    'meets >= 3:1 non-text contrast for outline-interactive and outline in [data-theme="%s"]',
+    (theme) => {
+      const colors = themeColors[theme];
+      const surfaces = [
+        colors['surface-container-low'],
+        colors['surface-container'],
+        colors['surface-container-high'],
+      ];
 
-    for (const surface of lightSurfaces) {
-      expect(contrastRatio(lightColors['secondary-fixed'], surface)).toBeGreaterThanOrEqual(4.5);
-      expect(contrastRatio(lightColors.tertiary, surface)).toBeGreaterThanOrEqual(4.5);
-      expect(contrastRatio(lightColors['solana-warning'], surface)).toBeGreaterThanOrEqual(4.5);
+      expect(colors['outline-interactive']).toMatch(/^#[0-9a-fA-F]{6}$/);
+      expect(colors.outline).toMatch(/^#[0-9a-fA-F]{6}$/);
+      for (const surface of surfaces) {
+        expect(surface).toMatch(/^#[0-9a-fA-F]{6}$/);
+        expect(contrastRatio(colors['outline-interactive'], surface)).toBeGreaterThanOrEqual(3);
+        expect(contrastRatio(colors.outline, surface)).toBeGreaterThanOrEqual(3);
+      }
+    },
+  );
+
+  it.each<ThemeMode>(['dark', 'light'])(
+    'meets >= 4.5:1 text and status accent contrast in [data-theme="%s"]',
+    (theme) => {
+      const colors = themeColors[theme];
+      const baseSurfaces = [colors['surface-container-low'], colors['surface-container']];
+
+      for (const token of [
+        'on-surface',
+        'on-surface-variant',
+        'primary',
+        'secondary-fixed',
+        'tertiary',
+        'warning',
+        'solana-warning',
+        'error',
+      ]) {
+        expect(colors[token], `Missing token --color-${token} in ${theme}`).toMatch(
+          /^#[0-9a-fA-F]{6}$/,
+        );
+        for (const surface of baseSurfaces) {
+          expect(
+            contrastRatio(colors[token], surface),
+            `Expected ${token} (${colors[token]}) on ${surface} in ${theme} >= 4.5:1`,
+          ).toBeGreaterThanOrEqual(4.5);
+        }
+      }
+
+      // Active navigation links render text-tertiary on surface-container-high
       expect(
-        contrastRatio(resolveCssColor(lightVars['--focus-ring'], lightVars), surface),
-      ).toBeGreaterThanOrEqual(3);
+        contrastRatio(colors.tertiary, colors['surface-container-high']),
+      ).toBeGreaterThanOrEqual(4.5);
+
+      // Demo warning pill/banner renders warning and solana-warning on warning-soft
+      expect(colors['warning-soft']).toMatch(/^#[0-9a-fA-F]{6}$/);
+      expect(colors['warning-border']).toMatch(/^#[0-9a-fA-F]{6}$/);
+      expect(contrastRatio(colors.warning, colors['warning-soft'])).toBeGreaterThanOrEqual(4.5);
       expect(
-        contrastRatio(resolveCssColor(lightVars['--border-control'], lightVars), surface),
-      ).toBeGreaterThanOrEqual(3);
-    }
-    expect(
-      contrastRatio(lightColors['solana-warning'], lightColors['solana-warning-soft']),
-    ).toBeGreaterThanOrEqual(4.5);
+        contrastRatio(colors['solana-warning'], colors['solana-warning-soft']),
+      ).toBeGreaterThanOrEqual(4.5);
+    },
+  );
 
-    for (const surface of darkSurfaces) {
-      expect(contrastRatio(colors['secondary-fixed'], surface)).toBeGreaterThanOrEqual(4.5);
-      expect(contrastRatio(colors.tertiary, surface)).toBeGreaterThanOrEqual(4.5);
-      expect(contrastRatio(colors['solana-warning'], surface)).toBeGreaterThanOrEqual(4.5);
-      expect(
-        contrastRatio(resolveCssColor(darkVars['--focus-ring'], darkVars), surface),
-      ).toBeGreaterThanOrEqual(3);
-      expect(
-        contrastRatio(resolveCssColor(darkVars['--border-control'], darkVars), surface),
-      ).toBeGreaterThanOrEqual(3);
-    }
-    expect(
-      contrastRatio(colors['solana-warning'], colors['solana-warning-soft']),
-    ).toBeGreaterThanOrEqual(4.5);
+  it.each<ThemeMode>(['dark', 'light'])(
+    'meets >= 3:1 contrast for --focus-ring, primary, tertiary, and --border-control in [data-theme="%s"]',
+    (theme) => {
+      const colors = themeColors[theme];
+      const vars = themeVars[theme];
+      const focusRingHex = resolveCssColor(vars['--focus-ring'], vars);
+      const borderControlHex = resolveCssColor(vars['--border-control'], vars);
 
-    expect(indexCssRaw).toContain(
-      'outline: 2px solid var(--focus-ring, var(--arkhe-focus-ring)) !important;',
-    );
-    expect(indexCssRaw).toContain('outline-offset: 2px !important;');
-    expect(indexCssRaw).toMatch(/\[data-slot=['"]theme-toggle['"]\]/);
-  });
+      expect(focusRingHex).toMatch(/^#[0-9a-fA-F]{6}$/);
+      expect(borderControlHex).toMatch(/^#[0-9a-fA-F]{6}$/);
+      expect(indexCssRaw).toContain(
+        'outline: 2px solid var(--focus-ring, var(--arkhe-focus-ring)) !important;',
+      );
+      expect(indexCssRaw).toContain('outline-offset: 2px !important;');
+      expect(indexCssRaw).toMatch(/\[data-slot=['"]theme-toggle['"]\]/);
 
-  it('uses >= 3:1 border colors for wallet adapter modal overrides in index.css', () => {
-    const modalWrapperMatch = indexCssRaw.match(/\.wallet-adapter-modal-wrapper\s*\{[^}]*\}/);
-    const modalButtonMatch = indexCssRaw.match(
-      /\.wallet-adapter-modal-list\s+\.wallet-adapter-button\s*\{[^}]*\}/,
-    );
-    const modalButtonHoverMatch = indexCssRaw.match(
-      /\.wallet-adapter-modal-list\s+\.wallet-adapter-button:hover\s*\{[^}]*\}/,
-    );
+      for (const surface of [
+        colors['surface-container-low'],
+        colors['surface-container'],
+        colors['surface-container-high'],
+      ]) {
+        expect(contrastRatio(focusRingHex, surface)).toBeGreaterThanOrEqual(3);
+        expect(contrastRatio(borderControlHex, surface)).toBeGreaterThanOrEqual(3);
+        expect(contrastRatio(colors.tertiary, surface)).toBeGreaterThanOrEqual(3);
+        expect(contrastRatio(colors.primary, surface)).toBeGreaterThanOrEqual(3);
+      }
+    },
+  );
 
-    expect(modalWrapperMatch?.[0]).toBeTruthy();
-    expect(modalButtonMatch?.[0]).toBeTruthy();
-    expect(modalButtonHoverMatch?.[0]).toBeTruthy();
+  it.each<ThemeMode>(['dark', 'light'])(
+    'uses >= 3:1 border colors for wallet adapter modal overrides in index.css in [data-theme="%s"]',
+    (theme) => {
+      const vars = themeVars[theme];
+      const modalWrapperMatch = indexCssRaw.match(/\.wallet-adapter-modal-wrapper\s*\{[^}]*\}/);
+      const modalButtonMatch = indexCssRaw.match(
+        /\.wallet-adapter-modal-list\s+\.wallet-adapter-button\s*\{[^}]*\}/,
+      );
+      const modalButtonHoverMatch = indexCssRaw.match(
+        /\.wallet-adapter-modal-list\s+\.wallet-adapter-button:hover\s*\{[^}]*\}/,
+      );
 
-    const extractProp = (block: string, prop: string) => {
-      const match = block.match(new RegExp(`${prop}:\\s*([^;!]+)`));
-      return match ? resolveCssColor(match[1].replace(/^1px solid\s+/, ''), darkVars) : undefined;
-    };
+      expect(modalWrapperMatch?.[0]).toBeTruthy();
+      expect(modalButtonMatch?.[0]).toBeTruthy();
+      expect(modalButtonHoverMatch?.[0]).toBeTruthy();
 
-    const wrapperBg = extractProp(modalWrapperMatch![0], 'background-color');
-    const wrapperBorder = extractProp(modalWrapperMatch![0], 'border');
-    const buttonBg = extractProp(modalButtonMatch![0], 'background-color');
-    const buttonBorder = extractProp(modalButtonMatch![0], 'border');
-    const buttonHoverBg = extractProp(modalButtonHoverMatch![0], 'background-color');
-    const buttonHoverBorder = extractProp(modalButtonHoverMatch![0], 'border-color');
+      const extractProp = (block: string, prop: string) => {
+        const match = block.match(new RegExp(`${prop}:\\s*([^;!]+)`));
+        return match ? resolveCssColor(match[1].replace(/^1px solid\s+/, ''), vars) : undefined;
+      };
 
-    expect(wrapperBorder).toMatch(/^#[0-9a-fA-F]{6}$/);
-    expect(buttonBorder).toMatch(/^#[0-9a-fA-F]{6}$/);
-    expect(buttonHoverBorder).toMatch(/^#[0-9a-fA-F]{6}$/);
-    expect(contrastRatio(wrapperBorder!, wrapperBg!)).toBeGreaterThanOrEqual(3);
-    expect(contrastRatio(buttonBorder!, buttonBg!)).toBeGreaterThanOrEqual(3);
-    expect(contrastRatio(buttonHoverBorder!, buttonHoverBg!)).toBeGreaterThanOrEqual(3);
-  });
+      const wrapperBg = extractProp(modalWrapperMatch![0], 'background-color');
+      const wrapperBorder = extractProp(modalWrapperMatch![0], 'border');
+      const buttonBg = extractProp(modalButtonMatch![0], 'background-color');
+      const buttonBorder = extractProp(modalButtonMatch![0], 'border');
+      const buttonHoverBg = extractProp(modalButtonHoverMatch![0], 'background-color');
+      const buttonHoverBorder = extractProp(modalButtonHoverMatch![0], 'border-color');
+
+      expect(wrapperBorder).toMatch(/^#[0-9a-fA-F]{6}$/);
+      expect(buttonBorder).toMatch(/^#[0-9a-fA-F]{6}$/);
+      expect(buttonHoverBorder).toMatch(/^#[0-9a-fA-F]{6}$/);
+      expect(contrastRatio(wrapperBorder!, wrapperBg!)).toBeGreaterThanOrEqual(3);
+      expect(contrastRatio(buttonBorder!, buttonBg!)).toBeGreaterThanOrEqual(3);
+      expect(contrastRatio(buttonHoverBorder!, buttonHoverBg!)).toBeGreaterThanOrEqual(3);
+    },
+  );
 });
 
 describe('Accessible shared primitives', () => {
@@ -396,7 +424,11 @@ describe('Component and page accessibility integration', () => {
 
     for (const id of allInputIds) {
       expect(html).toContain(`for="${id}"`);
-      expect(html).toContain(`id="${id}"`);
+      const inputMatch = html.match(new RegExp(`<input[^>]*id="${id}"[^>]*>`));
+      expect(inputMatch?.[0], `Expected input#${id} to render`).toBeTruthy();
+      expect(inputMatch![0]).toContain('focus:ring-2');
+      expect(inputMatch![0]).toContain('focus:ring-primary');
+      expect(inputMatch![0]).toContain('border-outline-interactive');
     }
 
     for (const voucherId of [

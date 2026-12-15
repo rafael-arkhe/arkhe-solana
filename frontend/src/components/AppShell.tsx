@@ -218,6 +218,7 @@ export function AppShell({ defaultMobileNavOpen = false }: AppShellProps = {}) {
               value={network}
               onChange={setNetwork}
               options={networkListboxOptions}
+              disabled={isDemo}
               ariaLabel="Selecionar rede Solana"
               disabled={isDemo}
               buttonClassName={`flex items-center gap-2 px-3 py-1.5 h-9 rounded-lg border transition-colors duration-150 ${

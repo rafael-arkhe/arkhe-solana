@@ -4,6 +4,7 @@
 @import "@fontsource/ibm-plex-mono/500.css";
 @import "@fontsource/ibm-plex-mono/600.css";
 @import "@arkhe/tokens/tailwind-v4.css";
+@source "../node_modules/@arkhe/ui/dist";
 
 @theme inline {
   /* Mapeamento semântico unificado a partir de @arkhe/tokens */
@@ -58,6 +59,10 @@
   --color-solana-warning: var(--warning);
   --color-solana-warning-soft: var(--status-partial-bg);
   --color-solana-warning-border: var(--warning);
+
+  --color-warning: var(--warning);
+  --color-warning-soft: var(--status-partial-bg);
+  --color-warning-border: var(--warning);
 
   --color-error: var(--danger);
   --color-on-error: var(--on-danger);
