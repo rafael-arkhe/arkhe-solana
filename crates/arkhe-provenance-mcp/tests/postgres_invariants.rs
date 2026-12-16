@@ -53,6 +53,12 @@ async fn temporary_postgres() -> anyhow::Result<(PostgreSQL, PgPool)> {
     .execute(&pool)
     .await?;
 
+    sqlx::raw_sql(include_str!(
+        "../../../database/migrations/009_bridge_settlement_outbox.sql"
+    ))
+    .execute(&pool)
+    .await?;
+
     Ok((postgres, pool))
 }
 
@@ -481,15 +487,32 @@ async fn durable_cctp_and_wormhole_receipts_prevent_replay_and_reconcile_after_r
         }),
     };
 
-    // In non-custodial mode, server-side cross-chain bridge dispatch fails closed.
-    let cctp_err = instance_1
-        .anchor_and_dispatch(cctp_input.clone())
-        .await
-        .unwrap_err();
-    assert!(
-        matches!(cctp_err, SettlementError::BridgeDispatchUnsupported(_)),
-        "expected BridgeDispatchUnsupported for CCTP in non-custodial mode, got {cctp_err:?}"
+    // In non-custodial outbox mode, DurableBridgeSettlementDispatcher enqueues validated CCTP
+    // specs into PostgreSQL without holding Solana signing keys and returns a queued outcome.
+    let cctp_outcome = instance_1.anchor_and_dispatch(cctp_input.clone()).await?;
+    assert_eq!(cctp_outcome.bridge_status.as_deref(), Some("queued"));
+    assert_eq!(
+        cctp_outcome.bridge_protocol,
+        Some(SettlementProtocol::CircleCctp)
     );
+    assert!(!cctp_outcome.onchain_write);
+    assert_eq!(cctp_outcome.solana_tx_count, 0);
+    assert_eq!(
+        cctp_outcome.bridge_receipt_id.as_deref(),
+        Some("outbox:circle_cctp:idem-cctp-1")
+    );
+
+    // Re-enqueuing the same (idempotency_key, protocol) is idempotent and leaves a single row.
+    let cctp_duplicate = instance_1.anchor_and_dispatch(cctp_input.clone()).await?;
+    assert_eq!(cctp_duplicate.bridge_status.as_deref(), Some("queued"));
+    let cctp_rows: i64 = sqlx::query(
+        "SELECT COUNT(*) AS count FROM bridge_settlement_outbox WHERE idempotency_key = $1 AND protocol = 'circle_cctp'",
+    )
+    .bind("idem-cctp-1")
+    .fetch_one(&pool)
+    .await?
+    .get("count");
+    assert_eq!(cctp_rows, 1);
 
     let vaa_bytes = encode_vaa(
         &VaaEnvelopeParams {
@@ -535,13 +558,15 @@ async fn durable_cctp_and_wormhole_receipts_prevent_replay_and_reconcile_after_r
         }),
     };
 
-    let ntt_err = instance_1
-        .anchor_and_dispatch(ntt_input.clone())
-        .await
-        .unwrap_err();
-    assert!(
-        matches!(ntt_err, SettlementError::BridgeDispatchUnsupported(_)),
-        "expected BridgeDispatchUnsupported for Wormhole NTT in non-custodial mode, got {ntt_err:?}"
+    let ntt_outcome = instance_1.anchor_and_dispatch(ntt_input.clone()).await?;
+    assert_eq!(ntt_outcome.bridge_status.as_deref(), Some("queued"));
+    assert_eq!(
+        ntt_outcome.bridge_protocol,
+        Some(SettlementProtocol::WormholeNtt)
+    );
+    assert_eq!(
+        ntt_outcome.bridge_receipt_id.as_deref(),
+        Some("outbox:wormhole_ntt:idem-ntt-1")
     );
 
     // Durable PgCrossChainReceiptStore records externally verified CCTP & Wormhole receipts
@@ -602,20 +627,21 @@ async fn durable_cctp_and_wormhole_receipts_prevent_replay_and_reconcile_after_r
     assert!(status.discrepancy_detected);
     assert_eq!(status.reconciliation, ReconciliationState::Drifted);
 
-    // Unconfigured bridge dispatcher also fails closed.
-    let unconfigured = DurableBridgeSettlementDispatcher::from_config(
+    // Non-custodial outbox dispatcher works with zero Solana signing keys configured,
+    // enqueues valid specs, and rejects invalid bridge specs fail-closed.
+    let non_custodial = DurableBridgeSettlementDispatcher::from_config(
         pool.clone(),
         None,
         &BridgeRelayerConfig::default(),
     )?;
-    assert!(!unconfigured.cctp_enabled());
-    assert!(!unconfigured.wormhole_ntt_enabled());
-    let err = unconfigured
+    assert!(!non_custodial.cctp_enabled());
+    assert!(!non_custodial.wormhole_ntt_enabled());
+    let queued = non_custodial
         .anchor_and_dispatch(AnchorSettlementInput {
             work_id: work_uuid.to_string(),
-            content_hash: blake3_hash,
+            content_hash: blake3_hash.clone(),
             evidence_hash: "cd".repeat(32),
-            idempotency_key: "idem-fail-closed".into(),
+            idempotency_key: "idem-non-custodial-outbox".into(),
             bridge: Some(BridgeDispatchSpec {
                 protocol: SettlementProtocol::CircleCctp,
                 work_id: work_uuid.to_string(),
@@ -634,9 +660,45 @@ async fn durable_cctp_and_wormhole_receipts_prevent_replay_and_reconcile_after_r
                 provenance_hash: None,
             }),
         })
+        .await?;
+    assert_eq!(queued.bridge_status.as_deref(), Some("queued"));
+
+    // Invalid CCTP spec (missing message_hash) is rejected before writing any outbox row.
+    let invalid_err = non_custodial
+        .anchor_and_dispatch(AnchorSettlementInput {
+            work_id: work_uuid.to_string(),
+            content_hash: blake3_hash,
+            evidence_hash: "cd".repeat(32),
+            idempotency_key: "idem-invalid-spec".into(),
+            bridge: Some(BridgeDispatchSpec {
+                protocol: SettlementProtocol::CircleCctp,
+                work_id: work_uuid.to_string(),
+                amount_minor_units: 100,
+                currency: "USDC".into(),
+                source_chain_id: 0,
+                destination_chain_id: 5,
+                recipient: "So11111111111111111111111111111111111111112".into(),
+                source_tx_hash: Some("0x123".into()),
+                bridge_nonce: 1,
+                splits: Vec::new(),
+                ntt_mode: None,
+                message_hash: None,
+                message_bytes_hex: None,
+                raw_vaa_base64: None,
+                provenance_hash: None,
+            }),
+        })
         .await
         .unwrap_err();
-    assert!(matches!(err, SettlementError::BridgeDispatchUnsupported(_)));
+    assert!(matches!(invalid_err, SettlementError::InvalidBridgeSpec(_)));
+    let invalid_rows: i64 = sqlx::query(
+        "SELECT COUNT(*) AS count FROM bridge_settlement_outbox WHERE idempotency_key = $1",
+    )
+    .bind("idem-invalid-spec")
+    .fetch_one(&pool)
+    .await?
+    .get("count");
+    assert_eq!(invalid_rows, 0);
 
     pool.close().await;
     postgres.stop().await?;
