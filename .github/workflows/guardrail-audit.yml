@@ -18,12 +18,14 @@ permissions:
 jobs:
   guardrail-audit:
     name: Guardrail Hub Audit (arkhe-solana)
-    uses: rafael-arkhe/arkhe/.github/workflows/reusable-guardrail-audit.yml@fff611cdf6c7f5e2965a68fd5ed4ed4322de4113 # main
+    uses: rafael-arkhe/arkhe/.github/workflows/reusable-guardrail-audit.yml@37a2638c314a9b3fd75c7a930ce3b08aca9f1803 # main
     with:
-      hub_ref: fff611cdf6c7f5e2965a68fd5ed4ed4322de4113
+      hub_ref: 37a2638c314a9b3fd75c7a930ce3b08aca9f1803
       validate_precommit: true
       enforce_sha_pins: true
       validate_agents_jobs: true
-      validate_ci_parity: false
+      validate_toml: true
+      validate_cargo_metadata: true
+      validate_ci_parity: true
       validate_lint_coverage: true
       artifact_name: guardrail-audit-report-arkhe-solana
