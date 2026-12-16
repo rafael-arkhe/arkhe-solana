@@ -82,8 +82,6 @@ pub struct ArkheMcpConfig {
     /// **Isolamento de rede obrigatório**: exige rede privada isolada (VPC/mesh/loopback)
     /// até a adoção de tokens delegados compatíveis no `arkhe-runtime` ou mTLS ponta a ponta.
     pub runtime_token: Option<String>,
-    pub runtime_delegation_key: Option<String>,
-    pub runtime_token_exchange_url: Option<String>,
 }
 
 impl fmt::Debug for ArkheMcpConfig {
@@ -119,14 +117,6 @@ impl fmt::Debug for ArkheMcpConfig {
             .field(
                 "runtime_token",
                 &self.runtime_token.as_ref().map(|_| "[REDACTED]"),
-            )
-            .field(
-                "runtime_delegation_key",
-                &self.runtime_delegation_key.as_ref().map(|_| "[REDACTED]"),
-            )
-            .field(
-                "runtime_token_exchange_url",
-                &self.runtime_token_exchange_url,
             )
             .finish()
     }
@@ -209,8 +199,6 @@ impl ArkheMcpConfig {
                         .ok()
                         .filter(|s| !s.trim().is_empty())
                 }),
-            runtime_delegation_key: None,
-            runtime_token_exchange_url: None,
         }
     }
 

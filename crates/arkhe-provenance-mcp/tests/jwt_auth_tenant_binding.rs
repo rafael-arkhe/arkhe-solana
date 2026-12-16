@@ -1,6 +1,6 @@
 use arkhe_provenance_mcp::{
-    build_router, runtime_client::verify_delegated_runtime_token, ArkheMcp, ArkheMcpConfig,
-    JwtAuthConfig, JwtAuthenticator, JwtKeySource, SCOPE_RUNTIME_EVIDENCE_READ,
+    build_router, ArkheMcp, ArkheMcpConfig, JwtAuthConfig, JwtAuthenticator, JwtKeySource,
+    SCOPE_RUNTIME_EVIDENCE_READ,
 };
 use axum::{
     extract::Path,
@@ -168,22 +168,27 @@ async fn start_mock_runtime_server() -> (String, Arc<AtomicUsize>, tokio::task::
                     .and_then(|v| v.to_str().ok())
                     .and_then(|v| v.strip_prefix("Bearer "))
                     .unwrap_or("");
-                if verify_delegated_runtime_token(
-                    bearer,
-                    TEST_RUNTIME_SECRET.as_bytes(),
-                    chrono::Utc::now().timestamp(),
-                )
-                .is_err()
-                {
+                if bearer != TEST_RUNTIME_SECRET {
                     return (StatusCode::UNAUTHORIZED, Json(json!({ "error": "denied" })));
                 }
+                let mut bytes = [0u8; 32];
+                if let Ok(decoded) = hex::decode(&digest) {
+                    if decoded.len() == 32 {
+                        bytes.copy_from_slice(&decoded);
+                    }
+                }
+                let digest32 = arkhe_runtime_client::Digest32(bytes);
+                let envelope = arkhe_runtime_client::EvidenceEnvelope {
+                    record_hash: digest32,
+                    kind: "EvidenceEnvelope".into(),
+                    subject: digest32,
+                    payload_digest: digest32,
+                    policy_digest: None,
+                    causal_parents: vec![],
+                };
                 (
                     StatusCode::OK,
-                    Json(json!({
-                        "record_hash": digest,
-                        "kind": "EvidenceEnvelope",
-                        "causal_parents": []
-                    })),
+                    Json(serde_json::to_value(envelope).unwrap()),
                 )
             }
         }),
@@ -368,7 +373,7 @@ async fn mcp_enforces_jwt_auth_tenant_isolation_and_runtime_evidence_scope() -> 
     let mcp_config = ArkheMcpConfig {
         price_book_version: "phase-a-free-v1".into(),
         runtime_url: Some(runtime_url),
-        runtime_delegation_key: Some(TEST_RUNTIME_SECRET.into()),
+        runtime_token: Some(TEST_RUNTIME_SECRET.into()),
         ..Default::default()
     };
     let mcp = ArkheMcp::new(

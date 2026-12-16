@@ -1,20 +1,31 @@
 use async_trait::async_trait;
+#[cfg(test)]
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
+#[cfg(test)]
 use chrono::Utc;
+#[cfg(test)]
 use hmac::{Hmac, Mac};
+#[cfg(test)]
 use reqwest::Client;
 use serde::{Deserialize, Serialize};
+#[cfg(test)]
 use sha2::Sha256;
 use std::time::Duration;
 use thiserror::Error;
+#[cfg(test)]
 use uuid::Uuid;
 
+#[cfg(test)]
 type HmacSha256 = Hmac<Sha256>;
 
 pub const DEFAULT_RUNTIME_TIMEOUT: Duration = Duration::from_secs(10);
+#[cfg(test)]
 pub const DEFAULT_DELEGATED_TOKEN_TTL_SECS: i64 = 60;
+#[cfg(test)]
 pub const RUNTIME_TOKEN_AUDIENCE: &str = "arkhe-runtime";
+#[cfg(test)]
 pub const RUNTIME_TOKEN_ISSUER: &str = "arkhe-provenance-mcp";
+#[cfg(test)]
 pub const RUNTIME_EVIDENCE_READ_SCOPE: &str = "evidence:read";
 
 #[derive(Debug, Error)]
@@ -60,7 +71,8 @@ pub struct RuntimeObjectRecord {
     pub payload: serde_json::Value,
 }
 
-/// Claims embedded in a short-lived, tenant-scoped delegated credential presented to `arkhe-runtime`.
+/// Claims legado de credencial delegada (isolado exclusivamente em `#[cfg(test)]`).
+#[cfg(test)]
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct DelegatedRuntimeTokenClaims {
     pub tenant_id: String,
@@ -72,6 +84,7 @@ pub struct DelegatedRuntimeTokenClaims {
     pub jti: String,
 }
 
+#[cfg(test)]
 #[derive(Debug, Deserialize)]
 struct TokenExchangeResponse {
     access_token: String,
@@ -79,8 +92,8 @@ struct TokenExchangeResponse {
     tenant_id: Option<String>,
 }
 
-/// Per-request credential provider that mints or exchanges a tenant-scoped token for `arkhe-runtime`.
-/// Shared static service tokens (`ARKHE_RUNTIME_TOKEN`) are intentionally unsupported.
+/// Provedor legado de credenciais delegadas (isolado exclusivamente em `#[cfg(test)]`).
+#[cfg(test)]
 #[derive(Clone)]
 pub enum RuntimeCredentialProvider {
     SignedDelegation {
@@ -94,6 +107,7 @@ pub enum RuntimeCredentialProvider {
     },
 }
 
+#[cfg(test)]
 impl std::fmt::Debug for RuntimeCredentialProvider {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
@@ -113,6 +127,7 @@ impl std::fmt::Debug for RuntimeCredentialProvider {
     }
 }
 
+#[cfg(test)]
 impl RuntimeCredentialProvider {
     pub fn signed_delegation(
         signing_key: impl Into<Vec<u8>>,
@@ -213,6 +228,7 @@ impl RuntimeCredentialProvider {
     }
 }
 
+#[cfg(test)]
 pub fn sign_delegated_runtime_token(
     claims: &DelegatedRuntimeTokenClaims,
     signing_key: &[u8],
@@ -228,7 +244,8 @@ pub fn sign_delegated_runtime_token(
     Ok(format!("{signing_input}.{sig}"))
 }
 
-/// Verifies a delegated tenant-scoped bearer token minted by `arkhe-provenance-mcp` for `arkhe-runtime`.
+/// Verifica um token delegado legado HMAC-SHA256 (isolado exclusivamente em `#[cfg(test)]`).
+#[cfg(test)]
 pub fn verify_delegated_runtime_token(
     token: &str,
     signing_key: &[u8],
@@ -331,6 +348,7 @@ enum RuntimeClientTransport {
     /// (`ARKHE_API_TOKEN` / `ARKHE_RUNTIME_TOKEN`) exige isolamento em rede privada
     /// (VPC/mesh interno ou loopback) até a adoção futura de tokens delegados ou mTLS ponta a ponta.
     StaticSdk(arkhe_runtime_client::ArkheRuntimeClient),
+    #[cfg(test)]
     LegacyDelegated {
         credentials: RuntimeCredentialProvider,
         http: Client,
@@ -377,6 +395,7 @@ impl HttpRuntimeEvidenceClient {
         })
     }
 
+    #[cfg(test)]
     pub fn new(
         base_url: impl Into<String>,
         credentials: RuntimeCredentialProvider,
@@ -398,6 +417,7 @@ impl HttpRuntimeEvidenceClient {
         })
     }
 
+    #[cfg(test)]
     pub fn with_delegation_key(
         base_url: impl Into<String>,
         signing_key: impl Into<Vec<u8>>,
@@ -408,6 +428,7 @@ impl HttpRuntimeEvidenceClient {
         )
     }
 
+    #[cfg(test)]
     pub fn with_token_exchange(
         base_url: impl Into<String>,
         exchange_url: impl Into<String>,
@@ -526,6 +547,7 @@ impl RuntimeEvidencePort for HttpRuntimeEvidenceClient {
                     raw,
                 })
             }
+            #[cfg(test)]
             RuntimeClientTransport::LegacyDelegated { credentials, http } => {
                 let url = format!("{}/v1/evidence/{normalized}", self.base_url);
                 let delegated_token = credentials.credential_for_tenant(tenant_id).await?;
@@ -602,6 +624,7 @@ impl RuntimeEvidencePort for HttpRuntimeEvidenceClient {
                     payload: decode_object_payload(&bytes),
                 })
             }
+            #[cfg(test)]
             RuntimeClientTransport::LegacyDelegated { credentials, http } => {
                 let url = format!("{}/v1/objects/{kind}/{normalized}", self.base_url);
                 let delegated_token = credentials.credential_for_tenant(tenant_id).await?;
@@ -799,9 +822,7 @@ mod tests {
                 get(move |headers: HeaderMap, Path(digest): Path<String>| {
                     let expected = expected_ev.clone();
                     async move {
-                        let auth = headers
-                            .get("authorization")
-                            .and_then(|v| v.to_str().ok());
+                        let auth = headers.get("authorization").and_then(|v| v.to_str().ok());
                         if auth != Some("Bearer static-runtime-token") {
                             return (
                                 StatusCode::UNAUTHORIZED,
@@ -834,9 +855,7 @@ mod tests {
                         let expected = expected_obj.clone();
                         let bytes = canonical_bytes_clone.clone();
                         async move {
-                            let auth = headers
-                                .get("authorization")
-                                .and_then(|v| v.to_str().ok());
+                            let auth = headers.get("authorization").and_then(|v| v.to_str().ok());
                             if auth != Some("Bearer static-runtime-token") {
                                 return (StatusCode::UNAUTHORIZED, Vec::new());
                             }
@@ -865,7 +884,10 @@ mod tests {
         assert_eq!(ev.record_hash.to_hex(), expected_digest);
         assert_eq!(ev.kind, "WorkIntent");
 
-        let raw = sdk.get_object("WorkIntent", &expected_digest).await.unwrap();
+        let raw = sdk
+            .get_object("WorkIntent", &expected_digest)
+            .await
+            .unwrap();
         assert_eq!(raw, canonical_bytes);
 
         server.abort();
@@ -886,9 +908,7 @@ mod tests {
                     let expected = expected_obj.clone();
                     let bytes = canonical_bytes_clone.clone();
                     async move {
-                        let auth = headers
-                            .get("authorization")
-                            .and_then(|v| v.to_str().ok());
+                        let auth = headers.get("authorization").and_then(|v| v.to_str().ok());
                         if auth != Some("Bearer arkhe-static-shared-token") {
                             return (StatusCode::UNAUTHORIZED, Vec::new());
                         }
@@ -927,11 +947,9 @@ mod tests {
         );
 
         // Token inválido retorna Unauthorized
-        let bad_client = HttpRuntimeEvidenceClient::with_static_token(
-            format!("http://{addr}"),
-            "wrong-token",
-        )
-        .unwrap();
+        let bad_client =
+            HttpRuntimeEvidenceClient::with_static_token(format!("http://{addr}"), "wrong-token")
+                .unwrap();
         assert!(matches!(
             bad_client
                 .get_object("tenant-alpha", "WorkIntent", &expected_digest)

@@ -1,15 +1,13 @@
 use arkhe_provenance_mcp::{
     build_mcp_router,
-    runtime_client::{
-        verify_delegated_runtime_token, HttpRuntimeEvidenceClient, RuntimeEvidencePort,
-    },
+    runtime_client::{HttpRuntimeEvidenceClient, RuntimeEvidencePort},
     validate_bind_addr, ArkheMcp, ArkheMcpConfig, GatewayAssertionClaims, GatewayAssertionVerifier,
     GATEWAY_ASSERTION_HEADER,
 };
 use axum::{
     extract::Path,
     http::{HeaderMap, StatusCode},
-    routing::{get, post},
+    routing::get,
     Json, Router,
 };
 use chrono::Utc;
@@ -77,11 +75,10 @@ async fn initialize_mcp_session(
 async fn unsigned_forged_and_expired_mcp_requests_return_401_and_runtime_uses_delegated_tenant_tokens(
 ) {
     let digest = "d".repeat(64);
-    let delegation_key = "runtime-delegation-signing-secret-32b";
-    let observed_runtime_tokens: Arc<Mutex<Vec<(String, String)>>> =
-        Arc::new(Mutex::new(Vec::new()));
+    let runtime_token = "arkhe-static-runtime-secret-32b";
+    let observed_runtime_tokens: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
 
-    // Mock arkhe-runtime verifying delegated per-tenant credentials.
+    // Mock arkhe-runtime verifying static Bearer token (rede privada isolada).
     let observed_clone = Arc::clone(&observed_runtime_tokens);
     let expected_digest = digest.clone();
     let runtime_app = Router::new().route(
@@ -95,34 +92,29 @@ async fn unsigned_forged_and_expired_mcp_requests_return_401_and_runtime_uses_de
                     .and_then(|v| v.to_str().ok())
                     .and_then(|v| v.strip_prefix("Bearer "))
                     .unwrap_or("");
-                let claims = match verify_delegated_runtime_token(
-                    bearer,
-                    delegation_key.as_bytes(),
-                    Utc::now().timestamp(),
-                ) {
-                    Ok(c) => c,
-                    Err(_) => {
-                        return (
-                            StatusCode::UNAUTHORIZED,
-                            Json(json!({"error": "invalid_delegated_token"})),
-                        );
-                    }
-                };
-                observed
-                    .lock()
-                    .unwrap()
-                    .push((claims.tenant_id.clone(), bearer.to_owned()));
+                if bearer != runtime_token {
+                    return (
+                        StatusCode::UNAUTHORIZED,
+                        Json(json!({"error": "invalid_static_token"})),
+                    );
+                }
+                observed.lock().unwrap().push(bearer.to_owned());
 
                 if req_digest != expected {
                     return (StatusCode::NOT_FOUND, Json(json!({"error": "not_found"})));
                 }
+                let digest32 = arkhe_runtime_client::Digest32([0xDD; 32]);
+                let envelope = arkhe_runtime_client::EvidenceEnvelope {
+                    record_hash: digest32,
+                    kind: "EvidenceEnvelope".into(),
+                    subject: digest32,
+                    payload_digest: digest32,
+                    policy_digest: None,
+                    causal_parents: vec![],
+                };
                 (
                     StatusCode::OK,
-                    Json(json!({
-                        "record_hash": req_digest,
-                        "kind": "EvidenceEnvelope",
-                        "subject": claims.tenant_id,
-                    })),
+                    Json(serde_json::to_value(envelope).unwrap()),
                 )
             }
         }),
@@ -139,7 +131,7 @@ async fn unsigned_forged_and_expired_mcp_requests_return_401_and_runtime_uses_de
     let config = ArkheMcpConfig {
         price_book_version: "phase-b-settlement-v1".into(),
         runtime_url: Some(format!("http://{runtime_addr}")),
-        runtime_delegation_key: Some(delegation_key.into()),
+        runtime_token: Some(runtime_token.into()),
         ..Default::default()
     };
     let shared = ArkheMcp::new(
@@ -148,7 +140,7 @@ async fn unsigned_forged_and_expired_mcp_requests_return_401_and_runtime_uses_de
         "phase-b-settlement-v1",
         config,
     )
-    .expect("ArkheMcp::new must succeed with runtime delegation key");
+    .expect("ArkheMcp::new must succeed with static runtime token");
 
     let cancellation = CancellationToken::new();
     let app = build_mcp_router(
@@ -261,7 +253,7 @@ async fn unsigned_forged_and_expired_mcp_requests_return_401_and_runtime_uses_de
         .expect("tool result text");
     let alpha_payload: Value = serde_json::from_str(alpha_text).unwrap();
     assert_eq!(alpha_payload["tenant_id"], "tenant-alpha");
-    assert_eq!(alpha_payload["envelope"]["subject"], "tenant-alpha");
+    assert_eq!(alpha_payload["envelope"]["record_hash"], digest);
 
     // 7. Calling with a valid tenant-beta assertion produces a distinct tenant-beta runtime token.
     let beta_assertion = sign_assertion(&gateway_verifier, "tenant-beta", 60);
@@ -303,16 +295,12 @@ async fn unsigned_forged_and_expired_mcp_requests_return_401_and_runtime_uses_de
         .unwrap();
     assert_eq!(call_beta.status(), StatusCode::OK);
 
-    // Verify arkhe-runtime saw distinct, tenant-scoped credentials (never a shared static token).
+    // Verify arkhe-runtime saw the consolidated static Bearer token on both authenticated calls.
     {
         let tokens = observed_runtime_tokens.lock().unwrap();
         assert_eq!(tokens.len(), 2);
-        assert_eq!(tokens[0].0, "tenant-alpha");
-        assert_eq!(tokens[1].0, "tenant-beta");
-        assert_ne!(
-            tokens[0].1, tokens[1].1,
-            "outbound arkhe-runtime requests must never share a static token across tenants"
-        );
+        assert_eq!(tokens[0], runtime_token);
+        assert_eq!(tokens[1], runtime_token);
     }
 
     // 8. Authenticated tenant-alpha attempting to spoof tenant-beta in JSON-RPC body fails closed.
@@ -360,27 +348,8 @@ async fn unsigned_forged_and_expired_mcp_requests_return_401_and_runtime_uses_de
 }
 
 #[tokio::test]
-async fn runtime_client_supports_per_request_token_exchange_and_rejects_static_token_config() {
+async fn runtime_client_uses_static_token_and_fails_closed_when_missing() {
     let digest = "e".repeat(64);
-    let exchange_app = Router::new().route(
-        "/v1/token-exchange",
-        post(|Json(body): Json<Value>| async move {
-            let tenant = body["tenant_id"].as_str().unwrap_or("");
-            (
-                StatusCode::OK,
-                Json(json!({
-                    "access_token": format!("exchanged-token-for-{tenant}"),
-                    "tenant_id": tenant,
-                })),
-            )
-        }),
-    );
-    let exchange_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let exchange_addr = exchange_listener.local_addr().unwrap();
-    let exchange_handle = tokio::spawn(async move {
-        let _ = axum::serve(exchange_listener, exchange_app).await;
-    });
-
     let expected_digest = digest.clone();
     let runtime_app = Router::new().route(
         "/v1/evidence/{digest}",
@@ -391,12 +360,21 @@ async fn runtime_client_supports_per_request_token_exchange_and_rejects_static_t
                     .get("authorization")
                     .and_then(|v| v.to_str().ok())
                     .unwrap_or("");
-                if auth != "Bearer exchanged-token-for-tenant-gamma" || req_digest != expected {
+                if auth != "Bearer static-test-token" || req_digest != expected {
                     return (StatusCode::UNAUTHORIZED, Json(json!({"error": "denied"})));
                 }
+                let digest32 = arkhe_runtime_client::Digest32([0xEE; 32]);
+                let envelope = arkhe_runtime_client::EvidenceEnvelope {
+                    record_hash: digest32,
+                    kind: "EvidenceEnvelope".into(),
+                    subject: digest32,
+                    payload_digest: digest32,
+                    policy_digest: None,
+                    causal_parents: vec![],
+                };
                 (
                     StatusCode::OK,
-                    Json(json!({"record_hash": req_digest, "kind": "EvidenceEnvelope"})),
+                    Json(serde_json::to_value(envelope).unwrap()),
                 )
             }
         }),
@@ -407,15 +385,15 @@ async fn runtime_client_supports_per_request_token_exchange_and_rejects_static_t
         let _ = axum::serve(runtime_listener, runtime_app).await;
     });
 
-    let client = HttpRuntimeEvidenceClient::with_token_exchange(
+    let client = HttpRuntimeEvidenceClient::with_static_token(
         format!("http://{runtime_addr}"),
-        format!("http://{exchange_addr}/v1/token-exchange"),
+        "static-test-token",
     )
     .unwrap();
     let env = client.get_evidence("tenant-gamma", &digest).await.unwrap();
     assert_eq!(env.record_hash, digest);
 
-    // ArkheMcp::new must fail closed when runtime_url is configured without delegation/exchange.
+    // ArkheMcp::new must fail closed when runtime_url is configured without static runtime_token.
     let misconfigured = ArkheMcp::new(
         lazy_pool(),
         "http://127.0.0.1:18081",
@@ -427,7 +405,7 @@ async fn runtime_client_supports_per_request_token_exchange_and_rejects_static_t
     );
     assert!(
         misconfigured.is_err(),
-        "runtime_url without delegation key or token exchange URL must fail closed"
+        "runtime_url without runtime_token must fail closed"
     );
 
     // Non-loopback bind without mTLS must fail closed.
@@ -437,6 +415,5 @@ async fn runtime_client_supports_per_request_token_exchange_and_rejects_static_t
     )
     .is_err());
 
-    exchange_handle.abort();
     runtime_handle.abort();
 }

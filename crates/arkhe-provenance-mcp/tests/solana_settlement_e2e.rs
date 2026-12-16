@@ -403,7 +403,7 @@ fn signer_keypair_parser_and_config_debug_never_leak_secrets() {
     let cfg = ArkheMcpConfig {
         solana_signer_keypair: Some(b58_kp.clone()),
         solana_voucher_authority_keypair: Some(json_kp.clone()),
-        runtime_delegation_key: Some("super-secret-token".into()),
+        runtime_token: Some("super-secret-token".into()),
         ..Default::default()
     };
     let debug_str = format!("{cfg:?}");
