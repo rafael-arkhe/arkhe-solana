@@ -1682,15 +1682,18 @@ impl SettlementAnchorPort for NoopSettlementAnchor {
 ///
 /// Server-side cross-chain bridge execution (Circle CCTP / Wormhole NTT) is out of scope
 /// for the non-custodial MCP server and always fails closed.
+#[cfg(test)]
 #[derive(Clone, Default)]
 pub struct BridgeSettlementDispatcher;
 
+#[cfg(test)]
 impl BridgeSettlementDispatcher {
     pub fn new() -> Self {
         Self
     }
 }
 
+#[cfg(test)]
 #[async_trait]
 impl SettlementAnchorPort for BridgeSettlementDispatcher {
     async fn anchor_and_dispatch(
@@ -2551,6 +2554,7 @@ impl RoyaltyReceiptSource for DurableBridgeSettlementDispatcher {
     }
 }
 
+#[cfg(test)]
 #[async_trait]
 impl RoyaltyReceiptSource for BridgeSettlementDispatcher {
     async fn receipts_for_work(&self, _work_id: &str) -> Vec<CrossChainReceipt> {
