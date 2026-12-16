@@ -1,19 +1,16 @@
+use arkhe_runtime_client::{
+    validate_object_kind as sdk_validate_object_kind, ArkheRuntimeClient,
+    DelegatedRuntimeTokenClaims as SdkDelegatedClaims, RuntimeClientError,
+    RuntimeCredentialProvider as SdkCredentialProvider,
+};
 use async_trait::async_trait;
-use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
-use chrono::Utc;
-use hmac::{Hmac, Mac};
-use reqwest::Client;
 use serde::{Deserialize, Serialize};
-use sha2::Sha256;
 use std::time::Duration;
 use thiserror::Error;
-use uuid::Uuid;
-
-type HmacSha256 = Hmac<Sha256>;
 
 pub const DEFAULT_RUNTIME_TIMEOUT: Duration = Duration::from_secs(10);
 pub const DEFAULT_DELEGATED_TOKEN_TTL_SECS: i64 = 60;
-pub const RUNTIME_TOKEN_AUDIENCE: &str = "arkhe-runtime";
+pub const RUNTIME_TOKEN_AUDIENCE: &str = arkhe_runtime_client::RUNTIME_TOKEN_AUDIENCE;
 pub const RUNTIME_TOKEN_ISSUER: &str = "arkhe-provenance-mcp";
 pub const RUNTIME_EVIDENCE_READ_SCOPE: &str = "evidence:read";
 
@@ -57,92 +54,45 @@ pub struct RuntimeEvidenceEnvelope {
 pub struct RuntimeObjectRecord {
     pub kind: String,
     pub digest: String,
+    /// Bytes canônicos brutos retornados por `GET /v1/objects/{kind}/{digest}`.
+    #[serde(default)]
+    pub canonical_bytes: Vec<u8>,
+    /// Visão JSON opcional quando `canonical_bytes` contém UTF-8 JSON válido.
+    #[serde(default)]
     pub payload: serde_json::Value,
 }
 
 /// Claims embedded in a short-lived, tenant-scoped delegated credential presented to `arkhe-runtime`.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-pub struct DelegatedRuntimeTokenClaims {
-    pub tenant_id: String,
-    pub iss: String,
-    pub aud: String,
-    pub scope: String,
-    pub iat: i64,
-    pub exp: i64,
-    pub jti: String,
-}
-
-#[derive(Debug, Deserialize)]
-struct TokenExchangeResponse {
-    access_token: String,
-    #[serde(default)]
-    tenant_id: Option<String>,
-}
+pub type DelegatedRuntimeTokenClaims = SdkDelegatedClaims;
 
 /// Per-request credential provider that mints or exchanges a tenant-scoped token for `arkhe-runtime`.
 /// Shared static service tokens (`ARKHE_RUNTIME_TOKEN`) are intentionally unsupported.
-#[derive(Clone)]
-pub enum RuntimeCredentialProvider {
-    SignedDelegation {
-        signing_key: Vec<u8>,
-        issuer: String,
-        ttl_secs: i64,
-    },
-    TokenExchange {
-        exchange_url: String,
-        http: Client,
-    },
-}
-
-impl std::fmt::Debug for RuntimeCredentialProvider {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::SignedDelegation {
-                issuer, ttl_secs, ..
-            } => f
-                .debug_struct("SignedDelegation")
-                .field("signing_key", &"[REDACTED]")
-                .field("issuer", issuer)
-                .field("ttl_secs", ttl_secs)
-                .finish(),
-            Self::TokenExchange { exchange_url, .. } => f
-                .debug_struct("TokenExchange")
-                .field("exchange_url", exchange_url)
-                .finish(),
-        }
-    }
+#[derive(Clone, Debug)]
+pub struct RuntimeCredentialProvider {
+    inner: SdkCredentialProvider,
 }
 
 impl RuntimeCredentialProvider {
     pub fn signed_delegation(
         signing_key: impl Into<Vec<u8>>,
     ) -> Result<Self, RuntimeEvidenceError> {
-        let signing_key = signing_key.into();
-        if signing_key.is_empty() || signing_key.iter().all(|b| b.is_ascii_whitespace()) {
-            return Err(RuntimeEvidenceError::DelegationConfig(
-                "ARKHE_RUNTIME_DELEGATION_KEY must not be empty".into(),
-            ));
-        }
-        Ok(Self::SignedDelegation {
+        let inner = SdkCredentialProvider::signed_delegation_with_metadata(
             signing_key,
-            issuer: RUNTIME_TOKEN_ISSUER.to_owned(),
-            ttl_secs: DEFAULT_DELEGATED_TOKEN_TTL_SECS,
-        })
+            RUNTIME_TOKEN_ISSUER,
+            RUNTIME_EVIDENCE_READ_SCOPE,
+            DEFAULT_DELEGATED_TOKEN_TTL_SECS,
+        )
+        .map_err(|e| RuntimeEvidenceError::DelegationConfig(e.to_string()))?;
+        Ok(Self { inner })
     }
 
     pub fn token_exchange(exchange_url: impl Into<String>) -> Result<Self, RuntimeEvidenceError> {
-        let exchange_url = exchange_url.into().trim().trim_end_matches('/').to_owned();
-        if exchange_url.is_empty() {
-            return Err(RuntimeEvidenceError::DelegationConfig(
-                "ARKHE_RUNTIME_TOKEN_EXCHANGE_URL must not be empty".into(),
-            ));
-        }
-        let http = Client::builder()
-            .connect_timeout(DEFAULT_RUNTIME_TIMEOUT)
-            .timeout(DEFAULT_RUNTIME_TIMEOUT)
-            .build()
-            .map_err(|e| RuntimeEvidenceError::Http(e.to_string()))?;
-        Ok(Self::TokenExchange { exchange_url, http })
+        let inner = SdkCredentialProvider::token_exchange_with_scope(
+            exchange_url,
+            RUNTIME_EVIDENCE_READ_SCOPE,
+        )
+        .map_err(|e| RuntimeEvidenceError::DelegationConfig(e.to_string()))?;
+        Ok(Self { inner })
     }
 
     pub async fn credential_for_tenant(
@@ -153,63 +103,15 @@ impl RuntimeCredentialProvider {
         if tenant_id.is_empty() {
             return Err(RuntimeEvidenceError::Unauthorized);
         }
+        self.inner
+            .credential_for_tenant(tenant_id)
+            .await
+            .map_err(map_sdk_error)?
+            .ok_or(RuntimeEvidenceError::Unauthorized)
+    }
 
-        match self {
-            Self::SignedDelegation {
-                signing_key,
-                issuer,
-                ttl_secs,
-            } => {
-                let now = Utc::now().timestamp();
-                let claims = DelegatedRuntimeTokenClaims {
-                    tenant_id: tenant_id.to_owned(),
-                    iss: issuer.clone(),
-                    aud: RUNTIME_TOKEN_AUDIENCE.to_owned(),
-                    scope: RUNTIME_EVIDENCE_READ_SCOPE.to_owned(),
-                    iat: now,
-                    exp: now + *ttl_secs,
-                    jti: Uuid::new_v4().to_string(),
-                };
-                sign_delegated_runtime_token(&claims, signing_key)
-            }
-            Self::TokenExchange { exchange_url, http } => {
-                let resp = http
-                    .post(exchange_url)
-                    .json(&serde_json::json!({
-                        "grant_type": "urn:ietf:params:oauth:grant-type:token-exchange",
-                        "tenant_id": tenant_id,
-                        "audience": RUNTIME_TOKEN_AUDIENCE,
-                        "scope": RUNTIME_EVIDENCE_READ_SCOPE,
-                    }))
-                    .send()
-                    .await
-                    .map_err(|e| RuntimeEvidenceError::Http(e.to_string()))?;
-                let status = resp.status();
-                if status.as_u16() == 401 || status.as_u16() == 403 {
-                    return Err(RuntimeEvidenceError::Unauthorized);
-                }
-                if !status.is_success() {
-                    let body = resp.text().await.unwrap_or_default();
-                    return Err(RuntimeEvidenceError::UnexpectedStatus {
-                        status: status.as_u16(),
-                        body,
-                    });
-                }
-                let exchanged: TokenExchangeResponse = resp
-                    .json()
-                    .await
-                    .map_err(|e| RuntimeEvidenceError::InvalidResponse(e.to_string()))?;
-                if exchanged.access_token.trim().is_empty() {
-                    return Err(RuntimeEvidenceError::Unauthorized);
-                }
-                if let Some(returned_tenant) = exchanged.tenant_id.as_deref() {
-                    if returned_tenant.trim() != tenant_id {
-                        return Err(RuntimeEvidenceError::Unauthorized);
-                    }
-                }
-                Ok(exchanged.access_token)
-            }
-        }
+    fn into_sdk(self) -> SdkCredentialProvider {
+        self.inner
     }
 }
 
@@ -217,15 +119,8 @@ pub fn sign_delegated_runtime_token(
     claims: &DelegatedRuntimeTokenClaims,
     signing_key: &[u8],
 ) -> Result<String, RuntimeEvidenceError> {
-    let payload_bytes = serde_json::to_vec(claims)
-        .map_err(|e| RuntimeEvidenceError::DelegationConfig(e.to_string()))?;
-    let encoded_payload = URL_SAFE_NO_PAD.encode(payload_bytes);
-    let signing_input = format!("v1.{encoded_payload}");
-    let mut mac = HmacSha256::new_from_slice(signing_key)
-        .map_err(|e| RuntimeEvidenceError::DelegationConfig(e.to_string()))?;
-    mac.update(signing_input.as_bytes());
-    let sig = URL_SAFE_NO_PAD.encode(mac.finalize().into_bytes());
-    Ok(format!("{signing_input}.{sig}"))
+    arkhe_runtime_client::sign_delegated_runtime_token(claims, signing_key)
+        .map_err(|e| RuntimeEvidenceError::DelegationConfig(e.to_string()))
 }
 
 /// Verifies a delegated tenant-scoped bearer token minted by `arkhe-provenance-mcp` for `arkhe-runtime`.
@@ -234,43 +129,8 @@ pub fn verify_delegated_runtime_token(
     signing_key: &[u8],
     now_unix: i64,
 ) -> Result<DelegatedRuntimeTokenClaims, RuntimeEvidenceError> {
-    let mut parts = token.trim().split('.');
-    let version = parts.next().ok_or(RuntimeEvidenceError::Unauthorized)?;
-    let encoded_payload = parts.next().ok_or(RuntimeEvidenceError::Unauthorized)?;
-    let encoded_sig = parts.next().ok_or(RuntimeEvidenceError::Unauthorized)?;
-    if version != "v1"
-        || parts.next().is_some()
-        || encoded_payload.is_empty()
-        || encoded_sig.is_empty()
-    {
-        return Err(RuntimeEvidenceError::Unauthorized);
-    }
-
-    let provided_sig = URL_SAFE_NO_PAD
-        .decode(encoded_sig)
-        .map_err(|_| RuntimeEvidenceError::Unauthorized)?;
-    let signing_input = format!("v1.{encoded_payload}");
-    let mut mac =
-        HmacSha256::new_from_slice(signing_key).map_err(|_| RuntimeEvidenceError::Unauthorized)?;
-    mac.update(signing_input.as_bytes());
-    mac.verify_slice(&provided_sig)
-        .map_err(|_| RuntimeEvidenceError::Unauthorized)?;
-
-    let payload_bytes = URL_SAFE_NO_PAD
-        .decode(encoded_payload)
-        .map_err(|_| RuntimeEvidenceError::Unauthorized)?;
-    let claims: DelegatedRuntimeTokenClaims =
-        serde_json::from_slice(&payload_bytes).map_err(|_| RuntimeEvidenceError::Unauthorized)?;
-
-    if claims.tenant_id.trim().is_empty()
-        || claims.aud != RUNTIME_TOKEN_AUDIENCE
-        || claims.exp <= now_unix
-        || claims.exp <= claims.iat
-    {
-        return Err(RuntimeEvidenceError::Unauthorized);
-    }
-
-    Ok(claims)
+    arkhe_runtime_client::verify_delegated_runtime_token(token, signing_key, now_unix)
+        .map_err(|_| RuntimeEvidenceError::Unauthorized)
 }
 
 #[cfg_attr(test, mockall::automock)]
@@ -323,11 +183,11 @@ impl RuntimeEvidencePort for NoopRuntimeEvidenceClient {
     }
 }
 
+/// Adaptador de `arkhe-provenance-mcp` sobre o SDK canônico [`ArkheRuntimeClient`].
 #[derive(Debug, Clone)]
 pub struct HttpRuntimeEvidenceClient {
     base_url: String,
-    credentials: RuntimeCredentialProvider,
-    http: Client,
+    sdk: ArkheRuntimeClient,
 }
 
 impl HttpRuntimeEvidenceClient {
@@ -341,16 +201,14 @@ impl HttpRuntimeEvidenceClient {
                 "ARKHE_RUNTIME_URL must not be empty".into(),
             ));
         }
-        let http = Client::builder()
-            .connect_timeout(DEFAULT_RUNTIME_TIMEOUT)
-            .timeout(DEFAULT_RUNTIME_TIMEOUT)
-            .build()
-            .map_err(|e| RuntimeEvidenceError::Http(e.to_string()))?;
-        Ok(Self {
-            base_url,
-            credentials,
-            http,
-        })
+        let sdk = ArkheRuntimeClient::with_credentials_and_timeout(
+            base_url.clone(),
+            credentials.into_sdk(),
+            RUNTIME_TOKEN_ISSUER,
+            DEFAULT_RUNTIME_TIMEOUT,
+        )
+        .map_err(map_sdk_error)?;
+        Ok(Self { base_url, sdk })
     }
 
     pub fn with_delegation_key(
@@ -376,15 +234,6 @@ impl HttpRuntimeEvidenceClient {
     pub fn base_url(&self) -> &str {
         &self.base_url
     }
-
-    async fn attach_auth(
-        &self,
-        req: reqwest::RequestBuilder,
-        tenant_id: &str,
-    ) -> Result<reqwest::RequestBuilder, RuntimeEvidenceError> {
-        let delegated_token = self.credentials.credential_for_tenant(tenant_id).await?;
-        Ok(req.bearer_auth(delegated_token))
-    }
 }
 
 pub fn normalize_digest_hex(digest: &str) -> Result<String, RuntimeEvidenceError> {
@@ -397,20 +246,33 @@ pub fn normalize_digest_hex(digest: &str) -> Result<String, RuntimeEvidenceError
     Ok(normalized)
 }
 
-fn validate_object_kind(kind: &str) -> Result<&str, RuntimeEvidenceError> {
-    let trimmed = kind.trim();
-    if trimmed.is_empty()
-        || trimmed.contains('/')
-        || trimmed.contains("..")
-        || !trimmed
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
-    {
-        return Err(RuntimeEvidenceError::InvalidKind(
-            "object kind must contain only ASCII alphanumeric, '-' or '_' characters".into(),
-        ));
+fn validate_object_kind(kind: &str) -> Result<&'static str, RuntimeEvidenceError> {
+    sdk_validate_object_kind(kind).map_err(|e| RuntimeEvidenceError::InvalidKind(e.to_string()))
+}
+
+fn map_sdk_error(err: RuntimeClientError) -> RuntimeEvidenceError {
+    match err {
+        RuntimeClientError::InvalidBaseUrl => {
+            RuntimeEvidenceError::Http("ARKHE_RUNTIME_URL must not be empty".into())
+        }
+        RuntimeClientError::InvalidDigest(msg) => RuntimeEvidenceError::InvalidDigest(msg),
+        RuntimeClientError::InvalidObjectKind(msg) => RuntimeEvidenceError::InvalidKind(msg),
+        RuntimeClientError::CredentialError(msg) => RuntimeEvidenceError::DelegationConfig(msg),
+        RuntimeClientError::Unauthorized(_) => RuntimeEvidenceError::Unauthorized,
+        RuntimeClientError::Transport { source, .. } => {
+            RuntimeEvidenceError::Http(source.to_string())
+        }
+        RuntimeClientError::HttpStatus { status: 401 | 403, .. } => {
+            RuntimeEvidenceError::Unauthorized
+        }
+        RuntimeClientError::HttpStatus { status: 404, body } => {
+            RuntimeEvidenceError::NotFound(body)
+        }
+        RuntimeClientError::HttpStatus { status, body } => {
+            RuntimeEvidenceError::UnexpectedStatus { status, body }
+        }
+        RuntimeClientError::InvalidResponse(msg) => RuntimeEvidenceError::InvalidResponse(msg),
     }
-    Ok(trimmed)
 }
 
 #[async_trait]
@@ -424,30 +286,21 @@ impl RuntimeEvidencePort for HttpRuntimeEvidenceClient {
         tenant_id: &str,
         digest: &str,
     ) -> Result<RuntimeEvidenceEnvelope, RuntimeEvidenceError> {
-        let normalized = normalize_digest_hex(digest)?;
-        let url = format!("{}/v1/evidence/{normalized}", self.base_url);
-        let resp = self
-            .attach_auth(self.http.get(&url), tenant_id)
-            .await?
-            .send()
-            .await
-            .map_err(|e| RuntimeEvidenceError::Http(e.to_string()))?;
-        let status = resp.status();
-        let body = resp.text().await.unwrap_or_default();
-        if status.as_u16() == 401 || status.as_u16() == 403 {
+        let tenant = tenant_id.trim();
+        if tenant.is_empty() {
             return Err(RuntimeEvidenceError::Unauthorized);
         }
-        if status.as_u16() == 404 {
-            return Err(RuntimeEvidenceError::NotFound(normalized));
-        }
-        if !status.is_success() {
-            return Err(RuntimeEvidenceError::UnexpectedStatus {
-                status: status.as_u16(),
-                body,
-            });
-        }
-        let raw: serde_json::Value = serde_json::from_str(&body)
-            .map_err(|e| RuntimeEvidenceError::InvalidResponse(e.to_string()))?;
+        let normalized = normalize_digest_hex(digest)?;
+        let raw = self
+            .sdk
+            .get_evidence_value_for_actor(tenant, &normalized)
+            .await
+            .map_err(|err| match err {
+                RuntimeClientError::HttpStatus { status: 404, .. } => {
+                    RuntimeEvidenceError::NotFound(normalized.clone())
+                }
+                other => map_sdk_error(other),
+            })?;
         let record_hash = raw
             .get("record_hash")
             .and_then(serde_json::Value::as_str)
@@ -480,36 +333,28 @@ impl RuntimeEvidencePort for HttpRuntimeEvidenceClient {
         kind: &str,
         digest: &str,
     ) -> Result<RuntimeObjectRecord, RuntimeEvidenceError> {
-        let kind = validate_object_kind(kind)?;
-        let normalized = normalize_digest_hex(digest)?;
-        let url = format!("{}/v1/objects/{kind}/{normalized}", self.base_url);
-        let resp = self
-            .attach_auth(self.http.get(&url), tenant_id)
-            .await?
-            .send()
-            .await
-            .map_err(|e| RuntimeEvidenceError::Http(e.to_string()))?;
-        let status = resp.status();
-        let body = resp.text().await.unwrap_or_default();
-        if status.as_u16() == 401 || status.as_u16() == 403 {
+        let tenant = tenant_id.trim();
+        if tenant.is_empty() {
             return Err(RuntimeEvidenceError::Unauthorized);
         }
-        if status.as_u16() == 404 {
-            return Err(RuntimeEvidenceError::NotFound(format!(
-                "{kind}/{normalized}"
-            )));
-        }
-        if !status.is_success() {
-            return Err(RuntimeEvidenceError::UnexpectedStatus {
-                status: status.as_u16(),
-                body,
-            });
-        }
-        let payload: serde_json::Value = serde_json::from_str(&body)
-            .map_err(|e| RuntimeEvidenceError::InvalidResponse(e.to_string()))?;
+        let canonical_kind = validate_object_kind(kind)?;
+        let normalized = normalize_digest_hex(digest)?;
+        let canonical_bytes = self
+            .sdk
+            .get_canonical_object_for_actor(tenant, canonical_kind, &normalized)
+            .await
+            .map_err(|err| match err {
+                RuntimeClientError::HttpStatus { status: 404, .. } => {
+                    RuntimeEvidenceError::NotFound(format!("{canonical_kind}/{normalized}"))
+                }
+                other => map_sdk_error(other),
+            })?;
+        let payload = serde_json::from_slice::<serde_json::Value>(&canonical_bytes)
+            .unwrap_or(serde_json::Value::Null);
         Ok(RuntimeObjectRecord {
-            kind: kind.to_string(),
+            kind: canonical_kind.to_string(),
             digest: normalized,
+            canonical_bytes,
             payload,
         })
     }
@@ -519,11 +364,13 @@ impl RuntimeEvidencePort for HttpRuntimeEvidenceClient {
 mod tests {
     use super::*;
     use axum::{
+        body::Bytes,
         extract::Path,
         http::{HeaderMap, StatusCode},
         routing::get,
         Json, Router,
     };
+    use chrono::Utc;
     use serde_json::json;
     use tokio::net::TcpListener;
 
@@ -597,7 +444,7 @@ mod tests {
                                     Json(json!({"error": "denied"})),
                                 );
                             }
-                            if digest != expected || kind != "work-intent" {
+                            if digest != expected || kind != "WorkIntent" {
                                 return (StatusCode::NOT_FOUND, Json(json!({"error": "missing"})));
                             }
                             (
@@ -632,12 +479,21 @@ mod tests {
         assert_eq!(env.causal_parents.len(), 1);
 
         let obj = client
-            .get_object("tenant-alpha", "work-intent", &expected_digest)
+            .get_object("tenant-alpha", "WorkIntent", &expected_digest)
             .await
             .unwrap();
-        assert_eq!(obj.kind, "work-intent");
+        assert_eq!(obj.kind, "WorkIntent");
         assert_eq!(obj.digest, expected_digest);
         assert_eq!(obj.payload["intent"], "Publish");
+        assert!(!obj.canonical_bytes.is_empty());
+
+        // Non-canonical kind is rejected fail-closed locally
+        assert!(matches!(
+            client
+                .get_object("tenant-alpha", "work-intent", &expected_digest)
+                .await,
+            Err(RuntimeEvidenceError::InvalidKind(_))
+        ));
 
         assert!(matches!(
             client.get_evidence("tenant-alpha", "not-hex").await,
@@ -654,6 +510,72 @@ mod tests {
         assert!(matches!(
             client.get_evidence("   ", &expected_digest).await,
             Err(RuntimeEvidenceError::Unauthorized)
+        ));
+
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn provenance_mcp_reads_canonical_object_bytes() {
+        let digest = "c".repeat(64);
+        let expected_digest = digest.clone();
+        let delegation_key = b"provenance-canonical-bytes-key-32b".to_vec();
+        let server_key = delegation_key.clone();
+        // Bytes canônicos binários (não-JSON) simulando serialização canônica do arkhe-runtime.
+        let raw_canonical: Vec<u8> = vec![0x00, 0x01, 0xA5, 0x5A, 0xDE, 0xAD, 0xBE, 0xEF];
+        let raw_for_server = raw_canonical.clone();
+
+        let app = Router::new().route(
+            "/v1/objects/{kind}/{digest}",
+            get(
+                move |headers: HeaderMap, Path((kind, d)): Path<(String, String)>| {
+                    let key = server_key.clone();
+                    let exp = expected_digest.clone();
+                    let bytes = raw_for_server.clone();
+                    async move {
+                        let token = headers
+                            .get("authorization")
+                            .and_then(|v| v.to_str().ok())
+                            .and_then(|v| v.strip_prefix("Bearer "))
+                            .unwrap_or("");
+                        let claims =
+                            verify_delegated_runtime_token(token, &key, Utc::now().timestamp())
+                                .expect("token HMAC delegado deve ser válido");
+                        assert_eq!(claims.tenant_id, "tenant-provenance");
+                        assert_eq!(kind, "WorkerExecutionRecord");
+                        assert_eq!(d, exp);
+                        (StatusCode::OK, Bytes::from(bytes))
+                    }
+                },
+            ),
+        );
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let client = HttpRuntimeEvidenceClient::with_delegation_key(
+            format!("http://{addr}"),
+            delegation_key,
+        )
+        .unwrap();
+
+        let record = client
+            .get_object("tenant-provenance", "WorkerExecutionRecord", &digest)
+            .await
+            .expect("leitura de bytes canônicos deve suceder sem exigir JSON");
+        assert_eq!(record.kind, "WorkerExecutionRecord");
+        assert_eq!(record.digest, digest);
+        assert_eq!(record.canonical_bytes, raw_canonical);
+
+        // Qualquer tipo fora dos 5 CamelCase canônicos deve falhar fechado
+        assert!(matches!(
+            client
+                .get_object("tenant-provenance", "receipt", &digest)
+                .await,
+            Err(RuntimeEvidenceError::InvalidKind(_))
         ));
 
         server.abort();

@@ -874,8 +874,9 @@ mod tests {
             .times(1)
             .returning(move |_, _, _| {
                 Ok(RuntimeObjectRecord {
-                    kind: "receipt".into(),
+                    kind: "WorkIntent".into(),
                     digest: digest_for_obj.clone(),
+                    canonical_bytes: br#"{"ok":true}"#.to_vec(),
                     payload: serde_json::json!({"ok": true}),
                 })
             });
