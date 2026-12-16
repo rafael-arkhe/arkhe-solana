@@ -29,4 +29,12 @@ ignore = [
     # via ed25519-dalek 2.2.0 (legacy-ed25519 is disabled by default; arkhe-attestation
     # defaults to SuiteId::MlDsa65 / SuitePolicy::mldsa65_only()).
     "RUSTSEC-2026-0620",
+
+    # fips204 0.4.6 possible 32-bit overflow in ML-DSA verification (inverse NTT).
+    # Temporarily ignored until upstream `arkhe-pqc-core` (in `rafael-arkhe/arkhe`,
+    # pinned to `fips204 = "=0.4.6"`) and the unified golden vectors profile
+    # (`tests/vectors/akg_unified_v1.json`) upgrade to `fips204 >= 0.5.1`.
+    # Per RUSTSEC-2026-0682, no triggering input is known and it is not known to
+    # help forge a signature under an honest key.
+    "RUSTSEC-2026-0682",
 ]
