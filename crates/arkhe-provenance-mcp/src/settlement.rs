@@ -3093,4 +3093,122 @@ mod tests {
             Err(SettlementError::InvalidBridgeSpec(_))
         ));
     }
+
+    #[tokio::test]
+    async fn settlement_anchor_port_seam_dispatches_cctp_ntt_and_fails_closed_when_unconfigured() {
+        let mut mock_port = MockSettlementAnchorPort::new();
+        mock_port
+            .expect_anchor_and_dispatch()
+            .times(1)
+            .returning(|input| {
+                let protocol = input
+                    .bridge
+                    .as_ref()
+                    .map(|b| b.protocol)
+                    .unwrap_or(SettlementProtocol::SolanaNative);
+                Ok(AnchorSettlementOutcome {
+                    onchain_write: true,
+                    solana_tx_count: 1,
+                    solana_tx_signatures: vec![
+                        "5eykt4UsFv8P8NJdTREpY1vzqKqZKvdpKuc147dw2N9d".into()
+                    ],
+                    bridge_protocol: Some(protocol),
+                    bridge_tx_count: 1,
+                    bridge_receipt_id: Some("cctp-seam-receipt-1".into()),
+                })
+            });
+
+        let port: Arc<dyn SettlementAnchorPort> = Arc::new(mock_port);
+        let outcome = port
+            .anchor_and_dispatch(AnchorSettlementInput {
+                work_id: "work-seam-1".into(),
+                content_hash: "a".repeat(64),
+                evidence_hash: "b".repeat(64),
+                idempotency_key: "idem-seam-1".into(),
+                bridge: Some(BridgeDispatchSpec {
+                    protocol: SettlementProtocol::CircleCctp,
+                    work_id: "work-seam-1".into(),
+                    amount_minor_units: 1_500_000,
+                    currency: "USDC".into(),
+                    source_chain_id: 0,
+                    destination_chain_id: 5,
+                    recipient: "So11111111111111111111111111111111111111112".into(),
+                    source_tx_hash: Some("0xaaa".into()),
+                    bridge_nonce: 11,
+                    splits: vec![],
+                    ntt_mode: None,
+                    message_hash: Some("0xbbb".into()),
+                    message_bytes_hex: None,
+                    raw_vaa_base64: None,
+                    provenance_hash: None,
+                }),
+            })
+            .await
+            .unwrap();
+        assert!(outcome.onchain_write);
+        assert_eq!(
+            outcome.bridge_protocol,
+            Some(SettlementProtocol::CircleCctp)
+        );
+        assert_eq!(
+            outcome.bridge_receipt_id.as_deref(),
+            Some("cctp-seam-receipt-1")
+        );
+
+        let pool = sqlx::postgres::PgPoolOptions::new()
+            .connect_lazy("postgres://postgres:postgres@127.0.0.1:5432/arkhe_seam_unused")
+            .unwrap();
+        let unconfigured: Arc<dyn SettlementAnchorPort> =
+            Arc::new(DurableBridgeSettlementDispatcher::from_parts(
+                None,
+                None,
+                None,
+                PgCrossChainReceiptStore::new(pool),
+            ));
+
+        let none_outcome = unconfigured
+            .anchor_and_dispatch(AnchorSettlementInput {
+                work_id: "work-seam-none".into(),
+                content_hash: "a".repeat(64),
+                evidence_hash: "b".repeat(64),
+                idempotency_key: "idem-seam-none".into(),
+                bridge: None,
+            })
+            .await
+            .unwrap();
+        assert_eq!(none_outcome, AnchorSettlementOutcome::none());
+
+        for protocol in [
+            SettlementProtocol::CircleCctp,
+            SettlementProtocol::WormholeNtt,
+        ] {
+            let err = unconfigured
+                .anchor_and_dispatch(AnchorSettlementInput {
+                    work_id: "work-seam-unconfigured".into(),
+                    content_hash: "a".repeat(64),
+                    evidence_hash: "b".repeat(64),
+                    idempotency_key: "idem-seam-unconfigured".into(),
+                    bridge: Some(BridgeDispatchSpec {
+                        protocol,
+                        work_id: "work-seam-unconfigured".into(),
+                        amount_minor_units: 100,
+                        currency: "USDC".into(),
+                        source_chain_id: 0,
+                        destination_chain_id: 5,
+                        recipient: "So11111111111111111111111111111111111111112".into(),
+                        source_tx_hash: Some("0x111".into()),
+                        bridge_nonce: 1,
+                        splits: vec![],
+                        ntt_mode: None,
+                        message_hash: Some("0x222".into()),
+                        message_bytes_hex: None,
+                        raw_vaa_base64: None,
+                        provenance_hash: None,
+                    }),
+                })
+                .await
+                .unwrap_err();
+            assert!(matches!(err, SettlementError::BridgeDispatchUnsupported(_)));
+        }
+    }
 }
