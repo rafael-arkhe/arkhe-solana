@@ -24,6 +24,7 @@
   --color-on-surface-variant: var(--text-secondary);
   --color-inverse-surface: var(--text-primary);
   --color-inverse-on-surface: var(--surface);
+  /* --color-outline usa --border-control-strong (#52525b claro / #94949e escuro) para garantir >= 4.5:1 em text-outline sobre todas as superfícies de contêiner */
   --color-outline: var(--border-control-strong);
   --color-outline-interactive: var(--border-control);
   --color-outline-variant: var(--border-control);

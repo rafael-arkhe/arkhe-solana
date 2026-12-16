@@ -105,6 +105,11 @@ Workflows de CI: job `ptbr-guard` em `.github/workflows/ptbr-governance.yml` (fi
 
 ```bash
 python3 scripts/check_pt_br_locale.py
+python3 scripts/check_cargo_workspace_ci_coverage.py --repo-root .
+python3 scripts/check_docs_i18n_parity.py --mode strict
+python3 tools/scripts/check_repo_hygiene.py
+python3 tools/scripts/check_single_workspace.py --repo-root .
+python3 tools/scripts/check_zero_byte_files.py
 node scripts/check-pt-br-localization.mjs
 
 # Formatação Prettier na raiz (tests/, frontend/, bridge/, sdk/)
@@ -137,17 +142,3 @@ Para executar localmente a verificação de formatação Prettier com escopo de 
 git diff -z --name-only --diff-filter=ACMR origin/main...HEAD -- '*.js' '*.ts' \
   | xargs -0 -r npx --yes prettier@3.5.3 --check
 ```
-
-<!-- BEGIN: guardrail-ci-parity -->
-## Guardrails Python de CI (Paridade Local)
-
-Comandos gerenciados automaticamente por `sync_guardrail_parity.py` para manter paridade local com `.github/workflows/*.yml`:
-
-```bash
-python3 scripts/check_cargo_workspace_ci_coverage.py --repo-root .
-python3 scripts/check_docs_i18n_parity.py --mode strict
-python3 tools/scripts/check_repo_hygiene.py
-python3 tools/scripts/check_single_workspace.py --repo-root .
-python3 tools/scripts/check_zero_byte_files.py
-```
-<!-- END: guardrail-ci-parity -->

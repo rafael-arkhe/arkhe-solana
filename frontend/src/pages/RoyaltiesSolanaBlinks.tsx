@@ -411,7 +411,7 @@ export default function RoyaltiesSolanaBlinks() {
     }
     if (voucherValidation.authorityStatus === 'unverified') {
       return (
-        <div className="flex items-center gap-2.5 text-xs sm:text-sm text-amber-300">
+        <div className="flex items-center gap-2.5 text-xs sm:text-sm text-solana-warning">
           <AlertTriangle className="w-4 h-4 shrink-0" aria-hidden="true" />
           <span>{t('royalties.authorityUnverified')}</span>
         </div>
@@ -560,9 +560,7 @@ export default function RoyaltiesSolanaBlinks() {
                       type="button"
                       onClick={() => handleStepHeaderClick(step)}
                       aria-current={isActive ? 'step' : undefined}
-                      className={`w-full flex items-center gap-3 text-left rounded-lg p-1 -m-1 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-tertiary focus-visible:ring-offset-2 focus-visible:ring-offset-surface-container ${
-                        !isActive && !isCompleted ? 'opacity-70 hover:opacity-100' : ''
-                      }`}
+                      className="w-full flex items-center gap-3 text-left rounded-lg p-1 -m-1 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-tertiary focus-visible:ring-offset-2 focus-visible:ring-offset-surface-container"
                     >
                       <span
                         className={`w-7 h-7 rounded-full border flex items-center justify-center shrink-0 text-xs font-semibold ${
@@ -746,7 +744,8 @@ export default function RoyaltiesSolanaBlinks() {
                     accept=".json,application/json"
                     onChange={(e) => void handleVoucherFileChange(e)}
                     className="sr-only"
-                    aria-label={t('royalties.loadJsonButton')}
+                    tabIndex={-1}
+                    aria-hidden="true"
                   />
                   <div className="w-10 h-10 rounded-full bg-surface-container-high border border-outline-variant flex items-center justify-center mb-3 text-on-surface-variant">
                     <UploadCloud className="w-5 h-5" aria-hidden="true" />
@@ -807,7 +806,13 @@ export default function RoyaltiesSolanaBlinks() {
 
                 {/* Compact Two-Row Live Verification Status Box */}
                 {!isDemo && (
-                  <div className={statusBoxClassName} data-testid="voucher-verification-status">
+                  <div
+                    role="status"
+                    aria-live="polite"
+                    aria-atomic="true"
+                    className={statusBoxClassName}
+                    data-testid="voucher-verification-status"
+                  >
                     {renderAuthorityRow()}
                     {renderExpiryRow()}
                   </div>
