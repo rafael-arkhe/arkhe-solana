@@ -2317,13 +2317,16 @@ impl DurableBridgeSettlementDispatcher {
             (true, Some(quorum), Some(rpc)) => {
                 let solana_port = RpcWormholeSolanaPort::new(Arc::clone(rpc));
                 let vaa_store = PgVaaReplayStore::new(pool);
-                Some(WormholeNttRelayer::new(
-                    Arc::new(solana_port),
-                    Arc::new(vaa_store),
-                    Arc::new(StaticGuardianSetProvider::default()),
-                    config.wormhole_trusted_emitters.clone(),
-                    quorum,
-                ))
+                Some(
+                    WormholeNttRelayer::new(
+                        Arc::new(solana_port),
+                        Arc::new(vaa_store),
+                        Arc::new(StaticGuardianSetProvider::default()),
+                        config.wormhole_trusted_emitters.clone(),
+                        quorum,
+                    )
+                    .with_settlement_enabled(true),
+                )
             }
             _ => None,
         };
@@ -2369,14 +2372,182 @@ impl SettlementAnchorPort for DurableBridgeSettlementDispatcher {
         &self,
         input: AnchorSettlementInput,
     ) -> Result<AnchorSettlementOutcome, SettlementError> {
-        let protocol = input
-            .bridge
-            .as_ref()
-            .map(|spec| format!("{:?}", spec.protocol))
-            .unwrap_or_else(|| "none".to_owned());
-        Err(SettlementError::BridgeDispatchUnsupported(format!(
-            "server-side cross-chain bridge dispatch (protocol={protocol}) is not supported in non-custodial mode"
-        )))
+        let Some(spec) = input.bridge else {
+            return Ok(AnchorSettlementOutcome::none());
+        };
+
+        let work_id = {
+            let trimmed = spec.work_id.trim();
+            if trimmed.is_empty() {
+                input.work_id.trim()
+            } else {
+                trimmed
+            }
+        };
+        if work_id.is_empty() {
+            return Err(SettlementError::InvalidBridgeSpec(
+                "bridge settlement work_id must not be empty".into(),
+            ));
+        }
+
+        let provenance_hash = spec
+            .provenance_hash
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| input.content_hash.trim());
+        if provenance_hash.is_empty() {
+            return Err(SettlementError::InvalidBridgeSpec(
+                "bridge settlement provenance_hash must not be empty".into(),
+            ));
+        }
+
+        match spec.protocol {
+            SettlementProtocol::CircleCctp => {
+                let Some(relayer) = &self.cctp_relayer else {
+                    return Err(SettlementError::BridgeDispatchUnsupported(
+                        "Circle CCTP bridge relayer is not configured".into(),
+                    ));
+                };
+
+                let source_tx_hash = spec
+                    .source_tx_hash
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .ok_or_else(|| {
+                        SettlementError::InvalidBridgeSpec(
+                            "Circle CCTP bridge settlement requires source_tx_hash".into(),
+                        )
+                    })?
+                    .to_owned();
+                let message_hash = spec
+                    .message_hash
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .ok_or_else(|| {
+                        SettlementError::InvalidBridgeSpec(
+                            "Circle CCTP bridge settlement requires message_hash".into(),
+                        )
+                    })?
+                    .to_owned();
+                let message_bytes = match spec
+                    .message_bytes_hex
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    Some(raw_hex) => {
+                        let stripped = raw_hex.strip_prefix("0x").unwrap_or(raw_hex);
+                        hex::decode(stripped).map_err(|e| {
+                            SettlementError::InvalidBridgeSpec(format!(
+                                "invalid Circle CCTP message_bytes_hex: {e}"
+                            ))
+                        })?
+                    }
+                    None => Vec::new(),
+                };
+
+                let event = CctpBurnEvent {
+                    work_id: work_id.to_owned(),
+                    provenance_hash: provenance_hash.to_owned(),
+                    source_domain: spec.source_chain_id,
+                    destination_domain: spec.destination_chain_id,
+                    cctp_nonce: spec.bridge_nonce,
+                    source_tx_hash,
+                    amount_minor_units: spec.amount_minor_units,
+                    mint_recipient: spec.recipient.trim().to_owned(),
+                    message_bytes,
+                    message_hash,
+                };
+
+                let receipt = relayer
+                    .relay_burn_event(&event)
+                    .await
+                    .map_err(|err| match err {
+                        CctpError::DuplicateNonce { nonce } => {
+                            SettlementError::DuplicateReceipt(nonce)
+                        }
+                        CctpError::InvalidRequest(msg) | CctpError::InvalidSplits(msg) => {
+                            SettlementError::InvalidBridgeSpec(msg)
+                        }
+                        other => SettlementError::DispatchFailed(other.to_string()),
+                    })?;
+
+                Ok(AnchorSettlementOutcome {
+                    onchain_write: true,
+                    solana_tx_count: 1,
+                    solana_tx_signatures: vec![receipt.solana_tx_signature],
+                    bridge_protocol: Some(SettlementProtocol::CircleCctp),
+                    bridge_tx_count: 1,
+                    bridge_receipt_id: Some(receipt.deterministic_nonce),
+                })
+            }
+            SettlementProtocol::WormholeNtt => {
+                let Some(relayer) = &self.ntt_relayer else {
+                    return Err(SettlementError::BridgeDispatchUnsupported(
+                        "Wormhole NTT bridge relayer is not configured".into(),
+                    ));
+                };
+
+                let raw_vaa_b64 = spec
+                    .raw_vaa_base64
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .ok_or_else(|| {
+                        SettlementError::InvalidBridgeSpec(
+                            "Wormhole NTT bridge settlement requires raw_vaa_base64".into(),
+                        )
+                    })?;
+                let raw_vaa = base64::engine::general_purpose::STANDARD
+                    .decode(raw_vaa_b64)
+                    .map_err(|e| {
+                        SettlementError::InvalidBridgeSpec(format!(
+                            "invalid Wormhole NTT raw_vaa_base64: {e}"
+                        ))
+                    })?;
+
+                let receipt = relayer
+                    .relay_vaa(&raw_vaa, work_id, provenance_hash)
+                    .await
+                    .map_err(|err| match err {
+                        WormholeNttError::VaaAlreadyConsumed { vaa_hash } => {
+                            SettlementError::DuplicateReceipt(vaa_hash)
+                        }
+                        WormholeNttError::SettlementDisabled(msg) => {
+                            SettlementError::BridgeDispatchUnsupported(msg)
+                        }
+                        WormholeNttError::InvalidRequest(msg) => {
+                            SettlementError::InvalidBridgeSpec(msg)
+                        }
+                        WormholeNttError::ProvenanceMismatch { .. } => {
+                            SettlementError::InvalidBridgeSpec(err.to_string())
+                        }
+                        other => SettlementError::DispatchFailed(other.to_string()),
+                    })?;
+
+                Ok(AnchorSettlementOutcome {
+                    onchain_write: true,
+                    solana_tx_count: 1,
+                    solana_tx_signatures: vec![receipt.solana_tx_signature],
+                    bridge_protocol: Some(SettlementProtocol::WormholeNtt),
+                    bridge_tx_count: 1,
+                    bridge_receipt_id: Some(receipt.deterministic_nonce),
+                })
+            }
+            SettlementProtocol::SolanaNative => Err(SettlementError::BridgeDispatchUnsupported(
+                "solana_native is not a cross-chain bridge protocol".into(),
+            )),
+        }
+    }
+}
+
+#[async_trait]
+impl RoyaltyReceiptSource for DurableBridgeSettlementDispatcher {
+    async fn receipts_for_work(&self, work_id: &str) -> Vec<CrossChainReceipt> {
+        self.receipt_store.receipts_for_work(work_id).await
     }
 }
 

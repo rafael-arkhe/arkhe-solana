@@ -376,6 +376,7 @@ dependencies = [
  "hmac 0.12.1",
  "http 1.5.0",
  "jsonwebtoken",
+ "k256",
  "mockall",
  "postgresql_embedded",
  "reqwest 0.12.28",
