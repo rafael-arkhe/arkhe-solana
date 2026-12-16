@@ -172,7 +172,7 @@ export function RoyaltyVoucherStep({
     }
     if (voucherValidation.authorityStatus === 'unverified') {
       return (
-        <div className="flex items-center gap-2.5 text-xs sm:text-sm text-amber-300">
+        <div className="flex items-center gap-2.5 text-xs sm:text-sm text-solana-warning">
           <AlertTriangle className="w-4 h-4 shrink-0" aria-hidden="true" />
           <span>{t('royalties.authorityUnverified')}</span>
         </div>
@@ -276,7 +276,8 @@ export function RoyaltyVoucherStep({
           accept=".json,application/json"
           onChange={(e) => void handleVoucherFileChange(e)}
           className="sr-only"
-          aria-label={t('royalties.loadJsonButton')}
+          tabIndex={-1}
+          aria-hidden="true"
         />
         <div className="w-10 h-10 rounded-full bg-surface-container-high border border-outline-variant flex items-center justify-center mb-3 text-on-surface-variant">
           <UploadCloud className="w-5 h-5" aria-hidden="true" />
@@ -334,7 +335,13 @@ export function RoyaltyVoucherStep({
 
       {/* Compact Two-Row Live Verification Status Box */}
       {!isDemo && (
-        <div className={statusBoxClassName} data-testid="voucher-verification-status">
+        <div
+          role="status"
+          aria-live="polite"
+          aria-atomic="true"
+          className={statusBoxClassName}
+          data-testid="voucher-verification-status"
+        >
           {renderAuthorityRow()}
           {renderExpiryRow()}
         </div>

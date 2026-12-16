@@ -59,9 +59,7 @@ export function RoyaltyStepperHeader({
                 type="button"
                 onClick={() => onStepClick(step)}
                 aria-current={isActive ? 'step' : undefined}
-                className={`w-full flex items-center gap-3 text-left rounded-lg p-1 -m-1 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-tertiary focus-visible:ring-offset-2 focus-visible:ring-offset-surface-container ${
-                  !isActive && !isCompleted ? 'opacity-70 hover:opacity-100' : ''
-                }`}
+                className="w-full flex items-center gap-3 text-left rounded-lg p-1 -m-1 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-tertiary focus-visible:ring-offset-2 focus-visible:ring-offset-surface-container"
               >
                 <span
                   className={`w-7 h-7 rounded-full border flex items-center justify-center shrink-0 text-xs font-semibold ${

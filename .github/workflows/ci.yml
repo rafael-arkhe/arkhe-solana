@@ -123,13 +123,14 @@ jobs:
           cargo clippy --manifest-path programs/arkhe-verify/Cargo.toml --all-targets -- -D warnings
           cargo fmt --manifest-path programs/arkhe-verify/Cargo.toml -- --check
 
-      - name: Run frontend Anchor client lint & tests
+      - name: Run frontend Anchor client lint, build & tests
         working-directory: frontend
         env:
           NODE_AUTH_TOKEN: ""
         run: |
           npm ci
           npm run lint
+          npm run build
           npm test -- --run
 
       - name: Install Solana CLI & Anchor CLI 0.30.1
