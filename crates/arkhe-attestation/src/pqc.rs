@@ -6,50 +6,11 @@
 //! `ML-DSA-44` ou contextos FIPS 204 não registrados.
 
 use arkhe_mmr::{verify_inclusion_proof, InclusionProof};
-use fips204::ml_dsa_65;
-use fips204::traits::{SerDes, Verifier};
+pub use arkhe_verify_primitives::Fips204Context;
+use arkhe_verify_primitives::pqc::{self, PqcError};
 
-pub const MLDSA65_PK_LEN: usize = ml_dsa_65::PK_LEN;
-pub const MLDSA65_SIG_LEN: usize = ml_dsa_65::SIG_LEN;
-
-/// Registro unificado de contextos FIPS 204 (ML-DSA-65) compartilhado entre os repositórios Arkhe.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum Fips204Context {
-    WormgraphV1,
-    EvidentialV2,
-    AfirV2,
-    Rfc0002V1,
-    C2paClaimV1,
-    RbbEvidenceV3,
-    RbbAttestV1,
-}
-
-impl Fips204Context {
-    pub const fn as_bytes(self) -> &'static [u8] {
-        match self {
-            Self::WormgraphV1 => b"arkhe-wormgraph-v1",
-            Self::EvidentialV2 => b"arkhe-evidential-v2",
-            Self::AfirV2 => b"arkhe-afir-v2",
-            Self::Rfc0002V1 => b"arkhe-rfc0002-v1",
-            Self::C2paClaimV1 => b"arkhe-c2pa-claim-v1",
-            Self::RbbEvidenceV3 => b"ARKHE_RBB_EVIDENCE_V3",
-            Self::RbbAttestV1 => b"ARKHE_RBB_ATTEST_V1",
-        }
-    }
-
-    pub fn is_registered(ctx: &[u8]) -> bool {
-        matches!(
-            ctx,
-            b"arkhe-wormgraph-v1"
-                | b"arkhe-evidential-v2"
-                | b"arkhe-afir-v2"
-                | b"arkhe-rfc0002-v1"
-                | b"arkhe-c2pa-claim-v1"
-                | b"ARKHE_RBB_EVIDENCE_V3"
-                | b"ARKHE_RBB_ATTEST_V1"
-        )
-    }
-}
+pub const MLDSA65_PK_LEN: usize = arkhe_verify_primitives::ML_DSA_65_PUBLIC_KEY_LEN;
+pub const MLDSA65_SIG_LEN: usize = arkhe_verify_primitives::ML_DSA_65_SIGNATURE_LEN;
 
 /// Verifica assinatura `ML-DSA-65` (FIPS 204) de forma fail-closed.
 pub fn verify_mldsa65_strict(
@@ -82,21 +43,10 @@ pub fn verify_mldsa65_strict(
         ));
     }
 
-    let pk_arr: [u8; MLDSA65_PK_LEN] = public_key
-        .try_into()
-        .map_err(|_| "falha ao converter chave pública ML-DSA-65".to_string())?;
-    let sig_arr: [u8; MLDSA65_SIG_LEN] = signature
-        .try_into()
-        .map_err(|_| "falha ao converter assinatura ML-DSA-65".to_string())?;
-
-    let pk = ml_dsa_65::PublicKey::try_from_bytes(pk_arr)
-        .map_err(|_| "chave pública ML-DSA-65 malformada".to_string())?;
-
-    if pk.verify(message, &sig_arr, context) {
-        Ok(())
-    } else {
-        Err("assinatura ML-DSA-65 inválida para a mensagem e contexto informados".into())
-    }
+    pqc::verify_ml_dsa_65(public_key, message, signature, context).map_err(|err| match err {
+        PqcError::InvalidPublicKey => "chave pública ML-DSA-65 malformada".to_string(),
+        _ => "assinatura ML-DSA-65 inválida para a mensagem e contexto informados".to_string(),
+    })
 }
 
 /// Verifica uma atestação pós-quântica completa (`ML-DSA-65` + inclusão `AKG-MMR-v2`).
