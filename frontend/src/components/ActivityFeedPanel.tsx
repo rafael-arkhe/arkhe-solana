@@ -74,8 +74,8 @@ export function ActivityFeedPanel() {
           </h2>
         </div>
         {isDemo ? (
-          <span className="inline-flex items-center shrink-0" title="Modo Demo Offline">
-            <span className="w-2 h-2 rounded-full bg-solana-warning shrink-0" aria-hidden="true" />
+          <span role="status" className="inline-flex items-center shrink-0">
+            <span className="w-2 h-2 rounded-full bg-solana-warning" aria-hidden="true" />
             <span className="sr-only">Modo Demo Offline</span>
           </span>
         ) : (
@@ -249,8 +249,8 @@ export function ActivityFeedPanel() {
           </div>
           {isDemo ? (
             <PauseCircle
-              className="w-4 h-4 text-on-surface-variant shrink-0"
               role="img"
+              className="w-4 h-4 text-on-surface-variant shrink-0"
               aria-label="RPC pausado"
             />
           ) : (

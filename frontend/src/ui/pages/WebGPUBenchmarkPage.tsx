@@ -1,5 +1,6 @@
 import { AlertTriangle, ArrowLeft, CheckCircle2, Cpu } from 'lucide-react';
 import { useEffect, useState } from 'react';
+import { StatusBanner } from '../../components/StatusBanner';
 import { WorkspaceLink } from '../../components/WorkspaceLink';
 import { detectBackend } from '../../gpu/backend';
 import { disposeWebGPUHasher } from '../../gpu/hash';
@@ -37,16 +38,22 @@ export default function WebGPUBenchmarkPage() {
           to="/creator"
           className="px-3.5 py-2 rounded-lg bg-surface-container border border-outline-variant hover:border-outline text-on-surface text-xs font-medium transition-colors inline-flex items-center gap-1.5 self-start sm:self-center"
         >
-          <ArrowLeft className="w-4 h-4 text-tertiary" />
+          <ArrowLeft className="w-4 h-4 text-tertiary" aria-hidden="true" />
           <span>Voltar ao Painel</span>
         </WorkspaceLink>
       </div>
 
-      <div className="bg-surface-container-low border border-outline-variant rounded-xl p-5 flex items-start gap-3.5">
-        <div className="w-10 h-10 rounded-lg bg-surface-container border border-outline-variant flex items-center justify-center text-tertiary shrink-0">
-          <Cpu className="w-5 h-5" />
-        </div>
-        <div role="status" aria-live="polite" aria-atomic="true" className="space-y-1">
+      <StatusBanner
+        variant={backend === 'webgpu' ? 'success' : 'status'}
+        dataTestId="webgpu-accelerator-status"
+        className="bg-surface-container-low border-outline-variant rounded-xl p-5"
+        icon={
+          <div className="w-10 h-10 rounded-lg bg-surface-container border border-outline-variant flex items-center justify-center text-tertiary shrink-0">
+            <Cpu className="w-5 h-5" aria-hidden="true" />
+          </div>
+        }
+      >
+        <div className="space-y-1">
           <h2 className="font-headline-sm text-base font-semibold text-on-surface">
             Status do Acelerador Local
           </h2>
@@ -56,12 +63,12 @@ export default function WebGPUBenchmarkPage() {
           </p>
           {backend === 'webgpu' ? (
             <p className="text-xs text-secondary-fixed flex items-center gap-1.5 pt-0.5">
-              <CheckCircle2 className="w-4 h-4 shrink-0" />
+              <CheckCircle2 className="w-4 h-4 shrink-0" aria-hidden="true" />
               <span>WebGPU totalmente suportado neste dispositivo.</span>
             </p>
           ) : (
             <p className="text-xs text-on-surface-variant flex items-center gap-1.5 pt-0.5">
-              <AlertTriangle className="w-4 h-4 text-primary shrink-0" />
+              <AlertTriangle className="w-4 h-4 text-primary shrink-0" aria-hidden="true" />
               <span>
                 WebGPU indisponível neste ambiente. Utilizando fallback via{' '}
                 {backend === 'wasm' ? 'WebAssembly (blake3-wasm-rs)' : 'JavaScript'}.
@@ -69,7 +76,7 @@ export default function WebGPUBenchmarkPage() {
             </p>
           )}
         </div>
-      </div>
+      </StatusBanner>
 
       <HashBenchmarkUI />
     </div>

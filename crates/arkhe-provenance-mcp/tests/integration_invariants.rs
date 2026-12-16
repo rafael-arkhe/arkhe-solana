@@ -9,7 +9,7 @@ use arkhe_provenance_mcp::royalty::{
 };
 use arkhe_provenance_mcp::settlement::{
     anchor_instruction_discriminator, derive_work_pda, deserialize_legacy_transaction,
-    BridgeSettlementDispatcher, OnChainRoyaltyAccount, PreparedSolanaAnchorTx, RpcSolanaSettlement,
+    NoopSettlementAnchor, OnChainRoyaltyAccount, PreparedSolanaAnchorTx, RpcSolanaSettlement,
     SettlementError, SolanaAnchorRequest, SolanaSettlementPort, VerifiedSolanaAnchor,
     DEFAULT_SOLANA_PROGRAM_ID,
 };
@@ -323,7 +323,7 @@ async fn verify_provenance_prepares_unsigned_anchor_tx_targeting_deployed_progra
 async fn verify_provenance_rejects_bridge_dispatch_fail_closed() {
     let ledger = FakeUsageLedger::default();
     let preflight = FakePreflight::default();
-    let dispatcher = Arc::new(BridgeSettlementDispatcher::new());
+    let dispatcher = Arc::new(NoopSettlementAnchor);
     let service = ProvenanceService::with_bridge_settlement(
         Arc::new(ledger.clone()),
         Arc::new(preflight.clone()),
@@ -353,7 +353,7 @@ async fn verify_provenance_rejects_bridge_dispatch_fail_closed() {
         ProvenanceError::Settlement(SettlementError::BridgeDispatchUnsupported(_))
     ));
     assert_eq!(ledger.appended_count(), 0);
-    assert_eq!(preflight.calls(), 0);
+    assert_eq!(preflight.calls(), 1);
 }
 
 #[derive(Clone)]

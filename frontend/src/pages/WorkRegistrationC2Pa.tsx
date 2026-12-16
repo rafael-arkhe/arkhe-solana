@@ -344,7 +344,7 @@ export default function WorkRegistrationC2Pa() {
                   {SOLANA_TX_PACKET_LIMIT_BYTES} B)
                 </code>
               </div>
-              <p className="font-code-sm text-[11px] text-outline break-all">
+              <p className="font-code-sm text-[11px] text-on-surface-variant break-all">
                 {memoPreview.serialized}
               </p>
             </div>

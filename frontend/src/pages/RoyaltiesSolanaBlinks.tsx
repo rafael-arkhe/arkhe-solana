@@ -25,6 +25,7 @@ import {
 } from 'react';
 import { buildSettleRoyaltyTx } from '../anchor/client';
 import { ActivityFeedPanel } from '../components/ActivityFeedPanel';
+import { FileDropzone } from '../components/FileDropzone';
 import { FormField } from '../components/FormField';
 import { getFormControlClassName } from '../components/formStyles';
 import { StatusBanner } from '../components/StatusBanner';
@@ -88,7 +89,6 @@ export default function RoyaltiesSolanaBlinks({
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [lastSig, setLastSig] = useState<string | null>(null);
 
-  const fileInputRef = useRef<HTMLInputElement>(null);
   const pasteTextareaRef = useRef<HTMLTextAreaElement>(null);
 
   // Pre-fill authority from active MMR checkpoint when untouched
@@ -413,11 +413,11 @@ export default function RoyaltiesSolanaBlinks({
     voucherValidation.expiryStatus === 'expired' ||
     voucherValidation.expiryStatus === 'invalid';
 
-  const statusBoxClassName = hasBlockingVoucherIssue
-    ? 'rounded-lg border border-error/40 bg-error/10 px-4 py-3 flex flex-col gap-2'
+  const statusBannerClassName = hasBlockingVoucherIssue
+    ? 'border-error/40 bg-error/10 px-4 py-3'
     : voucherValidation.isValid
-      ? 'rounded-lg border border-secondary-fixed/30 bg-secondary-fixed/10 px-4 py-3 flex flex-col gap-2'
-      : 'rounded-lg border border-outline-variant bg-surface-container px-4 py-3 flex flex-col gap-2';
+      ? 'border-secondary-fixed/30 bg-secondary-fixed/10 px-4 py-3'
+      : 'border-outline-variant bg-surface-container px-4 py-3';
 
   const renderAuthorityRow = () => {
     if (voucherValidation.authorityStatus === 'valid') {
@@ -625,7 +625,7 @@ export default function RoyaltiesSolanaBlinks({
                               ? 'text-primary'
                               : isCompleted
                                 ? 'text-on-surface-variant font-code-sm'
-                                : 'text-outline'
+                                : 'text-on-surface-variant'
                           }`}
                         >
                           {subtitle}
@@ -758,47 +758,33 @@ export default function RoyaltiesSolanaBlinks({
                 )}
 
                 {/* Dashed Upload & Paste Dropzone */}
-                <section
-                  aria-label={t('royalties.loadJsonButton')}
+                <FileDropzone
+                  id="voucher-file-upload"
+                  accept=".json,application/json"
+                  onChange={(e) => void handleVoucherFileChange(e)}
                   onDragOver={handleDropzoneDragOver}
                   onDragLeave={handleDropzoneDragLeave}
                   onDrop={(e) => void handleDropzoneDrop(e)}
                   onPaste={handleDropzonePaste}
-                  data-testid="voucher-dropzone"
-                  className={`border-2 border-dashed rounded-xl p-6 sm:p-7 flex flex-col items-center justify-center text-center transition-colors ${
-                    isDraggingFile
-                      ? 'border-[#7c3aed] bg-[#7c3aed]/10'
-                      : 'border-outline-interactive hover:border-[#7c3aed]/60 bg-surface-container'
-                  }`}
-                >
-                  <input
-                    ref={fileInputRef}
-                    id="voucher-file-upload"
-                    type="file"
-                    accept=".json,application/json"
-                    onChange={(e) => void handleVoucherFileChange(e)}
-                    className="sr-only"
-                    tabIndex={-1}
-                    aria-hidden="true"
-                  />
-                  <div className="w-10 h-10 rounded-full bg-surface-container-high border border-outline-variant flex items-center justify-center mb-3 text-on-surface-variant">
-                    <UploadCloud className="w-5 h-5" aria-hidden="true" />
-                  </div>
-                  <p className="text-sm text-on-surface font-medium">
-                    {t('royalties.dropzonePromptPrefix')}{' '}
-                    <span className="font-code-sm text-primary">
-                      {voucherFileName ?? t('royalties.dropzonePromptFilename')}
-                    </span>{' '}
-                    {t('royalties.dropzonePromptSuffix')}
-                  </p>
-                  <div className="mt-4 flex flex-wrap items-center justify-center gap-2.5">
-                    <button
-                      type="button"
-                      onClick={() => fileInputRef.current?.click()}
-                      className="px-3.5 py-1.5 rounded-lg bg-surface-container-high hover:bg-surface-container-highest border border-outline-interactive text-xs font-medium text-on-surface transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-tertiary"
-                    >
-                      {t('royalties.loadJsonButton')}
-                    </button>
+                  isDragging={isDraggingFile}
+                  dataTestId="voucher-dropzone"
+                  ariaLabel={t('royalties.loadJsonButton')}
+                  icon={
+                    <div className="w-10 h-10 rounded-full bg-surface-container-high border border-outline-variant flex items-center justify-center mx-auto mb-3 text-on-surface-variant">
+                      <UploadCloud className="w-5 h-5" aria-hidden="true" />
+                    </div>
+                  }
+                  title={
+                    <>
+                      {t('royalties.dropzonePromptPrefix')}{' '}
+                      <span className="font-code-sm text-primary">
+                        {voucherFileName ?? t('royalties.dropzonePromptFilename')}
+                      </span>{' '}
+                      {t('royalties.dropzonePromptSuffix')}
+                    </>
+                  }
+                  description={t('royalties.loadJsonButton')}
+                  actions={
                     <button
                       type="button"
                       onClick={() => void handlePasteButtonClick()}
@@ -806,8 +792,8 @@ export default function RoyaltiesSolanaBlinks({
                     >
                       {t('royalties.pasteButton')}
                     </button>
-                  </div>
-                </section>
+                  }
+                />
 
                 {/* Inline JSON Paste Area */}
                 {showPasteArea && (
@@ -840,16 +826,19 @@ export default function RoyaltiesSolanaBlinks({
 
                 {/* Compact Two-Row Live Verification Status Box */}
                 {!isDemo && (
-                  <div
-                    role="status"
-                    aria-live="polite"
-                    aria-atomic="true"
-                    className={statusBoxClassName}
-                    data-testid="voucher-verification-status"
+                  <StatusBanner
+                    variant={
+                      voucherValidation.isValid && !hasBlockingVoucherIssue ? 'success' : 'status'
+                    }
+                    icon={null}
+                    dataTestId="voucher-verification-status"
+                    className={statusBannerClassName}
                   >
-                    {renderAuthorityRow()}
-                    {renderExpiryRow()}
-                  </div>
+                    <div className="flex flex-col gap-2">
+                      {renderAuthorityRow()}
+                      {renderExpiryRow()}
+                    </div>
+                  </StatusBanner>
                 )}
 
                 {/* AKG-MMR-v2 Serialized Inclusion Proof */}

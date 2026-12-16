@@ -47,7 +47,7 @@ export default function FullstackArchitecture() {
           <p className="font-headline-sm text-lg font-semibold text-on-surface mt-2">
             {networkOption.label}
           </p>
-          <p className="font-code-sm text-[11px] text-outline truncate mt-1">
+          <p className="font-code-sm text-[11px] text-on-surface-variant truncate mt-1">
             {networkOption.endpoint}
           </p>
         </div>
@@ -64,7 +64,7 @@ export default function FullstackArchitecture() {
                 ? telemetry.slot.toLocaleString('pt-BR')
                 : '—'}
           </p>
-          <p className="text-[11px] text-outline mt-1">
+          <p className="text-[11px] text-on-surface-variant mt-1">
             {isDemo ? 'Modo Demo Offline ativo' : 'Compromisso: confirmed'}
           </p>
         </div>
@@ -77,7 +77,7 @@ export default function FullstackArchitecture() {
           <p className="font-code-lg text-lg font-semibold tabular-nums text-secondary-fixed mt-2">
             {isDemo ? 'Pausado' : telemetry.latencyMs !== null ? `${telemetry.latencyMs} ms` : '—'}
           </p>
-          <p className="text-[11px] text-outline mt-1">
+          <p className="text-[11px] text-on-surface-variant mt-1">
             {isDemo ? 'Nenhuma chamada RPC ativa' : 'Medição ao vivo via Web3.js'}
           </p>
         </div>
@@ -88,7 +88,7 @@ export default function FullstackArchitecture() {
             <span>Programa Anchor</span>
           </div>
           <p className="font-code-sm text-xs text-on-surface break-all mt-2">{programId}</p>
-          <p className="text-[11px] text-outline mt-1">IDL v{IDL.version}</p>
+          <p className="text-[11px] text-on-surface-variant mt-1">IDL v{IDL.version}</p>
         </div>
       </div>
 
@@ -120,7 +120,7 @@ export default function FullstackArchitecture() {
                   </span>
                 </div>
                 <div className="text-xs text-on-surface-variant">
-                  <span className="text-outline">Contas: </span>
+                  <span className="text-on-surface-variant">Contas: </span>
                   {ix.accounts.map((a) => (
                     <code key={a.name} className="font-code-sm text-[11px] text-on-surface mr-2">
                       {a.name}
@@ -130,7 +130,7 @@ export default function FullstackArchitecture() {
                   ))}
                 </div>
                 <div className="text-xs text-on-surface-variant">
-                  <span className="text-outline">Args: </span>
+                  <span className="text-on-surface-variant">Args: </span>
                   {ix.args.map((arg) => (
                     <code key={arg.name} className="font-code-sm text-[11px] text-primary mr-2">
                       {arg.name}: {formatIdlType(arg.type)}

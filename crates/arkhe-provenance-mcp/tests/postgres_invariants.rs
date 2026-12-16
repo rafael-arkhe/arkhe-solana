@@ -10,6 +10,7 @@ use circle_gateway::{
     AttestationProvider, CctpBurnEvent, CctpError, CctpRelayer, CircleAttestation, RoyaltySplit,
     SolanaSettlementPort as CctpSolanaPort,
 };
+use k256::ecdsa::SigningKey as GuardianSigningKey;
 use postgresql_embedded::{PostgreSQL, SettingsBuilder, VersionReq};
 use rust_decimal::Decimal;
 use sqlx::{PgPool, Row};
@@ -18,8 +19,9 @@ use std::sync::Arc;
 use std::time::Duration;
 use uuid::Uuid;
 use wormhole_ntt::{
-    encode_vaa, NttMode, NttRoyaltyPayload, SolanaNttPort, VaaEnvelopeParams, VerifiedVaa,
-    WormholeNttError, WormholeNttRelayer,
+    ethereum_address_from_verifying_key, sign_vaa, GuardianSet, NttMode, NttRoyaltyPayload,
+    SolanaNttPort, StaticGuardianSetProvider, VaaEnvelopeParams, VerifiedVaa, WormholeNttError,
+    WormholeNttRelayer,
 };
 
 async fn temporary_postgres() -> anyhow::Result<(PostgreSQL, PgPool)> {
@@ -141,9 +143,28 @@ impl SolanaNttPort for StubNttSolanaPort {
     }
 }
 
+fn deterministic_guardian_set(
+    guardian_set_index: u32,
+    count: usize,
+) -> (Vec<GuardianSigningKey>, GuardianSet) {
+    let mut keys = Vec::with_capacity(count);
+    let mut addresses = Vec::with_capacity(count);
+    for i in 0..count {
+        let mut seed = [0u8; 32];
+        seed[0] = (i as u8).wrapping_add(1);
+        seed[31] = (i as u8).wrapping_add(0xA5);
+        let sk = GuardianSigningKey::from_bytes(&seed.into()).expect("valid secp256k1 key");
+        let addr = ethereum_address_from_verifying_key(sk.verifying_key());
+        keys.push(sk);
+        addresses.push(addr);
+    }
+    (keys, GuardianSet::new(guardian_set_index, addresses))
+}
+
 fn build_durable_dispatcher(
     pool: &PgPool,
     trusted_emitters: HashMap<u16, String>,
+    guardian_set: GuardianSet,
 ) -> DurableBridgeSettlementDispatcher {
     let cctp_relayer = CctpRelayer::new(
         Arc::new(StubIrisAttestationProvider),
@@ -153,10 +174,11 @@ fn build_durable_dispatcher(
     let ntt_relayer = WormholeNttRelayer::new(
         Arc::new(StubNttSolanaPort),
         Arc::new(PgVaaReplayStore::new(pool.clone())),
-        Arc::new(wormhole_ntt::StaticGuardianSetProvider::default()),
+        Arc::new(StaticGuardianSetProvider::new([guardian_set])),
         trusted_emitters,
         2,
-    );
+    )
+    .with_settlement_enabled(true);
     DurableBridgeSettlementDispatcher::from_parts(
         None,
         Some(cctp_relayer),
@@ -454,9 +476,11 @@ async fn durable_cctp_and_wormhole_receipts_prevent_replay_and_reconcile_after_r
     let emitter_bytes = [0x44u8; 32];
     let mut trusted_emitters = HashMap::new();
     trusted_emitters.insert(2u16, hex::encode(emitter_bytes));
+    let (guardian_keys, guardian_set) = deterministic_guardian_set(3, 3);
 
     // Instance #1 dispatches one CCTP settlement and one Wormhole NTT settlement.
-    let instance_1 = build_durable_dispatcher(&pool, trusted_emitters.clone());
+    let instance_1 =
+        build_durable_dispatcher(&pool, trusted_emitters.clone(), guardian_set.clone());
 
     let cctp_input = AnchorSettlementInput {
         work_id: work_uuid.to_string(),
@@ -487,20 +511,31 @@ async fn durable_cctp_and_wormhole_receipts_prevent_replay_and_reconcile_after_r
         }),
     };
 
-    // In non-custodial mode, server-side cross-chain bridge dispatch fails closed.
-    let cctp_err = instance_1
-        .anchor_and_dispatch(cctp_input.clone())
-        .await
-        .unwrap_err();
-    assert!(
-        matches!(cctp_err, SettlementError::BridgeDispatchUnsupported(_)),
-        "expected BridgeDispatchUnsupported for CCTP in non-custodial mode, got {cctp_err:?}"
+    // Configured Circle CCTP relayer dispatches, reserves deterministic nonce, and persists receipt.
+    let cctp_outcome = instance_1.anchor_and_dispatch(cctp_input.clone()).await?;
+    assert!(cctp_outcome.onchain_write);
+    assert_eq!(cctp_outcome.solana_tx_count, 1);
+    assert_eq!(
+        cctp_outcome.solana_tx_signatures,
+        vec!["5eykt4UsFv8P8NJdTREpY1vzqKqZKvdpKuc147dw2N9d".to_owned()]
     );
+    assert_eq!(
+        cctp_outcome.bridge_protocol,
+        Some(SettlementProtocol::CircleCctp)
+    );
+    assert_eq!(cctp_outcome.bridge_tx_count, 1);
+    assert!(cctp_outcome.bridge_receipt_id.is_some());
 
-    let vaa_bytes = encode_vaa(
+    let guardian_signers: Vec<(u8, &GuardianSigningKey)> = guardian_keys
+        .iter()
+        .take(3)
+        .enumerate()
+        .map(|(idx, sk)| (idx as u8, sk))
+        .collect();
+    let vaa_bytes = sign_vaa(
         &VaaEnvelopeParams {
             guardian_set_index: 3,
-            signature_count: 2,
+            signature_count: 3,
             timestamp: 1_700_000_000,
             nonce: 7,
             emitter_chain: 2,
@@ -515,6 +550,7 @@ async fn durable_cctp_and_wormhole_receipts_prevent_replay_and_reconcile_after_r
             recipient: "So11111111111111111111111111111111111111112".into(),
             mode: NttMode::Burning,
         },
+        &guardian_signers,
     )?;
 
     let ntt_input = AnchorSettlementInput {
@@ -541,57 +577,35 @@ async fn durable_cctp_and_wormhole_receipts_prevent_replay_and_reconcile_after_r
         }),
     };
 
-    let ntt_err = instance_1
-        .anchor_and_dispatch(ntt_input.clone())
-        .await
-        .unwrap_err();
-    assert!(
-        matches!(ntt_err, SettlementError::BridgeDispatchUnsupported(_)),
-        "expected BridgeDispatchUnsupported for Wormhole NTT in non-custodial mode, got {ntt_err:?}"
+    // Configured Wormhole NTT relayer verifies VAA, reserves VAA digest, and persists receipt.
+    let ntt_outcome = instance_1.anchor_and_dispatch(ntt_input.clone()).await?;
+    assert!(ntt_outcome.onchain_write);
+    assert_eq!(ntt_outcome.solana_tx_count, 1);
+    assert_eq!(
+        ntt_outcome.solana_tx_signatures,
+        vec!["4vJ9JU1bJJE96FWSJKvHsmmFADCg4gpZQff4P3bkLKi".to_owned()]
     );
+    assert_eq!(
+        ntt_outcome.bridge_protocol,
+        Some(SettlementProtocol::WormholeNtt)
+    );
+    assert_eq!(ntt_outcome.bridge_tx_count, 1);
+    assert!(ntt_outcome.bridge_receipt_id.is_some());
 
-    // Durable PgCrossChainReceiptStore records externally verified CCTP & Wormhole receipts
-    // and rejects duplicate replay across process restarts.
-    let receipt_store_1 = PgCrossChainReceiptStore::new(pool.clone());
-    let cctp_receipt = arkhe_provenance_mcp::settlement::CrossChainReceipt {
-        receipt_id: "cctp-durable-1".into(),
-        work_id: work_uuid.to_string(),
-        protocol: SettlementProtocol::CircleCctp,
-        status: "settled".into(),
-        amount_minor_units: 2_500_000,
-        currency: "USDC".into(),
-        solana_tx_signature: "5eykt4UsFv8P8NJdTREpY1vzqKqZKvdpKuc147dw2N9d".into(),
-        source_tx_hash: Some("0xaaaabbbb".into()),
-        recorded_at: chrono::Utc::now(),
-    };
-    let ntt_receipt = arkhe_provenance_mcp::settlement::CrossChainReceipt {
-        receipt_id: "ntt-durable-1".into(),
-        work_id: work_uuid.to_string(),
-        protocol: SettlementProtocol::WormholeNtt,
-        status: "settled".into(),
-        amount_minor_units: 750_000,
-        currency: "ARKHE".into(),
-        solana_tx_signature: "4vJ9JU1bJJE96FWSJKvHsmmFADCg4gpZQff4P3bkLKi".into(),
-        source_tx_hash: None,
-        recorded_at: chrono::Utc::now(),
-    };
-    receipt_store_1.insert_receipt(&cctp_receipt).await?;
-    receipt_store_1.insert_receipt(&ntt_receipt).await?;
-
-    // Simulate full process restart: drop instance #1 and create fresh stores + RoyaltyStore.
+    // Simulate full process restart: drop instance #1 and create fresh instance #2 + RoyaltyStore.
     drop(instance_1);
-    drop(receipt_store_1);
+    let instance_2 = build_durable_dispatcher(&pool, trusted_emitters, guardian_set);
     let receipt_store_2 = PgCrossChainReceiptStore::new(pool.clone());
 
-    // Replaying the same CCTP receipt on instance #2 must be rejected.
-    let cctp_replay = receipt_store_2.insert_receipt(&cctp_receipt).await;
+    // Replaying the same CCTP burn event on instance #2 must be rejected via cctp_settlement_nonces.
+    let cctp_replay = instance_2.anchor_and_dispatch(cctp_input).await;
     assert!(
         matches!(cctp_replay, Err(SettlementError::DuplicateReceipt(_))),
         "expected DuplicateReceipt on CCTP replay, got {cctp_replay:?}"
     );
 
-    // Replaying the same Wormhole receipt on instance #2 must be rejected.
-    let ntt_replay = receipt_store_2.insert_receipt(&ntt_receipt).await;
+    // Replaying the same Wormhole VAA on instance #2 must be rejected via wormhole_consumed_vaas.
+    let ntt_replay = instance_2.anchor_and_dispatch(ntt_input).await;
     assert!(
         matches!(ntt_replay, Err(SettlementError::DuplicateReceipt(_))),
         "expected DuplicateReceipt on Wormhole VAA replay, got {ntt_replay:?}"
