@@ -313,6 +313,7 @@ name = "arkhe-bridge-relayer"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "arkhe-provenance-mcp",
  "async-trait",
  "axum",
  "base64 0.22.1",
@@ -331,6 +332,7 @@ dependencies = [
  "thiserror 2.0.21",
  "tokio",
  "tracing",
+ "tracing-subscriber",
  "wormhole-ntt",
 ]
 
