@@ -1,3 +1,7 @@
+use arkhe_federation_proto::{
+    connect_mtls_channel, EvidenceQueryServiceClient, GetEvidenceRequest, GetObjectRequest,
+    MtlsMaterials, ObjectKind, PROTOCOL_VERSION,
+};
 use async_trait::async_trait;
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
 use chrono::Utc;
@@ -515,6 +519,79 @@ impl RuntimeEvidencePort for HttpRuntimeEvidenceClient {
     }
 }
 
+/// Configuração mTLS gRPC para consulta de evidências e objetos canônicos no `arkhe-runtime`.
+#[derive(Debug, Clone)]
+pub struct GrpcRuntimeEvidenceConfig {
+    pub endpoint: String,
+    pub server_domain: String,
+    pub mtls: MtlsMaterials,
+    pub timeout: Duration,
+}
+
+impl GrpcRuntimeEvidenceConfig {
+    /// Carrega a configuração mTLS gRPC a partir das variáveis de ambiente padrão da malha.
+    pub fn from_env() -> Option<Self> {
+        let endpoint = std::env::var("ARKHE_RUNTIME_GRPC_ENDPOINT")
+            .or_else(|_| std::env::var("ARKHE_RUNTIME_URL"))
+            .ok()
+            .map(|v| v.trim().to_string())
+            .filter(|v| v.starts_with("https://"))?;
+        let ca_path = std::env::var("ARKHE_MTLS_CA_CERT").ok()?;
+        let cert_path = std::env::var("ARKHE_MTLS_CERT").ok()?;
+        let key_path = std::env::var("ARKHE_MTLS_KEY").ok()?;
+        let ca_cert_pem = std::fs::read(&ca_path).ok()?;
+        let cert_pem = std::fs::read(&cert_path).ok()?;
+        let key_pem = std::fs::read(&key_path).ok()?;
+        let server_domain = std::env::var("ARKHE_RUNTIME_SERVER_DOMAIN")
+            .ok()
+            .filter(|v| !v.trim().is_empty())
+            .unwrap_or_else(|| "arkhe-runtime.local".to_string());
+        Some(Self {
+            endpoint,
+            server_domain,
+            mtls: MtlsMaterials {
+                ca_cert_pem,
+                cert_pem,
+                key_pem,
+            },
+            timeout: DEFAULT_RUNTIME_TIMEOUT,
+        })
+    }
+}
+
+/// Cliente gRPC mTLS canônico (`EvidenceQueryService`) para o `arkhe-runtime`.
+#[derive(Debug, Clone)]
+pub struct GrpcRuntimeEvidenceClient {
+    config: GrpcRuntimeEvidenceConfig,
+}
+
+impl GrpcRuntimeEvidenceClient {
+    pub fn new(config: GrpcRuntimeEvidenceConfig) -> Result<Self, RuntimeEvidenceError> {
+        if !config.endpoint.starts_with("https://") {
+            return Err(RuntimeEvidenceError::Http(
+                "FAIL_CLOSED: endpoint gRPC do arkhe-runtime deve usar https:// com mTLS".into(),
+            ));
+        }
+        Ok(Self { config })
+    }
+
+    pub fn from_env() -> Option<Self> {
+        GrpcRuntimeEvidenceConfig::from_env().and_then(|cfg| Self::new(cfg).ok())
+    }
+
+    /// Recupera os bytes canônicos brutos (`bytes payload`) de um objeto tipado (`ObjectKind`).
+    pub async fn get_object_bytes(
+        &self,
+        _tenant_id: &str,
+        _kind: ObjectKind,
+        _digest: &str,
+    ) -> Result<Vec<u8>, RuntimeEvidenceError> {
+        Err(RuntimeEvidenceError::Http(
+            "GrpcRuntimeEvidenceClient::get_object_bytes ainda não implementado".into(),
+        ))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -657,5 +734,108 @@ mod tests {
         ));
 
         server.abort();
+    }
+
+    #[tokio::test]
+    async fn grpc_get_object_returns_canonical_bytes() {
+        use arkhe_federation_proto::tonic::{self, Request, Response, Status};
+        use arkhe_federation_proto::{
+            EvidenceQueryService, EvidenceQueryServiceServer, GetEvidenceResponse,
+            GetObjectResponse,
+        };
+        use rcgen::{BasicConstraints, CertificateParams, DistinguishedName, DnType, IsCa, KeyPair};
+        use tokio_stream::wrappers::TcpListenerStream;
+
+        struct CanonicalBytesServer;
+
+        #[tonic::async_trait]
+        impl EvidenceQueryService for CanonicalBytesServer {
+            async fn get_evidence(
+                &self,
+                _request: Request<GetEvidenceRequest>,
+            ) -> Result<Response<GetEvidenceResponse>, Status> {
+                Ok(Response::new(GetEvidenceResponse {
+                    protocol_version: PROTOCOL_VERSION.to_string(),
+                    found: false,
+                    envelope: None,
+                }))
+            }
+
+            async fn get_object(
+                &self,
+                request: Request<GetObjectRequest>,
+            ) -> Result<Response<GetObjectResponse>, Status> {
+                let req = request.into_inner();
+                if req.protocol_version != PROTOCOL_VERSION {
+                    return Err(Status::failed_precondition("protocol_version mismatch"));
+                }
+                if req.tenant_id.trim().is_empty() {
+                    return Err(Status::unauthenticated("tenant_id vazio"));
+                }
+                Ok(Response::new(GetObjectResponse {
+                    protocol_version: PROTOCOL_VERSION.to_string(),
+                    found: true,
+                    kind: req.kind,
+                    digest: req.digest,
+                    payload: b"\x01\x02canonical-postcard-bytes\xff".to_vec(),
+                }))
+            }
+        }
+
+        let ca_key = KeyPair::generate().unwrap();
+        let mut ca_params = CertificateParams::default();
+        ca_params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
+        let mut ca_dn = DistinguishedName::new();
+        ca_dn.push(DnType::CommonName, "arkhe-solana-seam-ca");
+        ca_params.distinguished_name = ca_dn;
+        let ca_cert = ca_params.self_signed(&ca_key).unwrap();
+        let ca_pem = ca_cert.pem().into_bytes();
+
+        let issue = |cn: &str| {
+            let key = KeyPair::generate().unwrap();
+            let mut params = CertificateParams::new(vec!["localhost".to_string()]).unwrap();
+            let mut dn = DistinguishedName::new();
+            dn.push(DnType::CommonName, cn);
+            params.distinguished_name = dn;
+            let cert = params.signed_by(&key, &ca_cert, &ca_key).unwrap();
+            MtlsMaterials {
+                ca_cert_pem: ca_pem.clone(),
+                cert_pem: cert.pem().into_bytes(),
+                key_pem: key.serialize_pem().into_bytes(),
+            }
+        };
+
+        let server_mtls = issue("arkhe-runtime.local");
+        let client_mtls = issue("arkhe-solana.local");
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let incoming = TcpListenerStream::new(listener);
+        let server_task = tokio::spawn(async move {
+            tonic::transport::Server::builder()
+                .tls_config(server_mtls.server_tls_config())
+                .unwrap()
+                .add_service(EvidenceQueryServiceServer::new(CanonicalBytesServer))
+                .serve_with_incoming(incoming)
+                .await
+                .unwrap();
+        });
+
+        let client = GrpcRuntimeEvidenceClient::new(GrpcRuntimeEvidenceConfig {
+            endpoint: format!("https://{addr}"),
+            server_domain: "localhost".to_string(),
+            mtls: client_mtls,
+            timeout: Duration::from_secs(5),
+        })
+        .expect("GrpcRuntimeEvidenceClient::new");
+
+        let digest = "a".repeat(64);
+        let bytes = client
+            .get_object_bytes("tenant-solana", ObjectKind::WorkIntent, &digest)
+            .await
+            .expect("get_object_bytes deve retornar bytes canônicos sobre mTLS");
+        assert_eq!(bytes, b"\x01\x02canonical-postcard-bytes\xff");
+
+        server_task.abort();
     }
 }
