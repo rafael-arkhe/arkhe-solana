@@ -8,7 +8,7 @@ RUN apt-get update \
     && apt-get install -y --no-install-recommends ca-certificates \
     && rm -rf /var/lib/apt/lists/* \
     && useradd --create-home --uid 10001 arkhe
-COPY --from=builder /src/target/release/arkhe-provenance-mcp /usr/local/bin/arkhe-provenance-mcp
+COPY --from=builder /src/target/release/arkhe-solana-provenance-mcp /usr/local/bin/arkhe-solana-provenance-mcp
 USER arkhe
 ENV RUST_LOG=info
-CMD ["arkhe-provenance-mcp"]
+CMD ["arkhe-solana-provenance-mcp"]

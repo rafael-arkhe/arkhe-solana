@@ -42,7 +42,7 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p dist
-          for bin in arkhe-attest arkhe-provenance-mcp; do
+          for bin in arkhe-attest arkhe-solana-provenance-mcp; do
             bin_path="target/${TARGET}/release/${bin}"
             if [ ! -f "$bin_path" ]; then
               echo "Missing expected binary: ${bin_path}" >&2

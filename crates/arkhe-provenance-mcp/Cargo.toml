@@ -4,6 +4,10 @@ version = "0.2.1"
 edition = "2021"
 publish = false
 
+[[bin]]
+name = "arkhe-solana-provenance-mcp"
+path = "src/main.rs"
+
 [dependencies]
 anyhow = "1"
 async-trait = "0.1"
