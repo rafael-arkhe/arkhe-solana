@@ -1,19 +1,19 @@
-use arkhe_provenance_mcp::auth::AuthenticatedTenant;
-use arkhe_provenance_mcp::metering::{ExistingUsage, MeteringError, UsageEvent, UsageLedgerPort};
-use arkhe_provenance_mcp::preflight::{
+use arkhe_solana_provenance::auth::AuthenticatedTenant;
+use arkhe_solana_provenance::metering::{ExistingUsage, MeteringError, UsageEvent, UsageLedgerPort};
+use arkhe_solana_provenance::preflight::{
     PreflightCheck, PreflightError, PreflightEvidence, PreflightPort, PreflightRequest,
     VerifiedPreflight,
 };
-use arkhe_provenance_mcp::royalty::{
+use arkhe_solana_provenance::royalty::{
     reconcile_with_settlement_port, ReconciliationState, RoyaltyStatus,
 };
-use arkhe_provenance_mcp::settlement::{
+use arkhe_solana_provenance::settlement::{
     anchor_instruction_discriminator, derive_work_pda, deserialize_legacy_transaction,
     BridgeSettlementDispatcher, OnChainRoyaltyAccount, PreparedSolanaAnchorTx, RpcSolanaSettlement,
     SettlementError, SolanaAnchorRequest, SolanaSettlementPort, VerifiedSolanaAnchor,
     DEFAULT_SOLANA_PROGRAM_ID,
 };
-use arkhe_provenance_mcp::tools::provenance::{
+use arkhe_solana_provenance::tools::provenance::{
     ProvenanceError, ProvenanceService, VerifyProvenanceRequest,
 };
 use async_trait::async_trait;

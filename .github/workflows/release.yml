@@ -34,7 +34,7 @@ jobs:
       - name: Build release binaries
         env:
           TARGET: ${{ matrix.target }}
-        run: cargo build --release --locked --target "$TARGET" -p arkhe-attestation -p arkhe-provenance-mcp
+        run: cargo build --release --locked --target "$TARGET" -p arkhe-attestation
       - name: Package versioned release archives
         env:
           TARGET: ${{ matrix.target }}
@@ -42,7 +42,7 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p dist
-          for bin in arkhe-attest arkhe-provenance-mcp; do
+          for bin in arkhe-attest; do
             bin_path="target/${TARGET}/release/${bin}"
             if [ ! -f "$bin_path" ]; then
               echo "Missing expected binary: ${bin_path}" >&2

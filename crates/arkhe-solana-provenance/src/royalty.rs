@@ -2,7 +2,7 @@ use crate::settlement::{
     CrossChainReceipt, NoopSolanaSettlement, OnChainRoyaltyAccount, PgCrossChainReceiptStore,
     RoyaltyReceiptSource, SettlementError, SettlementProtocol, SolanaSettlementPort,
 };
-use rmcp::schemars::JsonSchema;
+use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sqlx::{PgPool, Row};

@@ -1,5 +1,5 @@
-use arkhe_provenance_mcp::royalty::{ReconciliationState, RoyaltyStore};
-use arkhe_provenance_mcp::settlement::{
+use arkhe_solana_provenance::royalty::{ReconciliationState, RoyaltyStore};
+use arkhe_solana_provenance::settlement::{
     AnchorSettlementInput, BridgeDispatchSpec, BridgeRelayerConfig,
     DurableBridgeSettlementDispatcher, PgCrossChainReceiptStore, PgSettlementNonceStore,
     PgVaaReplayStore, SettlementAnchorPort, SettlementError, SettlementProtocol,
@@ -199,9 +199,9 @@ async fn usage_events_are_append_only_and_idempotent() -> anyhow::Result<()> {
 #[tokio::test]
 async fn rls_and_royalty_store_block_cross_tenant_reads_and_billing_spoofing() -> anyhow::Result<()>
 {
-    use arkhe_provenance_mcp::metering::{UsageEvent, UsageLedger, UsageLedgerPort};
-    use arkhe_provenance_mcp::royalty::RoyaltyStore;
-    use arkhe_provenance_mcp::settlement::{
+    use arkhe_solana_provenance::metering::{UsageEvent, UsageLedger, UsageLedgerPort};
+    use arkhe_solana_provenance::royalty::RoyaltyStore;
+    use arkhe_solana_provenance::settlement::{
         CrossChainReceipt, RoyaltyReceiptSource, SettlementProtocol,
     };
     use chrono::Utc;
@@ -547,7 +547,7 @@ async fn durable_cctp_and_wormhole_receipts_prevent_replay_and_reconcile_after_r
     // Durable PgCrossChainReceiptStore records externally verified CCTP & Wormhole receipts
     // and rejects duplicate replay across process restarts.
     let receipt_store_1 = PgCrossChainReceiptStore::new(pool.clone());
-    let cctp_receipt = arkhe_provenance_mcp::settlement::CrossChainReceipt {
+    let cctp_receipt = arkhe_solana_provenance::settlement::CrossChainReceipt {
         receipt_id: "cctp-durable-1".into(),
         work_id: work_uuid.to_string(),
         protocol: SettlementProtocol::CircleCctp,
@@ -558,7 +558,7 @@ async fn durable_cctp_and_wormhole_receipts_prevent_replay_and_reconcile_after_r
         source_tx_hash: Some("0xaaaabbbb".into()),
         recorded_at: chrono::Utc::now(),
     };
-    let ntt_receipt = arkhe_provenance_mcp::settlement::CrossChainReceipt {
+    let ntt_receipt = arkhe_solana_provenance::settlement::CrossChainReceipt {
         receipt_id: "ntt-durable-1".into(),
         work_id: work_uuid.to_string(),
         protocol: SettlementProtocol::WormholeNtt,

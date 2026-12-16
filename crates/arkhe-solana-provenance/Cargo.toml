@@ -1,11 +1,12 @@
 [package]
-name = "arkhe-provenance-mcp"
+name = "arkhe-solana-provenance"
 version = "0.2.1"
 edition = "2021"
 publish = false
 
 [dependencies]
 anyhow = "1"
+arkhe-mcp = { git = "https://github.com/rafael-arkhe/arkhe", rev = "e8235da3b679fd71d3dc5776a749fb67498d9fd7", default-features = false, features = ["solana"] }
 async-trait = "0.1"
 axum = "0.8.9"
 base64 = "0.22"
@@ -21,7 +22,6 @@ hmac = "0.12"
 http = "1"
 jsonwebtoken = "9"
 reqwest = { version = "0.12", default-features = true, features = ["json"] }
-rmcp = { version = "3.5.1", features = ["server", "transport-streamable-http-server", "transport-streamable-http-server-session", "schemars"] }
 rust_decimal = { version = "1", features = ["serde"] }
 schemars = "1.2.3"
 serde = { version = "1", features = ["derive"] }
@@ -42,7 +42,6 @@ sqlx = { version = "0.8", default-features = false, features = [
 ] }
 thiserror = "2"
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "signal", "time"] }
-tokio-util = "0.7.20"
 tracing = "0.1.44"
 tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }
 uuid = { version = "1", features = ["serde", "v4"] }
