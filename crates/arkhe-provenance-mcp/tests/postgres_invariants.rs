@@ -818,11 +818,112 @@ async fn provenance_service_and_durable_outbox_dispatcher_seam() -> anyhow::Resu
         .unwrap_err();
     assert!(matches!(bad_err, ProvenanceError::InvalidRequest(_)));
 
-    let outbox_count: i64 = sqlx::query("SELECT COUNT(*) AS count FROM bridge_settlement_outbox")
-        .fetch_one(&pool)
-        .await?
-        .get("count");
-    assert_eq!(outbox_count, 0);
+    // Valid bridge_settlement enqueues into bridge_settlement_outbox after preflight PASS.
+    let queued_resp = service
+        .verify(
+            &auth,
+            VerifyProvenanceRequest {
+                tenant_id: "tenant-seam".into(),
+                idempotency_key: "idem-seam-cctp-queued".into(),
+                report: serde_json::json!({
+                    "content_hash": "a".repeat(64),
+                    "bridge_settlement": {
+                        "protocol": "circle_cctp",
+                        "work_id": "work-seam-001",
+                        "amount_minor_units": 500_000,
+                        "currency": "USDC",
+                        "source_chain_id": 0,
+                        "destination_chain_id": 5,
+                        "recipient": "So11111111111111111111111111111111111111112",
+                        "source_tx_hash": "0xaaa111",
+                        "message_hash": "0x2222222222222222222222222222222222222222222222222222222222222222",
+                        "bridge_nonce": 7
+                    }
+                }),
+                mode: "release".into(),
+                online: true,
+                c2pa_a: Some("c2pa-a".into()),
+                c2pa_b: Some("c2pa-b".into()),
+                runtime_evidence_digest: None,
+                runtime_object_kind: None,
+                creator_wallet: None,
+                metadata_uri: None,
+            },
+        )
+        .await?;
+    assert_eq!(queued_resp.result, "PASS");
+    let handle = queued_resp
+        .bridge_settlement
+        .expect("bridge_settlement handle must be present after preflight PASS");
+    assert_eq!(handle.bridge_status.as_deref(), Some("queued"));
+    assert_eq!(
+        handle.bridge_receipt_id.as_deref(),
+        Some("outbox:circle_cctp:idem-seam-cctp-queued")
+    );
+
+    let outbox_count: i64 = sqlx::query(
+        "SELECT COUNT(*) AS count FROM bridge_settlement_outbox WHERE idempotency_key = $1 AND status = 'queued'",
+    )
+    .bind("idem-seam-cctp-queued")
+    .fetch_one(&pool)
+    .await?
+    .get("count");
+    assert_eq!(outbox_count, 1);
+
+    // Preflight FAIL must never enqueue into bridge_settlement_outbox.
+    let failing_service = ProvenanceService::with_bridge_settlement(
+        Arc::new(UsageLedger::new(pool.clone())),
+        Arc::new(SeamStubPreflight {
+            result: "FAIL".into(),
+            content_hash: "a".repeat(64),
+        }),
+        Arc::new(DurableBridgeSettlementDispatcher::new_outbox(pool.clone())),
+        "phase-b-outbox-v1",
+        None,
+    );
+    let fail_resp = failing_service
+        .verify(
+            &auth,
+            VerifyProvenanceRequest {
+                tenant_id: "tenant-seam".into(),
+                idempotency_key: "idem-seam-preflight-fail".into(),
+                report: serde_json::json!({
+                    "content_hash": "a".repeat(64),
+                    "bridge_settlement": {
+                        "protocol": "circle_cctp",
+                        "work_id": "work-seam-fail",
+                        "amount_minor_units": 500_000,
+                        "currency": "USDC",
+                        "source_chain_id": 0,
+                        "destination_chain_id": 5,
+                        "recipient": "So11111111111111111111111111111111111111112",
+                        "source_tx_hash": "0xaaa111",
+                        "message_hash": "0x3333333333333333333333333333333333333333333333333333333333333333",
+                        "bridge_nonce": 8
+                    }
+                }),
+                mode: "release".into(),
+                online: true,
+                c2pa_a: Some("c2pa-a".into()),
+                c2pa_b: Some("c2pa-b".into()),
+                runtime_evidence_digest: None,
+                runtime_object_kind: None,
+                creator_wallet: None,
+                metadata_uri: None,
+            },
+        )
+        .await?;
+    assert_eq!(fail_resp.result, "FAIL");
+    assert!(fail_resp.bridge_settlement.is_none());
+
+    let fail_outbox_count: i64 = sqlx::query(
+        "SELECT COUNT(*) AS count FROM bridge_settlement_outbox WHERE idempotency_key = $1",
+    )
+    .bind("idem-seam-preflight-fail")
+    .fetch_one(&pool)
+    .await?
+    .get("count");
+    assert_eq!(fail_outbox_count, 0);
 
     pool.close().await;
     postgres.stop().await?;

@@ -353,7 +353,7 @@ async fn verify_provenance_rejects_bridge_dispatch_fail_closed() {
         ProvenanceError::Settlement(SettlementError::BridgeDispatchUnsupported(_))
     ));
     assert_eq!(ledger.appended_count(), 0);
-    assert_eq!(preflight.calls(), 0);
+    assert_eq!(preflight.calls(), 1);
 }
 
 #[derive(Clone)]
