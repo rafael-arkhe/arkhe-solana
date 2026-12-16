@@ -1,8 +1,16 @@
+use arkhe_provenance_mcp::auth::{AuthSource, AuthenticatedTenant};
+use arkhe_provenance_mcp::metering::UsageLedger;
+use arkhe_provenance_mcp::preflight::{
+    PreflightEvidence, PreflightPort, PreflightRequest, VerifiedPreflight,
+};
 use arkhe_provenance_mcp::royalty::{ReconciliationState, RoyaltyStore};
 use arkhe_provenance_mcp::settlement::{
     AnchorSettlementInput, BridgeDispatchSpec, BridgeRelayerConfig,
     DurableBridgeSettlementDispatcher, PgCrossChainReceiptStore, PgSettlementNonceStore,
     PgVaaReplayStore, SettlementAnchorPort, SettlementError, SettlementProtocol,
+};
+use arkhe_provenance_mcp::tools::provenance::{
+    ProvenanceError, ProvenanceService, VerifyProvenanceRequest,
 };
 use async_trait::async_trait;
 use base64::Engine as _;
@@ -699,6 +707,122 @@ async fn durable_cctp_and_wormhole_receipts_prevent_replay_and_reconcile_after_r
     .await?
     .get("count");
     assert_eq!(invalid_rows, 0);
+
+    pool.close().await;
+    postgres.stop().await?;
+    Ok(())
+}
+
+#[derive(Clone)]
+struct SeamStubPreflight {
+    result: String,
+    content_hash: String,
+}
+
+#[async_trait]
+impl PreflightPort for SeamStubPreflight {
+    async fn verify(
+        &self,
+        _request: PreflightRequest,
+    ) -> Result<VerifiedPreflight, arkhe_provenance_mcp::preflight::PreflightError> {
+        let evidence = PreflightEvidence {
+            result: self.result.clone(),
+            mode: "release".into(),
+            verifier_version: "1.0.0".into(),
+            verifier_sha256: "b".repeat(64),
+            content_hash: self.content_hash.clone(),
+            envelope_hash: None,
+            hard_failures: 0,
+            checks: Vec::new(),
+        };
+        let raw_response = serde_json::to_vec(&evidence).unwrap();
+        Ok(VerifiedPreflight {
+            evidence,
+            raw_response,
+        })
+    }
+}
+
+#[tokio::test]
+async fn provenance_service_and_durable_outbox_dispatcher_seam() -> anyhow::Result<()> {
+    let (postgres, pool) = temporary_postgres().await?;
+
+    let ledger = Arc::new(UsageLedger::new(pool.clone()));
+    let preflight = Arc::new(SeamStubPreflight {
+        result: "PASS".into(),
+        content_hash: "a".repeat(64),
+    });
+    let dispatcher = Arc::new(DurableBridgeSettlementDispatcher::new_outbox(pool.clone()));
+    assert!(!dispatcher.cctp_enabled());
+    assert!(!dispatcher.wormhole_ntt_enabled());
+
+    let service = ProvenanceService::with_bridge_settlement(
+        ledger,
+        preflight,
+        dispatcher,
+        "phase-b-outbox-v1",
+        None,
+    );
+    let auth = AuthenticatedTenant {
+        tenant_id: "tenant-seam".into(),
+        subject: "sub-seam".into(),
+        scopes: std::collections::BTreeSet::from(["provenance:verify".to_string()]),
+        cert_thumbprint: None,
+        exp: 4_102_444_800,
+        auth_source: AuthSource::GatewayAssertion,
+    };
+
+    // Baseline verification without bridge_settlement passes cleanly and writes 0 outbox rows.
+    let resp = service
+        .verify(
+            &auth,
+            VerifyProvenanceRequest {
+                tenant_id: "tenant-seam".into(),
+                idempotency_key: "idem-seam-plain".into(),
+                report: serde_json::json!({ "content_hash": "a".repeat(64) }),
+                mode: "release".into(),
+                online: true,
+                c2pa_a: Some("c2pa-a".into()),
+                c2pa_b: Some("c2pa-b".into()),
+                runtime_evidence_digest: None,
+                runtime_object_kind: None,
+                creator_wallet: None,
+                metadata_uri: None,
+            },
+        )
+        .await?;
+    assert_eq!(resp.result, "PASS");
+
+    // Malformed bridge_settlement JSON fails closed at the seam before touching the outbox.
+    let bad_err = service
+        .verify(
+            &auth,
+            VerifyProvenanceRequest {
+                tenant_id: "tenant-seam".into(),
+                idempotency_key: "idem-seam-bad".into(),
+                report: serde_json::json!({
+                    "content_hash": "a".repeat(64),
+                    "bridge_settlement": { "protocol": "unknown_bridge" }
+                }),
+                mode: "release".into(),
+                online: true,
+                c2pa_a: Some("c2pa-a".into()),
+                c2pa_b: Some("c2pa-b".into()),
+                runtime_evidence_digest: None,
+                runtime_object_kind: None,
+                creator_wallet: None,
+                metadata_uri: None,
+            },
+        )
+        .await
+        .unwrap_err();
+    assert!(matches!(bad_err, ProvenanceError::InvalidRequest(_)));
+
+    let outbox_count: i64 = sqlx::query("SELECT COUNT(*) AS count FROM bridge_settlement_outbox")
+        .fetch_one(&pool)
+        .await?
+        .get("count");
+    assert_eq!(outbox_count, 0);
 
     pool.close().await;
     postgres.stop().await?;
