@@ -6,50 +6,11 @@
 //! `ML-DSA-44` ou contextos FIPS 204 não registrados.
 
 use arkhe_mmr::{verify_inclusion_proof, InclusionProof};
-use fips204::ml_dsa_65;
-use fips204::traits::{SerDes, Verifier};
+use arkhe_pqc_core::{verify_ml_dsa_65, PqcError, ML_DSA_65_PK_LEN, ML_DSA_65_SIG_LEN};
+pub use arkhe_verify_primitives::signature::Fips204Context;
 
-pub const MLDSA65_PK_LEN: usize = ml_dsa_65::PK_LEN;
-pub const MLDSA65_SIG_LEN: usize = ml_dsa_65::SIG_LEN;
-
-/// Registro unificado de contextos FIPS 204 (ML-DSA-65) compartilhado entre os repositórios Arkhe.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum Fips204Context {
-    WormgraphV1,
-    EvidentialV2,
-    AfirV2,
-    Rfc0002V1,
-    C2paClaimV1,
-    RbbEvidenceV3,
-    RbbAttestV1,
-}
-
-impl Fips204Context {
-    pub const fn as_bytes(self) -> &'static [u8] {
-        match self {
-            Self::WormgraphV1 => b"arkhe-wormgraph-v1",
-            Self::EvidentialV2 => b"arkhe-evidential-v2",
-            Self::AfirV2 => b"arkhe-afir-v2",
-            Self::Rfc0002V1 => b"arkhe-rfc0002-v1",
-            Self::C2paClaimV1 => b"arkhe-c2pa-claim-v1",
-            Self::RbbEvidenceV3 => b"ARKHE_RBB_EVIDENCE_V3",
-            Self::RbbAttestV1 => b"ARKHE_RBB_ATTEST_V1",
-        }
-    }
-
-    pub fn is_registered(ctx: &[u8]) -> bool {
-        matches!(
-            ctx,
-            b"arkhe-wormgraph-v1"
-                | b"arkhe-evidential-v2"
-                | b"arkhe-afir-v2"
-                | b"arkhe-rfc0002-v1"
-                | b"arkhe-c2pa-claim-v1"
-                | b"ARKHE_RBB_EVIDENCE_V3"
-                | b"ARKHE_RBB_ATTEST_V1"
-        )
-    }
-}
+pub const MLDSA65_PK_LEN: usize = ML_DSA_65_PK_LEN;
+pub const MLDSA65_SIG_LEN: usize = ML_DSA_65_SIG_LEN;
 
 /// Verifica assinatura `ML-DSA-65` (FIPS 204) de forma fail-closed.
 pub fn verify_mldsa65_strict(
