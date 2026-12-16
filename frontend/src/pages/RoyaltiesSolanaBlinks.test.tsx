@@ -18,8 +18,53 @@ const CURRENT_SLOT = 532_876_487;
 const mockExecuteAnchorTransaction = vi.fn();
 const mockSettleDemoRoyalty = vi.fn();
 
-const mockWorkspaceState = {
-  mode: 'live' as 'live' | 'demo',
+const DEFAULT_MMR_CHECKPOINT = {
+  pda: 'CheckpointPDA1111111111111111111111111111111',
+  authority: CHECKPOINT_AUTHORITY,
+  root: new Uint8Array(32).fill(1),
+  rootHex: '01'.repeat(32),
+  leafCount: 42n,
+  updatedAtSlot: BigInt(CURRENT_SLOT),
+  bump: 255,
+};
+
+const mockWorkspaceState: {
+  mode: 'live' | 'demo';
+  works: Array<{
+    signature: string;
+    slot: number;
+    blockTime: number;
+    version: 'arkhe-memo-v1';
+    authority: string;
+    recordHash: Uint8Array;
+    recordHashHex: string;
+    metadataUri: string;
+    title: string;
+  }>;
+  activities: never[];
+  network: 'devnet';
+  networkOption: {
+    id: 'devnet';
+    label: string;
+    shortLabel: string;
+    endpoint: string;
+  };
+  telemetry: {
+    slot: number;
+    latencyMs: number;
+    status: 'online';
+    lastUpdated: number;
+    error: null;
+  };
+  mmrCheckpoint: typeof DEFAULT_MMR_CHECKPOINT | null;
+  programId: string;
+  isLoadingWorks: boolean;
+  refreshWorks: ReturnType<typeof vi.fn>;
+  refreshTelemetry: ReturnType<typeof vi.fn>;
+  executeAnchorTransaction: ReturnType<typeof vi.fn>;
+  settleDemoRoyalty: ReturnType<typeof vi.fn>;
+} = {
+  mode: 'live',
   works: [
     {
       signature: 'sig-work-1',
@@ -48,15 +93,7 @@ const mockWorkspaceState = {
     lastUpdated: Date.now(),
     error: null,
   },
-  mmrCheckpoint: {
-    pda: 'CheckpointPDA1111111111111111111111111111111',
-    authority: CHECKPOINT_AUTHORITY,
-    root: new Uint8Array(32).fill(1),
-    rootHex: '01'.repeat(32),
-    leafCount: 42n,
-    updatedAtSlot: BigInt(CURRENT_SLOT),
-    bump: 255,
-  },
+  mmrCheckpoint: DEFAULT_MMR_CHECKPOINT,
   programId: '85bCURXZaXqGuFG6iwAUVnjexm5FwNZwUj9odzUAJwaY',
   isLoadingWorks: false,
   refreshWorks: vi.fn(),
@@ -79,6 +116,7 @@ vi.mock('../solana/SolanaWorkspaceContext', () => ({
 describe('RoyaltiesSolanaBlinks guided 3-step settlement stepper', () => {
   beforeEach(() => {
     mockWorkspaceState.mode = 'live';
+    mockWorkspaceState.mmrCheckpoint = DEFAULT_MMR_CHECKPOINT;
     mockExecuteAnchorTransaction.mockReset();
     mockSettleDemoRoyalty.mockReset();
   });
@@ -204,5 +242,52 @@ describe('RoyaltiesSolanaBlinks guided 3-step settlement stepper', () => {
 
     await user.click(screen.getByRole('button', { name: 'Continuar para Revisão' }));
     expect(screen.getByTestId('settlement-step-3')).toBeTruthy();
+  });
+
+  it('enforces WCAG 2.2 stepper contrast, single-stop file upload focus, polite live verification status, and semantic warning token', async () => {
+    const user = userEvent.setup();
+    mockWorkspaceState.mmrCheckpoint = null;
+    const { container } = render(<RoyaltiesSolanaBlinks />);
+
+    // Inactive stepper buttons must not drop contrast via opacity-70
+    const stepperButtons = container.querySelectorAll('nav ol button');
+    expect(stepperButtons.length).toBe(3);
+    for (const btn of stepperButtons) {
+      expect(btn.className).not.toContain('opacity-70');
+    }
+
+    // Advance to Step 2
+    await user.click(screen.getByRole('button', { name: 'Sinfonia Criptográfica #014' }));
+    await user.click(screen.getByRole('button', { name: 'Continuar para Voucher' }));
+
+    // Hidden file input is excluded from tab order and AT tree so focus moves directly to visible upload button
+    const hiddenFileInput = container.querySelector('#voucher-file-upload') as HTMLInputElement;
+    expect(hiddenFileInput).toBeTruthy();
+    expect(hiddenFileInput.getAttribute('tabindex')).toBe('-1');
+    expect(hiddenFileInput.getAttribute('aria-hidden')).toBe('true');
+
+    const visibleUploadButton = screen.getByRole('button', { name: 'Carregar arquivo JSON' });
+    expect(visibleUploadButton.className).toContain('focus-visible:ring-2');
+
+    // Verification status region announces updates politely and atomically
+    const statusBox = screen.getByTestId('voucher-verification-status');
+    expect(statusBox.getAttribute('role')).toBe('status');
+    expect(statusBox.getAttribute('aria-live')).toBe('polite');
+    expect(statusBox.getAttribute('aria-atomic')).toBe('true');
+
+    // Unverified authority state uses text-solana-warning instead of raw text-amber-300
+    fireEvent.paste(screen.getByTestId('voucher-dropzone'), {
+      clipboardData: {
+        getData: () =>
+          JSON.stringify({
+            authority: CHECKPOINT_AUTHORITY,
+            settlementId: SETTLEMENT_ID,
+            expirySlot: CURRENT_SLOT + 100,
+            signature: SIGNATURE_HEX,
+          }),
+      },
+    });
+    expect(statusBox.innerHTML).toContain('text-solana-warning');
+    expect(statusBox.innerHTML).not.toContain('text-amber-300');
   });
 });
