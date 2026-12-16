@@ -7,8 +7,8 @@ export type IdlFieldType =
   | 'bytes'
   | 'string'
   | { array: ['u8', 32] }
-  | { defined: string }
-  | { vec: IdlFieldType };
+  | { vec: IdlFieldType }
+  | { defined: string };
 
 export type ArkheVerify = {
   version: '0.1.0';
@@ -83,6 +83,6 @@ export const IDL: ArkheVerify = idlJson as ArkheVerify;
 export function formatIdlType(type: IdlFieldType): string {
   if (typeof type === 'string') return type;
   if ('array' in type) return `[${type.array[0]}; ${type.array[1]}]`;
-  if ('defined' in type) return type.defined;
-  return `Vec<${formatIdlType(type.vec)}>`;
+  if ('vec' in type) return `Vec<${formatIdlType(type.vec)}>`;
+  return type.defined;
 }

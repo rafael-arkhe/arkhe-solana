@@ -21,6 +21,8 @@ export const MAX_METADATA_URI_BYTES = 512;
 export const MAX_WORK_METADATA_URI_BYTES = 200;
 export const MAX_SPL_MEMO_BYTES = 800;
 export const SOLANA_TX_PACKET_LIMIT_BYTES = 1232;
+export const MAX_MMR_PROOF_DEPTH = 32;
+export const MAX_MMR_PEAKS = 32;
 
 export interface ArkheMemoPayload {
   v: typeof ARKHE_MEMO_VERSION;
@@ -68,6 +70,14 @@ export interface SignedSettlementVoucher {
   signature: Uint8Array;
 }
 
+export interface MmrInclusionProofArgs {
+  leafIndex: bigint;
+  totalLeaves: bigint;
+  siblings: Uint8Array[];
+  leftPeaks: Uint8Array[];
+  rightPeaks: Uint8Array[];
+}
+
 export type AnchorInstructionName =
   | 'anchorMemo'
   | 'anchorRecord'
@@ -75,7 +85,9 @@ export type AnchorInstructionName =
   | 'proposeAuthority'
   | 'acceptAuthority'
   | 'postMmrRoot'
-  | 'settleRoyalty';
+  | 'verifyMmrInclusion'
+  | 'settleRoyalty'
+  | 'settleRoyaltyWithMmrProof';
 
 const MMR_ROOT_SEED = new TextEncoder().encode('mmr_root');
 const WORK_SEED = new TextEncoder().encode('work');
@@ -123,6 +135,47 @@ function encodeU64LE(value: bigint): Uint8Array {
   const buf = new Uint8Array(8);
   new DataView(buf.buffer).setBigUint64(0, value, true);
   return buf;
+}
+
+function encodeHashVec(hashes: Uint8Array[], label: string): Uint8Array {
+  const parts: Uint8Array[] = [encodeU32LE(hashes.length)];
+  for (let i = 0; i < hashes.length; i++) {
+    if (hashes[i].length !== 32) {
+      throw new Error(`${label}[${i}] deve ter exatamente 32 bytes.`);
+    }
+    parts.push(hashes[i]);
+  }
+  return concatBytes(parts);
+}
+
+/**
+ * Validates and Borsh-encodes `MmrInclusionProofArgs` matching `programs/arkhe-verify/src/lib.rs`.
+ */
+export function encodeMmrInclusionProofArgs(proof: MmrInclusionProofArgs): Uint8Array {
+  if (proof.totalLeaves <= 0n) {
+    throw new Error('A contagem total de folhas MMR deve ser maior que zero.');
+  }
+  if (proof.leafIndex < 0n || proof.leafIndex >= proof.totalLeaves) {
+    throw new Error('O índice de folha MMR está fora dos limites do checkpoint.');
+  }
+  if (proof.siblings.length > MAX_MMR_PROOF_DEPTH) {
+    throw new Error(
+      `Profundidade da prova MMR excede o limite on-chain de ${MAX_MMR_PROOF_DEPTH} níveis.`,
+    );
+  }
+  if (proof.leftPeaks.length + proof.rightPeaks.length > MAX_MMR_PEAKS) {
+    throw new Error(
+      `Número de picos auxiliares da prova MMR excede o limite on-chain de ${MAX_MMR_PEAKS}.`,
+    );
+  }
+
+  return concatBytes([
+    encodeU64LE(proof.leafIndex),
+    encodeU64LE(proof.totalLeaves),
+    encodeHashVec(proof.siblings, 'siblings'),
+    encodeHashVec(proof.leftPeaks, 'leftPeaks'),
+    encodeHashVec(proof.rightPeaks, 'rightPeaks'),
+  ]);
 }
 
 function isAllZero(bytes: Uint8Array): boolean {
@@ -787,64 +840,9 @@ export async function buildSettleRoyaltyTx(params: {
   };
 }
 
-/** Maximum number of sibling hashes permitted in an on-chain AKG-MMR-v2 proof. */
-export const MAX_MMR_PROOF_DEPTH = 64;
-
-/** Maximum number of auxiliary mountain peaks permitted in an on-chain AKG-MMR-v2 proof. */
-export const MAX_MMR_PEAKS = 64;
-
-/** Borsh-compatible AKG-MMR-v2 inclusion proof matching `arkhe_verify::MmrInclusionProofArgs`. */
-export interface MmrInclusionProofArgs {
-  leafIndex: bigint;
-  totalLeaves: bigint;
-  siblings: Uint8Array[];
-  leftPeaks: Uint8Array[];
-  rightPeaks: Uint8Array[];
-}
-
-function encodeHashVec(items: Uint8Array[], label: string): Uint8Array {
-  const parts: Uint8Array[] = [encodeU32LE(items.length)];
-  for (let idx = 0; idx < items.length; idx += 1) {
-    const item = items[idx];
-    if (item.length !== 32) {
-      throw new Error(`${label}[${idx}] deve conter exatamente 32 bytes.`);
-    }
-    parts.push(item);
-  }
-  return concatBytes(parts);
-}
-
-/** Validates and Borsh-encodes `MmrInclusionProofArgs` for `arkhe_verify`. */
-export function encodeMmrInclusionProofArgs(proof: MmrInclusionProofArgs): Uint8Array {
-  if (proof.totalLeaves <= 0n) {
-    throw new Error('A contagem de folhas MMR deve ser maior que zero.');
-  }
-  if (proof.leafIndex < 0n || proof.leafIndex >= proof.totalLeaves) {
-    throw new Error('Índice de folha MMR fora dos limites do checkpoint.');
-  }
-  if (proof.siblings.length > MAX_MMR_PROOF_DEPTH) {
-    throw new Error(
-      `Profundidade da prova MMR excede o limite on-chain de ${MAX_MMR_PROOF_DEPTH} nós.`,
-    );
-  }
-  if (proof.leftPeaks.length + proof.rightPeaks.length > MAX_MMR_PEAKS) {
-    throw new Error(
-      `Número de picos auxiliares da prova MMR excede o limite on-chain de ${MAX_MMR_PEAKS}.`,
-    );
-  }
-
-  return concatBytes([
-    encodeU64LE(proof.leafIndex),
-    encodeU64LE(proof.totalLeaves),
-    encodeHashVec(proof.siblings, 'siblings'),
-    encodeHashVec(proof.leftPeaks, 'leftPeaks'),
-    encodeHashVec(proof.rightPeaks, 'rightPeaks'),
-  ]);
-}
-
 /**
- * Builds an unsigned `verifyMmrInclusion` transaction for `arkhe_verify` verifying
- * that `leaf` belongs to the anchored `MmrRootCheckpoint` PDA.
+ * Builds an unsigned `verifyMmrInclusion` transaction for `arkhe_verify`, verifying an
+ * `AKG-MMR-v2` inclusion proof against the on-chain `MmrRootCheckpoint` PDA.
  */
 export async function buildVerifyMmrInclusionTx(params: {
   leaf: Uint8Array;
@@ -853,14 +851,15 @@ export async function buildVerifyMmrInclusionTx(params: {
 }): Promise<{
   transaction: Transaction;
   checkpointPda: PublicKey;
+  bump: number;
 }> {
-  assertValid32ByteHash(params.leaf, 'Folha MMR');
+  assertValid32ByteHash(params.leaf, 'Folha BLAKE3 MMR');
   const encodedProof = encodeMmrInclusionProofArgs(params.proof);
 
   const programId = params.programId ?? getArkheProgramId();
   const idlIx = getIdlInstruction('verifyMmrInclusion');
   const discriminator = await computeAnchorDiscriminator('global', toSnakeCase(idlIx.name));
-  const [checkpointPda] = deriveMmrRootPda(programId);
+  const [checkpointPda, bump] = deriveMmrRootPda(programId);
 
   const data = concatBytes([discriminator, params.leaf, encodedProof]);
 
@@ -871,13 +870,14 @@ export async function buildVerifyMmrInclusionTx(params: {
   });
 
   const transaction = new Transaction().add(instruction);
-  return { transaction, checkpointPda };
+  return { transaction, checkpointPda, bump };
 }
 
 /**
  * Builds an unsigned two-instruction `settleRoyaltyWithMmrProof` transaction for `arkhe_verify`:
- * 1. Native Solana `Ed25519SigVerify` precompile instruction verifying the voucher.
- * 2. `arkhe_verify::settle_royalty_with_mmr_proof` instruction validating the AKG-MMR-v2
+ * 1. Native Solana `Ed25519SigVerify` precompile instruction verifying the voucher signed by
+ *    `checkpoint.authority`.
+ * 2. `arkhe_verify::settle_royalty_with_mmr_proof` instruction verifying the `AKG-MMR-v2`
  *    inclusion proof against `checkpoint.root` and atomically settling SOL royalties.
  */
 export async function buildSettleRoyaltyWithMmrProofTx(params: {

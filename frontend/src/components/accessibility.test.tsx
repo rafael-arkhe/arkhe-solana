@@ -1,10 +1,13 @@
 import { renderToStaticMarkup } from 'react-dom/server';
 import { MemoryRouter } from 'react-router-dom';
 import { beforeAll, describe, expect, it, vi } from 'vitest';
+import CreatorDashboard from '../pages/CreatorDashboard';
+import FullstackArchitecture from '../pages/FullstackArchitecture';
 import ProvenanceWormgraph from '../pages/ProvenanceWormgraph';
 import RoyaltiesSolanaBlinks from '../pages/RoyaltiesSolanaBlinks';
 import WorkRegistrationC2Pa from '../pages/WorkRegistrationC2Pa';
 import HashBenchmarkUI from '../ui/components/HashBenchmarkUI';
+import WebGPUBenchmarkPage from '../ui/pages/WebGPUBenchmarkPage';
 import { ActivityFeedPanel } from './ActivityFeedPanel';
 import { FileDropzone } from './FileDropzone';
 import { FormField } from './FormField';
@@ -187,6 +190,32 @@ describe('WCAG 2.2 border token, text contrast, and focus indicator contrast', (
   );
 
   it.each<ThemeMode>(['dark', 'light'])(
+    'meets >= 4.5:1 text contrast for --color-outline and --color-solana-warning on all container surfaces in [data-theme="%s"]',
+    (theme) => {
+      const colors = themeColors[theme];
+      const containerSurfaces = [
+        colors['surface-container-low'],
+        colors['surface-container'],
+        colors['surface-container-high'],
+      ];
+
+      expect(colors.outline).toMatch(/^#[0-9a-fA-F]{6}$/);
+      expect(colors['solana-warning']).toMatch(/^#[0-9a-fA-F]{6}$/);
+      for (const surface of containerSurfaces) {
+        expect(surface).toMatch(/^#[0-9a-fA-F]{6}$/);
+        expect(
+          contrastRatio(colors.outline, surface),
+          `Expected outline (${colors.outline}) on ${surface} in ${theme} >= 4.5:1`,
+        ).toBeGreaterThanOrEqual(4.5);
+        expect(
+          contrastRatio(colors['solana-warning'], surface),
+          `Expected solana-warning (${colors['solana-warning']}) on ${surface} in ${theme} >= 4.5:1`,
+        ).toBeGreaterThanOrEqual(4.5);
+      }
+    },
+  );
+
+  it.each<ThemeMode>(['dark', 'light'])(
     'meets >= 4.5:1 text and status accent contrast in [data-theme="%s"]',
     (theme) => {
       const colors = themeColors[theme];
@@ -305,10 +334,14 @@ describe('Accessible shared primitives', () => {
 
     for (const variant of ['success', 'status', 'info'] as const) {
       const html = renderToStaticMarkup(
-        <StatusBanner variant={variant}>Operação concluída</StatusBanner>,
+        <StatusBanner variant={variant} dataTestId={`banner-${variant}`}>
+          Operação concluída
+        </StatusBanner>,
       );
+      expect(html).toContain(`data-testid="banner-${variant}"`);
       expect(html).toContain('role="status"');
       expect(html).toContain('aria-live="polite"');
+      expect(html).toContain('aria-atomic="true"');
     }
   });
 
@@ -329,6 +362,21 @@ describe('Accessible shared primitives', () => {
     expect(html).toContain('border-outline-interactive');
     expect(html).toContain('focus-within:ring-2');
     expect(html).toContain('focus-within:ring-tertiary');
+
+    const withActionsHtml = renderToStaticMarkup(
+      <FileDropzone
+        id="voucher-file-input"
+        onChange={() => {}}
+        title="Arraste voucher.json"
+        dataTestId="voucher-dropzone-test"
+        actions={<button type="button">Colar</button>}
+      />,
+    );
+    expect(withActionsHtml).toContain('data-testid="voucher-dropzone-test"');
+    const labelEndIdx = withActionsHtml.indexOf('</label>');
+    const buttonIdx = withActionsHtml.indexOf('<button type="button">Colar</button>');
+    expect(labelEndIdx).toBeGreaterThan(-1);
+    expect(buttonIdx).toBeGreaterThan(labelEndIdx);
   });
 
   it('FormField enforces explicit label htmlFor association and high-contrast control styles', () => {
@@ -405,6 +453,17 @@ describe('Component and page accessibility integration', () => {
     expect(html).toContain('border-outline-interactive');
   });
 
+  it('WebGPUBenchmarkPage exposes a polite atomic role="status" container for async backend detection', () => {
+    const html = renderToStaticMarkup(
+      <MemoryRouter>
+        <WebGPUBenchmarkPage />
+      </MemoryRouter>,
+    );
+    expect(html).toMatch(
+      /<div[^>]*role="status"[^>]*aria-live="polite"[^>]*aria-atomic="true"[^>]*>[\s\S]*?Status do Acelerador Local/,
+    );
+  });
+
   it('RoyaltiesSolanaBlinks associates explicit labels and upgraded control borders and focus rings on Step 1 inputs', () => {
     const html = renderToStaticMarkup(
       <MemoryRouter>
@@ -422,5 +481,131 @@ describe('Component and page accessibility integration', () => {
       expect(inputMatch![0]).toContain('focus:ring-primary');
       expect(inputMatch![0]).toContain('border-outline-interactive');
     }
+  });
+
+  it('WebGPUBenchmarkPage mounts a polite StatusBanner live region for async backend detection', () => {
+    const html = renderToStaticMarkup(
+      <MemoryRouter>
+        <WebGPUBenchmarkPage />
+      </MemoryRouter>,
+    );
+    expect(html).toContain('data-testid="webgpu-accelerator-status"');
+    expect(html).toMatch(
+      /data-testid="webgpu-accelerator-status"[^>]*role="status"[^>]*aria-live="polite"[^>]*aria-atomic="true"/,
+    );
+  });
+
+  it('CreatorDashboard and FullstackArchitecture use text-on-surface-variant instead of low-contrast text-outline on 11px metadata', () => {
+    const dashboardHtml = renderToStaticMarkup(
+      <MemoryRouter>
+        <CreatorDashboard />
+      </MemoryRouter>,
+    );
+    expect(dashboardHtml).not.toMatch(/\btext-outline\b/);
+    expect(dashboardHtml).toContain('text-on-surface-variant');
+
+    const archHtml = renderToStaticMarkup(
+      <MemoryRouter>
+        <FullstackArchitecture />
+      </MemoryRouter>,
+    );
+    expect(archHtml).not.toMatch(/\btext-outline\b/);
+    expect(archHtml).toContain('text-on-surface-variant');
+  });
+});
+
+describe('Static WCAG 2.2 lint guardrails across frontend/src', () => {
+  async function collectNonTestSourceFiles(): Promise<Array<{ relPath: string; content: string }>> {
+    const fsModuleName: string = 'node:fs';
+    const pathModuleName: string = 'node:path';
+    const urlModuleName: string = 'node:url';
+    const fs = (await import(/* @vite-ignore */ fsModuleName)) as {
+      readdirSync: (
+        dir: string,
+        opts: { withFileTypes: true },
+      ) => Array<{
+        name: string;
+        isDirectory: () => boolean;
+      }>;
+      readFileSync: (filePath: string, encoding: 'utf-8') => string;
+    };
+    const path = (await import(/* @vite-ignore */ pathModuleName)) as {
+      join: (...parts: string[]) => string;
+      relative: (from: string, to: string) => string;
+    };
+    const { fileURLToPath } = (await import(/* @vite-ignore */ urlModuleName)) as {
+      fileURLToPath: (url: URL) => string;
+    };
+
+    const srcRoot = fileURLToPath(new URL('..', import.meta.url));
+    const results: Array<{ relPath: string; content: string }> = [];
+
+    const walk = (dir: string) => {
+      for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+        const fullPath = path.join(dir, entry.name);
+        if (entry.isDirectory()) {
+          walk(fullPath);
+        } else if (/\.(?:ts|tsx)$/.test(entry.name) && !/\.test\.(?:ts|tsx)$/.test(entry.name)) {
+          results.push({
+            relPath: path.relative(srcRoot, fullPath),
+            content: fs.readFileSync(fullPath, 'utf-8'),
+          });
+        }
+      }
+    };
+
+    walk(srcRoot);
+    return results;
+  }
+
+  it('forbids raw text-amber-300 classes in frontend/src components', async () => {
+    const files = await collectNonTestSourceFiles();
+    const offenders: string[] = [];
+
+    for (const file of files) {
+      if (/\btext-amber-300\b/.test(file.content)) {
+        offenders.push(file.relPath);
+      }
+    }
+
+    expect(
+      offenders,
+      `Found raw text-amber-300 class (use text-solana-warning instead): ${offenders.join(', ')}`,
+    ).toEqual([]);
+  });
+
+  it('requires role="img" whenever a Lucide icon carries an aria-label', async () => {
+    const files = await collectNonTestSourceFiles();
+    const offenders: string[] = [];
+
+    for (const file of files) {
+      const lucideImportMatches = file.content.matchAll(
+        /import\s*\{([\s\S]*?)\}\s*from\s*['"]lucide-react['"]\s*;/g,
+      );
+      const iconNames = new Set<string>();
+      for (const match of lucideImportMatches) {
+        for (const specifier of match[1].split(',')) {
+          const cleaned = specifier.trim();
+          if (!cleaned) continue;
+          const aliasMatch = cleaned.match(/^[A-Za-z0-9_]+\s+as\s+([A-Za-z0-9_]+)$/);
+          iconNames.add(aliasMatch ? aliasMatch[1] : cleaned);
+        }
+      }
+
+      for (const iconName of iconNames) {
+        const tagRegex = new RegExp(`<${iconName}\\b([\\s\\S]*?)\\/?>`, 'g');
+        for (const tagMatch of file.content.matchAll(tagRegex)) {
+          const attrs = tagMatch[1];
+          if (/\baria-label\s*=/.test(attrs) && !/\brole\s*=\s*["']img["']/.test(attrs)) {
+            offenders.push(`${file.relPath}: <${iconName}>`);
+          }
+        }
+      }
+    }
+
+    expect(
+      offenders,
+      `Found Lucide icon(s) with aria-label missing role="img": ${offenders.join(', ')}`,
+    ).toEqual([]);
   });
 });

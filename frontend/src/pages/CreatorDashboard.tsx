@@ -87,7 +87,7 @@ export default function CreatorDashboard() {
               Ancoragem de proveniência C2PA sem aluguel via SPL Memo, verificação local AKG-MMR-v2
               em WASM e liquidação mínima de royalties em SOL.
             </p>
-            <p className="font-code-sm text-[11px] text-outline mt-2 flex flex-wrap items-center gap-x-1.5 gap-y-0.5">
+            <p className="font-code-sm text-[11px] text-on-surface-variant mt-2 flex flex-wrap items-center gap-x-1.5 gap-y-0.5">
               <span>
                 Programa <code className="text-primary">{truncateAddress(programId, 8, 8)}</code>
               </span>

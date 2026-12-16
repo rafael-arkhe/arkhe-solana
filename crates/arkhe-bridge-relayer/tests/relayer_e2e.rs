@@ -713,7 +713,7 @@ async fn provenance_verify_outbox_to_relayer_daemon_and_cross_chain_receipts_e2e
     .execute(&pool)
     .await?;
     sqlx::raw_sql(include_str!(
-        "../../../database/migrations/009_bridge_settlement_outbox.sql"
+        "../../../database/migrations/010_bridge_settlement_outbox.sql"
     ))
     .execute(&pool)
     .await?;

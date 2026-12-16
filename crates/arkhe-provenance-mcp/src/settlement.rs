@@ -60,6 +60,49 @@ pub const ROYALTY_VOUCHER_MESSAGE_LEN: usize = 160;
 /// Maximum UTF-8 byte length for a `Work.metadata_uri` string (mirrors `arkhe-verify`).
 pub const MAX_METADATA_URI_LEN: usize = 200;
 
+/// Maximum `AKG-MMR-v2` proof depth accepted on-chain by `arkhe-verify`.
+pub const MAX_MMR_PROOF_DEPTH: usize = 32;
+
+/// Maximum auxiliary peaks accepted on-chain by `arkhe-verify`.
+pub const MAX_MMR_PEAKS: usize = 32;
+
+/// `AKG-MMR-v2` inclusion proof arguments matching `programs/arkhe-verify/src/lib.rs`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, BorshSerialize, BorshDeserialize)]
+pub struct MmrInclusionProofArgs {
+    pub leaf_index: u64,
+    pub total_leaves: u64,
+    pub siblings: Vec<[u8; 32]>,
+    pub left_peaks: Vec<[u8; 32]>,
+    pub right_peaks: Vec<[u8; 32]>,
+}
+
+impl MmrInclusionProofArgs {
+    pub fn validate(&self) -> Result<(), SettlementError> {
+        if self.total_leaves == 0 {
+            return Err(SettlementError::InvalidBridgeSpec(
+                "total_leaves must be greater than zero".into(),
+            ));
+        }
+        if self.leaf_index >= self.total_leaves {
+            return Err(SettlementError::InvalidBridgeSpec(
+                "leaf_index must be less than total_leaves".into(),
+            ));
+        }
+        if self.siblings.len() > MAX_MMR_PROOF_DEPTH {
+            return Err(SettlementError::InvalidBridgeSpec(format!(
+                "MMR proof depth {} exceeds MAX_MMR_PROOF_DEPTH ({MAX_MMR_PROOF_DEPTH})",
+                self.siblings.len()
+            )));
+        }
+        if self.left_peaks.len().saturating_add(self.right_peaks.len()) > MAX_MMR_PEAKS {
+            return Err(SettlementError::InvalidBridgeSpec(format!(
+                "MMR auxiliary peaks exceed MAX_MMR_PEAKS ({MAX_MMR_PEAKS})"
+            )));
+        }
+        Ok(())
+    }
+}
+
 /// Default slot validity window for royalty settlement vouchers (~60 seconds at 400ms/slot).
 const DEFAULT_VOUCHER_EXPIRY_SLOTS: u64 = 150;
 
@@ -736,48 +779,6 @@ pub fn build_settle_royalty_instruction(
     })
 }
 
-/// Maximum number of sibling hashes permitted in an on-chain AKG-MMR-v2 proof.
-pub const MAX_MMR_PROOF_DEPTH: usize = 64;
-
-/// Maximum number of auxiliary mountain peaks permitted in an on-chain AKG-MMR-v2 proof.
-pub const MAX_MMR_PEAKS: usize = 64;
-
-/// Borsh-compatible AKG-MMR-v2 inclusion proof matching `arkhe_verify::MmrInclusionProofArgs`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, BorshSerialize, BorshDeserialize)]
-pub struct MmrInclusionProofArgs {
-    pub leaf_index: u64,
-    pub total_leaves: u64,
-    pub siblings: Vec<[u8; 32]>,
-    pub left_peaks: Vec<[u8; 32]>,
-    pub right_peaks: Vec<[u8; 32]>,
-}
-
-impl MmrInclusionProofArgs {
-    pub fn validate(&self) -> Result<(), SettlementError> {
-        if self.total_leaves == 0 {
-            return Err(SettlementError::InvalidAnchorInput(
-                "MMR total_leaves must be greater than zero".into(),
-            ));
-        }
-        if self.leaf_index >= self.total_leaves {
-            return Err(SettlementError::InvalidAnchorInput(
-                "MMR leaf_index must be strictly less than total_leaves".into(),
-            ));
-        }
-        if self.siblings.len() > MAX_MMR_PROOF_DEPTH {
-            return Err(SettlementError::InvalidAnchorInput(format!(
-                "MMR proof depth exceeds on-chain limit of {MAX_MMR_PROOF_DEPTH}"
-            )));
-        }
-        if self.left_peaks.len().saturating_add(self.right_peaks.len()) > MAX_MMR_PEAKS {
-            return Err(SettlementError::InvalidAnchorInput(format!(
-                "MMR auxiliary peak count exceeds on-chain limit of {MAX_MMR_PEAKS}"
-            )));
-        }
-        Ok(())
-    }
-}
-
 /// Builds an `arkhe_verify::verify_mmr_inclusion` Anchor instruction.
 pub fn build_verify_mmr_inclusion_instruction(
     program_id: &Pubkey,
@@ -785,7 +786,7 @@ pub fn build_verify_mmr_inclusion_instruction(
     proof: &MmrInclusionProofArgs,
 ) -> Result<Instruction, SettlementError> {
     if leaf == [0u8; 32] {
-        return Err(SettlementError::InvalidAnchorInput(
+        return Err(SettlementError::InvalidBridgeSpec(
             "MMR leaf hash must be non-zero".into(),
         ));
     }
@@ -793,16 +794,16 @@ pub fn build_verify_mmr_inclusion_instruction(
 
     let (checkpoint_pda, _) = derive_checkpoint_pda(program_id);
     let discriminator = anchor_discriminator("global", "verify_mmr_inclusion");
-    let encoded_proof = borsh::to_vec(proof).map_err(|e| {
-        SettlementError::InvalidAnchorInput(format!(
+    let proof_bytes = borsh::to_vec(proof).map_err(|e| {
+        SettlementError::InvalidBridgeSpec(format!(
             "failed to borsh-encode MmrInclusionProofArgs: {e}"
         ))
     })?;
 
-    let mut data = Vec::with_capacity(8 + 32 + encoded_proof.len());
+    let mut data = Vec::with_capacity(8 + 32 + proof_bytes.len());
     data.extend_from_slice(&discriminator);
     data.extend_from_slice(&leaf);
-    data.extend_from_slice(&encoded_proof);
+    data.extend_from_slice(&proof_bytes);
 
     Ok(Instruction {
         program_id: *program_id,
@@ -842,19 +843,19 @@ pub fn build_settle_royalty_with_mmr_proof_instruction(
     let (receipt_pda, _) = derive_receipt_pda(program_id, &settlement_id);
 
     let discriminator = anchor_discriminator("global", "settle_royalty_with_mmr_proof");
-    let encoded_proof = borsh::to_vec(proof).map_err(|e| {
-        SettlementError::InvalidAnchorInput(format!(
+    let proof_bytes = borsh::to_vec(proof).map_err(|e| {
+        SettlementError::InvalidBridgeSpec(format!(
             "failed to borsh-encode MmrInclusionProofArgs: {e}"
         ))
     })?;
 
-    let mut data = Vec::with_capacity(8 + 32 + 8 + 32 + 8 + encoded_proof.len());
+    let mut data = Vec::with_capacity(8 + 32 + 8 + 32 + 8 + proof_bytes.len());
     data.extend_from_slice(&discriminator);
     data.extend_from_slice(&record_hash);
     data.extend_from_slice(&amount.to_le_bytes());
     data.extend_from_slice(&settlement_id);
     data.extend_from_slice(&expiry_slot.to_le_bytes());
-    data.extend_from_slice(&encoded_proof);
+    data.extend_from_slice(&proof_bytes);
 
     Ok(Instruction {
         program_id: *program_id,
@@ -2347,13 +2348,16 @@ impl DurableBridgeSettlementDispatcher {
             (true, Some(quorum), Some(rpc)) => {
                 let solana_port = RpcWormholeSolanaPort::new(Arc::clone(rpc));
                 let vaa_store = PgVaaReplayStore::new(pool.clone());
-                Some(WormholeNttRelayer::new(
-                    Arc::new(solana_port),
-                    Arc::new(vaa_store),
-                    Arc::new(StaticGuardianSetProvider::default()),
-                    config.wormhole_trusted_emitters.clone(),
-                    quorum,
-                ))
+                Some(
+                    WormholeNttRelayer::new(
+                        Arc::new(solana_port),
+                        Arc::new(vaa_store),
+                        Arc::new(StaticGuardianSetProvider::default()),
+                        config.wormhole_trusted_emitters.clone(),
+                        quorum,
+                    )
+                    .with_settlement_enabled(true),
+                )
             }
             _ => None,
         };
@@ -2548,6 +2552,14 @@ impl SettlementAnchorPort for DurableBridgeSettlementDispatcher {
 
         let outbox_id = format!("outbox:{protocol_str}:{idempotency_key}");
         Ok(AnchorSettlementOutcome::queued(spec.protocol, outbox_id))
+    }
+}
+
+#[cfg(test)]
+#[async_trait]
+impl RoyaltyReceiptSource for DurableBridgeSettlementDispatcher {
+    async fn receipts_for_work(&self, work_id: &str) -> Vec<CrossChainReceipt> {
+        self.receipt_store.receipts_for_work(work_id).await
     }
 }
 
@@ -3011,68 +3023,202 @@ mod tests {
     }
 
     #[test]
-    fn mmr_instruction_builders_match_arkhe_verify_layout_and_validate_bounds() {
+    fn mmr_inclusion_and_settle_with_mmr_proof_instructions_match_anchor_layout() {
         let program_id = Pubkey::from_str(DEFAULT_SOLANA_PROGRAM_ID).unwrap();
-        let payer = Pubkey::new_from_array([0x11; 32]);
-        let recipient = Pubkey::new_from_array([0x22; 32]);
-        let leaf = [0x33; 32];
-        let settlement_id = [0x44; 32];
+        let payer = Pubkey::new_from_array([1u8; 32]);
+        let recipient = Pubkey::new_from_array([2u8; 32]);
+        let record_hash = [0x55u8; 32];
+        let settlement_id = [0x88u8; 32];
+        let amount = 250_000_000u64;
+        let expiry_slot = 750_000u64;
         let proof = MmrInclusionProofArgs {
             leaf_index: 2,
-            total_leaves: 5,
-            siblings: vec![[0x55; 32]],
-            left_peaks: vec![[0x66; 32]],
-            right_peaks: vec![[0x77; 32]],
+            total_leaves: 7,
+            siblings: vec![[0x11u8; 32]],
+            left_peaks: vec![[0x22u8; 32]],
+            right_peaks: vec![[0x33u8; 32]],
         };
 
-        let verify_ix = build_verify_mmr_inclusion_instruction(&program_id, leaf, &proof).unwrap();
+        let (expected_checkpoint, _) = derive_checkpoint_pda(&program_id);
+        let (expected_work, _) = derive_work_pda(&program_id, &record_hash);
+        let (expected_receipt, _) = derive_receipt_pda(&program_id, &settlement_id);
+        let instructions_sysvar = Pubkey::from_str(INSTRUCTIONS_SYSVAR_ID_STR).unwrap();
+
+        let verify_ix =
+            build_verify_mmr_inclusion_instruction(&program_id, record_hash, &proof).unwrap();
         assert_eq!(verify_ix.program_id, program_id);
-        assert_eq!(verify_ix.accounts.len(), 1);
         assert_eq!(
-            verify_ix.data[..8],
-            anchor_discriminator("global", "verify_mmr_inclusion")
+            verify_ix.accounts,
+            vec![AccountMeta::new_readonly(expected_checkpoint, false)]
         );
-        assert_eq!(&verify_ix.data[8..40], &leaf);
-        // 8 disc + 32 leaf + (8 + 8 + 3*(4+32)) proof = 164 bytes
-        assert_eq!(verify_ix.data.len(), 164);
+        assert_eq!(
+            &verify_ix.data[..8],
+            &anchor_discriminator("global", "verify_mmr_inclusion")
+        );
+        assert_eq!(&verify_ix.data[8..40], &record_hash);
+        let decoded_verify_proof = MmrInclusionProofArgs::try_from_slice(&verify_ix.data[40..])
+            .expect("verify_mmr_inclusion proof must Borsh-deserialize");
+        assert_eq!(decoded_verify_proof, proof);
 
         let settle_ix = build_settle_royalty_with_mmr_proof_instruction(
             &program_id,
             &payer,
             &recipient,
-            leaf,
-            1_000_000,
+            record_hash,
+            amount,
             settlement_id,
-            99_999,
+            expiry_slot,
             &proof,
         )
         .unwrap();
         assert_eq!(settle_ix.program_id, program_id);
-        assert_eq!(settle_ix.accounts.len(), 7);
         assert_eq!(
-            settle_ix.data[..8],
-            anchor_discriminator("global", "settle_royalty_with_mmr_proof")
+            settle_ix.accounts,
+            vec![
+                AccountMeta::new_readonly(expected_checkpoint, false),
+                AccountMeta::new_readonly(expected_work, false),
+                AccountMeta::new(expected_receipt, false),
+                AccountMeta::new(payer, true),
+                AccountMeta::new(recipient, false),
+                AccountMeta::new_readonly(instructions_sysvar, false),
+                AccountMeta::new_readonly(SYSTEM_PROGRAM_ID, false),
+            ]
         );
-        // 88 base settle_royalty + 124 proof = 212 bytes
-        assert_eq!(settle_ix.data.len(), 212);
+        assert_eq!(
+            &settle_ix.data[..8],
+            &anchor_discriminator("global", "settle_royalty_with_mmr_proof")
+        );
+        assert_eq!(&settle_ix.data[8..40], &record_hash);
+        assert_eq!(&settle_ix.data[40..48], &amount.to_le_bytes());
+        assert_eq!(&settle_ix.data[48..80], &settlement_id);
+        assert_eq!(&settle_ix.data[80..88], &expiry_slot.to_le_bytes());
+        let decoded_settle_proof = MmrInclusionProofArgs::try_from_slice(&settle_ix.data[88..])
+            .expect("settle_royalty_with_mmr_proof proof must Borsh-deserialize");
+        assert_eq!(decoded_settle_proof, proof);
 
-        // Rejects out-of-bounds leaf_index and excessive proof depth
+        // Bounds check: out-of-bounds leaf_index rejected
         let oob = MmrInclusionProofArgs {
-            leaf_index: 5,
-            total_leaves: 5,
+            leaf_index: 7,
+            total_leaves: 7,
             siblings: vec![],
             left_peaks: vec![],
             right_peaks: vec![],
         };
-        assert!(build_verify_mmr_inclusion_instruction(&program_id, leaf, &oob).is_err());
+        assert!(matches!(
+            build_verify_mmr_inclusion_instruction(&program_id, record_hash, &oob),
+            Err(SettlementError::InvalidBridgeSpec(_))
+        ));
 
-        let too_deep = MmrInclusionProofArgs {
-            leaf_index: 0,
-            total_leaves: 1,
-            siblings: vec![[0x01; 32]; MAX_MMR_PROOF_DEPTH + 1],
-            left_peaks: vec![],
-            right_peaks: vec![],
+        // Bounds check: depth > MAX_MMR_PROOF_DEPTH rejected
+        let oversized = MmrInclusionProofArgs {
+            siblings: vec![[0x11u8; 32]; MAX_MMR_PROOF_DEPTH + 1],
+            ..proof
         };
-        assert!(build_verify_mmr_inclusion_instruction(&program_id, leaf, &too_deep).is_err());
+        assert!(matches!(
+            build_verify_mmr_inclusion_instruction(&program_id, record_hash, &oversized),
+            Err(SettlementError::InvalidBridgeSpec(_))
+        ));
+    }
+
+    #[tokio::test]
+    async fn settlement_anchor_port_seam_dispatches_cctp_ntt_and_fails_closed_when_disabled() {
+        let mut mock_port = MockSettlementAnchorPort::new();
+        mock_port
+            .expect_anchor_and_dispatch()
+            .times(1)
+            .returning(|input| {
+                let protocol = input
+                    .bridge
+                    .as_ref()
+                    .map(|b| b.protocol)
+                    .unwrap_or(SettlementProtocol::SolanaNative);
+                Ok(AnchorSettlementOutcome::queued(
+                    protocol,
+                    "outbox:circle_cctp:idem-seam-1",
+                ))
+            });
+
+        let port: Arc<dyn SettlementAnchorPort> = Arc::new(mock_port);
+        let outcome = port
+            .anchor_and_dispatch(AnchorSettlementInput {
+                work_id: "work-seam-1".into(),
+                content_hash: "a".repeat(64),
+                evidence_hash: "b".repeat(64),
+                idempotency_key: "idem-seam-1".into(),
+                bridge: Some(BridgeDispatchSpec {
+                    protocol: SettlementProtocol::CircleCctp,
+                    work_id: "work-seam-1".into(),
+                    amount_minor_units: 1_500_000,
+                    currency: "USDC".into(),
+                    source_chain_id: 0,
+                    destination_chain_id: 5,
+                    recipient: "So11111111111111111111111111111111111111112".into(),
+                    source_tx_hash: Some("0xaaa".into()),
+                    bridge_nonce: 11,
+                    splits: vec![],
+                    ntt_mode: None,
+                    message_hash: Some("0xbbb".into()),
+                    message_bytes_hex: None,
+                    raw_vaa_base64: None,
+                    provenance_hash: None,
+                }),
+            })
+            .await
+            .unwrap();
+        assert_eq!(outcome.bridge_status.as_deref(), Some("queued"));
+        assert_eq!(
+            outcome.bridge_protocol,
+            Some(SettlementProtocol::CircleCctp)
+        );
+        assert_eq!(
+            outcome.bridge_receipt_id.as_deref(),
+            Some("outbox:circle_cctp:idem-seam-1")
+        );
+
+        let disabled: Arc<dyn SettlementAnchorPort> = Arc::new(NoopSettlementAnchor);
+        let none_outcome = disabled
+            .anchor_and_dispatch(AnchorSettlementInput {
+                work_id: "work-seam-none".into(),
+                content_hash: "a".repeat(64),
+                evidence_hash: "b".repeat(64),
+                idempotency_key: "idem-seam-none".into(),
+                bridge: None,
+            })
+            .await
+            .unwrap();
+        assert_eq!(none_outcome, AnchorSettlementOutcome::none());
+
+        for protocol in [
+            SettlementProtocol::CircleCctp,
+            SettlementProtocol::WormholeNtt,
+        ] {
+            let err = disabled
+                .anchor_and_dispatch(AnchorSettlementInput {
+                    work_id: "work-seam-disabled".into(),
+                    content_hash: "a".repeat(64),
+                    evidence_hash: "b".repeat(64),
+                    idempotency_key: "idem-seam-disabled".into(),
+                    bridge: Some(BridgeDispatchSpec {
+                        protocol,
+                        work_id: "work-seam-disabled".into(),
+                        amount_minor_units: 100,
+                        currency: "USDC".into(),
+                        source_chain_id: 0,
+                        destination_chain_id: 5,
+                        recipient: "So11111111111111111111111111111111111111112".into(),
+                        source_tx_hash: Some("0x111".into()),
+                        bridge_nonce: 1,
+                        splits: vec![],
+                        ntt_mode: None,
+                        message_hash: Some("0x222".into()),
+                        message_bytes_hex: None,
+                        raw_vaa_base64: None,
+                        provenance_hash: None,
+                    }),
+                })
+                .await
+                .unwrap_err();
+            assert!(matches!(err, SettlementError::BridgeDispatchUnsupported(_)));
+        }
     }
 }
