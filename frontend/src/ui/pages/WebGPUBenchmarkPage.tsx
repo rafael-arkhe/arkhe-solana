@@ -46,7 +46,7 @@ export default function WebGPUBenchmarkPage() {
         <div className="w-10 h-10 rounded-lg bg-surface-container border border-outline-variant flex items-center justify-center text-tertiary shrink-0">
           <Cpu className="w-5 h-5" />
         </div>
-        <div className="space-y-1">
+        <div role="status" aria-live="polite" aria-atomic="true" className="space-y-1">
           <h2 className="font-headline-sm text-base font-semibold text-on-surface">
             Status do Acelerador Local
           </h2>
