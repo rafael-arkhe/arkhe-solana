@@ -12,7 +12,7 @@ use crate::{
     },
     settlement::{
         parse_signer_keypair, BridgeRelayerConfig, DurableBridgeSettlementDispatcher,
-        NoopSolanaSettlement, PgCrossChainReceiptStore, RpcSolanaSettlement, SolanaSettlementPort,
+        NoopSolanaSettlement, RpcSolanaSettlement, SolanaSettlementPort,
     },
     tools::provenance::{ProvenanceService, VerifyProvenanceRequest},
 };
@@ -289,7 +289,7 @@ impl ArkheMcp {
             rpc_client,
             &bridge_config,
         )?);
-        let receipt_store = Arc::new(PgCrossChainReceiptStore::new(pool.clone()));
+        let receipt_store = Arc::new(bridge_dispatcher.receipt_store().clone());
 
         let runtime_evidence: Arc<dyn RuntimeEvidencePort> = match config.runtime_url.as_deref() {
             Some(runtime_url) if !runtime_url.trim().is_empty() => {
