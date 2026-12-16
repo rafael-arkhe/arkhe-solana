@@ -53,6 +53,12 @@ async fn temporary_postgres() -> anyhow::Result<(PostgreSQL, PgPool)> {
     .execute(&pool)
     .await?;
 
+    sqlx::raw_sql(include_str!(
+        "../../../database/migrations/009_usage_events_evidence_indexes.sql"
+    ))
+    .execute(&pool)
+    .await?;
+
     Ok((postgres, pool))
 }
 
@@ -637,6 +643,266 @@ async fn durable_cctp_and_wormhole_receipts_prevent_replay_and_reconcile_after_r
         .await
         .unwrap_err();
     assert!(matches!(err, SettlementError::BridgeDispatchUnsupported(_)));
+
+    pool.close().await;
+    postgres.stop().await?;
+    Ok(())
+}
+
+fn collect_plan_nodes(
+    node: &serde_json::Value,
+    node_types: &mut Vec<String>,
+    index_names: &mut Vec<String>,
+) {
+    if let Some(node_type) = node.get("Node Type").and_then(serde_json::Value::as_str) {
+        node_types.push(node_type.to_owned());
+    }
+    if let Some(index_name) = node.get("Index Name").and_then(serde_json::Value::as_str) {
+        index_names.push(index_name.to_owned());
+    }
+    if let Some(plans) = node.get("Plans").and_then(serde_json::Value::as_array) {
+        for child in plans {
+            collect_plan_nodes(child, node_types, index_names);
+        }
+    }
+}
+
+#[tokio::test]
+async fn usage_events_evidence_lookups_use_partial_indexes_without_seq_scan() -> anyhow::Result<()>
+{
+    use arkhe_provenance_mcp::metering::{
+        UsageLedger, FIND_BY_EVIDENCE_HASH_QUERY, TENANT_OWNS_EVIDENCE_QUERY,
+    };
+
+    let (postgres, pool) = temporary_postgres().await?;
+
+    // Seed 5,000 rows for tenant-a (mix of evidence_hash rows, metadata-only digest rows,
+    // and NULL evidence_hash rows such as royalty lookups) plus 500 rows for tenant-b.
+    sqlx::raw_sql(
+        r#"
+        INSERT INTO usage_events (
+            request_id, idempotency_key, request_digest, tenant_id,
+            tool, tool_version, price_book_version, pricing_rule_id,
+            started_at, duration_ms, bytes_in, bytes_out,
+            execution_status, domain_outcome, verification_level,
+            estimated_cost_usd, billable_units, billable_amount_usd,
+            evidence_hash, metadata
+        )
+        SELECT
+            md5('req-a-' || g::text)::uuid,
+            'idem-a-' || g::text,
+            repeat('a', 64),
+            'tenant-a',
+            CASE WHEN g % 3 = 0 THEN 'get_royalty_status' ELSE 'verify_provenance' END,
+            '0.2.1',
+            'phase-a-free-v1',
+            'phase-a-free-verify',
+            NOW() - ((5000 - g) || ' seconds')::interval,
+            5,
+            100,
+            200,
+            'completed',
+            'PASS',
+            'release',
+            NULL,
+            1,
+            0,
+            CASE
+                WHEN g % 3 = 1 THEN lpad(to_hex(g), 64, '0')
+                ELSE NULL
+            END,
+            CASE
+                WHEN g % 3 = 2 THEN jsonb_build_object('runtime_evidence_digest', lpad(to_hex(g), 64, '0'))
+                ELSE '{}'::jsonb
+            END
+        FROM generate_series(1, 5000) AS g;
+
+        INSERT INTO usage_events (
+            request_id, idempotency_key, request_digest, tenant_id,
+            tool, tool_version, price_book_version, pricing_rule_id,
+            started_at, duration_ms, bytes_in, bytes_out,
+            execution_status, domain_outcome, verification_level,
+            estimated_cost_usd, billable_units, billable_amount_usd,
+            evidence_hash, metadata
+        )
+        SELECT
+            md5('req-b-' || g::text)::uuid,
+            'idem-b-' || g::text,
+            repeat('b', 64),
+            'tenant-b',
+            'verify_provenance',
+            '0.2.1',
+            'phase-a-free-v1',
+            'phase-a-free-verify',
+            NOW() - ((500 - g) || ' seconds')::interval,
+            5,
+            100,
+            200,
+            'completed',
+            'PASS',
+            'release',
+            NULL,
+            1,
+            0,
+            lpad(to_hex(100000 + g), 64, '0'),
+            '{}'::jsonb
+        FROM generate_series(1, 500) AS g;
+
+        ANALYZE usage_events;
+        "#,
+    )
+    .execute(&pool)
+    .await?;
+
+    // Target digests:
+    // - g = 4000 (4000 % 3 == 1): stored in evidence_hash for tenant-a
+    // - g = 4001 (4001 % 3 == 2): stored only in metadata->>'runtime_evidence_digest' for tenant-a
+    // - g = 100250: stored in evidence_hash for tenant-b
+    // - missing: not present in usage_events
+    let direct_digest = format!("{:064x}", 4000);
+    let metadata_digest = format!("{:064x}", 4001);
+    let tenant_b_digest = format!("{:064x}", 100250);
+    let missing_digest = "f".repeat(64);
+
+    // Insert a newer row with the same evidence_hash to verify ORDER BY started_at DESC LIMIT 1.
+    let latest_request_id = Uuid::new_v4();
+    sqlx::query(
+        r#"
+        INSERT INTO usage_events (
+            request_id, idempotency_key, request_digest, tenant_id,
+            tool, tool_version, price_book_version, pricing_rule_id,
+            started_at, duration_ms, bytes_in, bytes_out,
+            execution_status, domain_outcome, verification_level,
+            estimated_cost_usd, billable_units, billable_amount_usd,
+            evidence_hash, metadata
+        ) VALUES (
+            $1, 'idem-a-latest-direct', $2, 'tenant-a',
+            'verify_provenance', '0.2.1', 'phase-a-free-v1', 'phase-a-free-verify',
+            NOW() + interval '10 seconds', 5, 100, 200,
+            'completed', 'PASS_LATEST', 'release',
+            NULL, 1, 0,
+            $3, '{}'::jsonb
+        )
+        "#,
+    )
+    .bind(latest_request_id)
+    .bind("a".repeat(64))
+    .bind(&direct_digest)
+    .execute(&pool)
+    .await?;
+
+    sqlx::raw_sql("VACUUM ANALYZE usage_events;")
+        .execute(&pool)
+        .await?;
+
+    // 1. Functional assertions on UsageLedger methods.
+    let ledger = UsageLedger::new(pool.clone());
+    assert!(
+        ledger
+            .tenant_owns_evidence("tenant-a", &direct_digest)
+            .await?
+    );
+    assert!(
+        ledger
+            .tenant_owns_evidence("tenant-a", &metadata_digest)
+            .await?
+    );
+    assert!(
+        !ledger
+            .tenant_owns_evidence("tenant-a", &tenant_b_digest)
+            .await?
+    );
+    assert!(
+        !ledger
+            .tenant_owns_evidence("tenant-a", &missing_digest)
+            .await?
+    );
+    assert!(
+        ledger
+            .tenant_owns_evidence("tenant-b", &tenant_b_digest)
+            .await?
+    );
+
+    let found_latest = ledger
+        .find_by_evidence_hash(&direct_digest)
+        .await?
+        .expect("expected latest usage event for direct_digest");
+    assert_eq!(found_latest.request_id, latest_request_id);
+    assert_eq!(found_latest.domain_outcome, "PASS_LATEST");
+    assert!(ledger
+        .find_by_evidence_hash(&missing_digest)
+        .await?
+        .is_none());
+
+    // 2. EXPLAIN (FORMAT JSON) assertions for tenant_owns_evidence (positive direct, positive metadata, negative).
+    let explain_owns_sql = format!("EXPLAIN (FORMAT JSON) {TENANT_OWNS_EVIDENCE_QUERY}");
+    for (label, digest) in [
+        ("positive_direct", &direct_digest),
+        ("positive_metadata", &metadata_digest),
+        ("negative", &missing_digest),
+    ] {
+        let plan_json: serde_json::Value = sqlx::query_scalar(&explain_owns_sql)
+            .bind("tenant-a")
+            .bind(digest)
+            .fetch_one(&pool)
+            .await?;
+        let plan_root = &plan_json[0]["Plan"];
+        let mut node_types = Vec::new();
+        let mut index_names = Vec::new();
+        collect_plan_nodes(plan_root, &mut node_types, &mut index_names);
+
+        assert!(
+            !node_types.iter().any(|t| t == "Seq Scan"),
+            "tenant_owns_evidence ({label}) unexpectedly used Seq Scan:\n{}",
+            serde_json::to_string_pretty(&plan_json)?
+        );
+        assert!(
+            index_names.iter().any(|idx| {
+                idx == "usage_events_tenant_evidence_hash_idx"
+                    || idx == "usage_events_evidence_hash_started_at_idx"
+            }),
+            "tenant_owns_evidence ({label}) did not use a partial evidence_hash index:\n{}",
+            serde_json::to_string_pretty(&plan_json)?
+        );
+        assert!(
+            index_names
+                .iter()
+                .any(|idx| idx == "usage_events_tenant_runtime_evidence_digest_idx"),
+            "tenant_owns_evidence ({label}) did not use usage_events_tenant_runtime_evidence_digest_idx:\n{}",
+            serde_json::to_string_pretty(&plan_json)?
+        );
+    }
+
+    // 3. EXPLAIN (FORMAT JSON) assertions for find_by_evidence_hash (positive and negative).
+    let explain_find_sql = format!("EXPLAIN (FORMAT JSON) {FIND_BY_EVIDENCE_HASH_QUERY}");
+    for (label, digest) in [("positive", &direct_digest), ("negative", &missing_digest)] {
+        let plan_json: serde_json::Value = sqlx::query_scalar(&explain_find_sql)
+            .bind(digest)
+            .fetch_one(&pool)
+            .await?;
+        let plan_root = &plan_json[0]["Plan"];
+        let mut node_types = Vec::new();
+        let mut index_names = Vec::new();
+        collect_plan_nodes(plan_root, &mut node_types, &mut index_names);
+
+        assert!(
+            !node_types.iter().any(|t| t == "Seq Scan"),
+            "find_by_evidence_hash ({label}) unexpectedly used Seq Scan:\n{}",
+            serde_json::to_string_pretty(&plan_json)?
+        );
+        assert!(
+            !node_types.iter().any(|t| t == "Sort"),
+            "find_by_evidence_hash ({label}) unexpectedly performed a Sort:\n{}",
+            serde_json::to_string_pretty(&plan_json)?
+        );
+        assert!(
+            index_names
+                .iter()
+                .any(|idx| idx == "usage_events_evidence_hash_started_at_idx"),
+            "find_by_evidence_hash ({label}) did not use usage_events_evidence_hash_started_at_idx:\n{}",
+            serde_json::to_string_pretty(&plan_json)?
+        );
+    }
 
     pool.close().await;
     postgres.stop().await?;

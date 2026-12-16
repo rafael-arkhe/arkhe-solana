@@ -61,6 +61,32 @@ pub struct UsageLedger {
     pool: PgPool,
 }
 
+#[doc(hidden)]
+pub const FIND_BY_EVIDENCE_HASH_QUERY: &str = r#"
+SELECT request_id, domain_outcome, execution_status
+FROM usage_events
+WHERE evidence_hash = $1::bpchar
+ORDER BY started_at DESC
+LIMIT 1
+"#;
+
+#[doc(hidden)]
+pub const TENANT_OWNS_EVIDENCE_QUERY: &str = r#"
+SELECT
+    EXISTS (
+        SELECT 1
+        FROM usage_events
+        WHERE tenant_id = $1
+          AND evidence_hash = $2::bpchar
+    )
+    OR EXISTS (
+        SELECT 1
+        FROM usage_events
+        WHERE tenant_id = $1
+          AND (metadata->>'runtime_evidence_digest') = $2
+    ) AS owned
+"#;
+
 impl UsageLedger {
     pub fn new(pool: PgPool) -> Self {
         Self { pool }
@@ -71,19 +97,11 @@ impl UsageLedger {
         &self,
         evidence_hash: &str,
     ) -> Result<Option<crate::runtime_evidence::UsageEventReference>, MeteringError> {
-        let row = sqlx::query(
-            r#"
-            SELECT request_id, domain_outcome, execution_status
-            FROM usage_events
-            WHERE evidence_hash = $1
-            ORDER BY started_at DESC
-            LIMIT 1
-            "#,
-        )
-        .bind(evidence_hash)
-        .fetch_optional(&self.pool)
-        .await
-        .map_err(|e| MeteringError::Unavailable(e.to_string()))?;
+        let row = sqlx::query(FIND_BY_EVIDENCE_HASH_QUERY)
+            .bind(evidence_hash)
+            .fetch_optional(&self.pool)
+            .await
+            .map_err(|e| MeteringError::Unavailable(e.to_string()))?;
 
         Ok(row.map(|row| crate::runtime_evidence::UsageEventReference {
             request_id: row.get("request_id"),
@@ -99,22 +117,14 @@ impl UsageLedger {
         tenant_id: &str,
         digest: &str,
     ) -> Result<bool, MeteringError> {
-        let row = sqlx::query(
-            r#"
-            SELECT 1
-            FROM usage_events
-            WHERE tenant_id = $1
-              AND (evidence_hash = $2 OR metadata->>'runtime_evidence_digest' = $2)
-            LIMIT 1
-            "#,
-        )
-        .bind(tenant_id)
-        .bind(digest)
-        .fetch_optional(&self.pool)
-        .await
-        .map_err(|e| MeteringError::Unavailable(e.to_string()))?;
+        let row = sqlx::query(TENANT_OWNS_EVIDENCE_QUERY)
+            .bind(tenant_id)
+            .bind(digest)
+            .fetch_one(&self.pool)
+            .await
+            .map_err(|e| MeteringError::Unavailable(e.to_string()))?;
 
-        Ok(row.is_some())
+        Ok(row.get("owned"))
     }
 }
 
