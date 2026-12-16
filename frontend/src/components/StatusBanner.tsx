@@ -11,6 +11,7 @@ export interface StatusBannerProps {
   icon?: ReactNode | null;
   className?: string;
   atomic?: boolean;
+  dataTestId?: string;
 }
 
 const VARIANT_STYLES: Record<StatusBannerVariant, string> = {
@@ -42,12 +43,14 @@ export function StatusBanner({
   icon,
   className = '',
   atomic = true,
+  dataTestId,
 }: StatusBannerProps) {
   const isAlert = variant === 'error';
   const renderedIcon = icon === undefined ? renderDefaultIcon(variant) : icon;
 
   return (
     <div
+      data-testid={dataTestId}
       role={isAlert ? 'alert' : 'status'}
       aria-live={isAlert ? undefined : 'polite'}
       aria-atomic={atomic ? 'true' : undefined}
