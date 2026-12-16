@@ -469,7 +469,10 @@ describe('Static WCAG 2.2 lint guardrails across frontend/src', () => {
     const pathModuleName: string = 'node:path';
     const urlModuleName: string = 'node:url';
     const fs = (await import(/* @vite-ignore */ fsModuleName)) as {
-      readdirSync: (dir: string, opts: { withFileTypes: true }) => Array<{
+      readdirSync: (
+        dir: string,
+        opts: { withFileTypes: true },
+      ) => Array<{
         name: string;
         isDirectory: () => boolean;
       }>;
@@ -491,10 +494,7 @@ describe('Static WCAG 2.2 lint guardrails across frontend/src', () => {
         const fullPath = path.join(dir, entry.name);
         if (entry.isDirectory()) {
           walk(fullPath);
-        } else if (
-          /\.(?:ts|tsx)$/.test(entry.name) &&
-          !/\.test\.(?:ts|tsx)$/.test(entry.name)
-        ) {
+        } else if (/\.(?:ts|tsx)$/.test(entry.name) && !/\.test\.(?:ts|tsx)$/.test(entry.name)) {
           results.push({
             relPath: path.relative(srcRoot, fullPath),
             content: fs.readFileSync(fullPath, 'utf-8'),

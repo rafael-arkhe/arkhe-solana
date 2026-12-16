@@ -266,8 +266,12 @@ describe('RoyaltiesSolanaBlinks guided 3-step settlement stepper', () => {
     expect(hiddenFileInput.getAttribute('tabindex')).toBe('-1');
     expect(hiddenFileInput.getAttribute('aria-hidden')).toBe('true');
 
-    const visibleUploadButton = screen.getByRole('button', { name: 'Carregar arquivo JSON' });
+    const visibleUploadButton = screen.getByRole('button', { name: 'Carregar JSON' });
     expect(visibleUploadButton.className).toContain('focus-visible:ring-2');
+    const step3Button = screen.getByRole('button', { name: /3\. Revisar e Assinar/i });
+    step3Button.focus();
+    await user.tab();
+    expect(document.activeElement).toBe(visibleUploadButton);
 
     // Verification status region announces updates politely and atomically
     const statusBox = screen.getByTestId('voucher-verification-status');
