@@ -69,6 +69,11 @@ async fn temporary_postgres(db_name: &str) -> anyhow::Result<(Option<PostgreSQL>
     ))
     .execute(&pool)
     .await?;
+    sqlx::raw_sql(include_str!(
+        "../../../database/migrations/009_usage_events_evidence_indexes.sql"
+    ))
+    .execute(&pool)
+    .await?;
 
     Ok((postgres, pool))
 }
