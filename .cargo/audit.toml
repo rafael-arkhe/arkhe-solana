@@ -30,11 +30,11 @@ ignore = [
     # defaults to SuiteId::MlDsa65 / SuitePolicy::mldsa65_only()).
     "RUSTSEC-2026-0620",
 
-    # fips204 0.4.6 possible 32-bit overflow in ML-DSA verification (inverse NTT).
-    # Temporarily ignored until upstream `arkhe-pqc-core` (in `rafael-arkhe/arkhe`,
-    # pinned to `fips204 = "=0.4.6"`) and the unified golden vectors profile
-    # (`tests/vectors/akg_unified_v1.json`) upgrade to `fips204 >= 0.5.1`.
-    # Per RUSTSEC-2026-0682, no triggering input is known and it is not known to
-    # help forge a signature under an honest key.
+    # fips204 0.4.6 possible 32-bit overflow in ML-DSA inverse NTT verification.
+    # Safe to ignore temporarily because no triggering input is known and it is not
+    # known to help forge a signature under an honest key. Upgrading to >=0.5.1
+    # requires a coordinated cross-repo bump of `arkhe-pqc-core` in `rafael-arkhe/arkhe`
+    # (pinned via `arkhe-verify-primitives` in the canonical architecture registry)
+    # and regeneration of `tests/vectors/akg_unified_v1.json`.
     "RUSTSEC-2026-0682",
 ]

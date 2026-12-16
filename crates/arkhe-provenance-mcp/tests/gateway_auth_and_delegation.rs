@@ -13,18 +13,110 @@ use axum::{
     Json, Router,
 };
 use chrono::Utc;
+use postgresql_embedded::{PostgreSQL, SettingsBuilder, VersionReq};
 use reqwest::Client;
+use rust_decimal::Decimal;
 use serde_json::{json, Value};
-use sqlx::postgres::PgPoolOptions;
+use sqlx::{postgres::PgPoolOptions, PgPool, Row};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
-use std::sync::{Arc, Mutex};
+use std::sync::{
+    atomic::{AtomicUsize, Ordering},
+    Arc, Mutex,
+};
+use std::time::Duration;
 use tokio::net::TcpListener;
 use tokio_util::sync::CancellationToken;
+use uuid::Uuid;
 
-fn lazy_pool() -> sqlx::PgPool {
+fn lazy_pool() -> PgPool {
     PgPoolOptions::new()
         .connect_lazy("postgres://arkhe:arkhe@127.0.0.1:5432/arkhe_unused")
         .expect("connect_lazy must succeed without opening a socket")
+}
+
+async fn temporary_postgres(db_name: &str) -> anyhow::Result<(Option<PostgreSQL>, PgPool)> {
+    let (postgres, pool) = if let Ok(url) = std::env::var("TEST_DATABASE_URL") {
+        let pool = PgPool::connect(&url).await?;
+        (None, pool)
+    } else {
+        let settings = SettingsBuilder::new()
+            .version(VersionReq::parse("=16.4.0")?)
+            .host("127.0.0.1")
+            .port(0)
+            .username("postgres")
+            .password("arkhe-test")
+            .timeout(Some(Duration::from_secs(60)))
+            .temporary(true)
+            .build();
+
+        let mut postgres = PostgreSQL::new(settings);
+        postgres.setup().await?;
+        postgres.start().await?;
+        postgres.create_database(db_name).await?;
+
+        let database_url = postgres.settings().url(db_name);
+        let pool = PgPool::connect(&database_url).await?;
+        (Some(postgres), pool)
+    };
+
+    sqlx::raw_sql(include_str!(
+        "../../../database/migrations/003_phase_a_metering.sql"
+    ))
+    .execute(&pool)
+    .await?;
+    sqlx::raw_sql(include_str!(
+        "../../../database/migrations/007_works_tenant_binding.sql"
+    ))
+    .execute(&pool)
+    .await?;
+    sqlx::raw_sql(include_str!(
+        "../../../database/migrations/009_usage_events_evidence_indexes.sql"
+    ))
+    .execute(&pool)
+    .await?;
+
+    Ok((postgres, pool))
+}
+
+async fn seed_evidence_usage(pool: &PgPool, tenant_id: &str, digest: &str) {
+    sqlx::query(
+        r#"
+        INSERT INTO usage_events (
+            request_id, idempotency_key, request_digest, tenant_id,
+            tool, tool_version, price_book_version, pricing_rule_id,
+            started_at, duration_ms, bytes_in, bytes_out,
+            execution_status, domain_outcome, verification_level,
+            estimated_cost_usd, billable_units, billable_amount_usd,
+            evidence_hash, metadata
+        ) VALUES (
+            $1, $2, $3, $4,
+            'verify_provenance', '0.2.1', 'phase-b-settlement-v1', 'phase-a-free-verify',
+            NOW(), 5, 100, 100,
+            'completed', 'PASS', 'release',
+            NULL, 1, $5,
+            $6, $7
+        )
+        "#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(format!("seed-{}", Uuid::new_v4()))
+    .bind("1".repeat(64))
+    .bind(tenant_id)
+    .bind(Decimal::ZERO)
+    .bind(digest)
+    .bind(json!({ "runtime_evidence_digest": digest }))
+    .execute(pool)
+    .await
+    .unwrap();
+}
+
+async fn usage_count_for_tenant(pool: &PgPool, tenant_id: &str) -> i64 {
+    sqlx::query("SELECT COUNT(*) AS count FROM usage_events WHERE tenant_id = $1")
+        .bind(tenant_id)
+        .fetch_one(pool)
+        .await
+        .unwrap()
+        .get("count")
 }
 
 fn sign_assertion(verifier: &GatewayAssertionVerifier, tenant_id: &str, ttl_secs: i64) -> String {
@@ -75,20 +167,25 @@ async fn initialize_mcp_session(
 
 #[tokio::test]
 async fn unsigned_forged_and_expired_mcp_requests_return_401_and_runtime_uses_delegated_tenant_tokens(
-) {
-    let digest = "d".repeat(64);
+) -> anyhow::Result<()> {
+    let (postgres, pool) = temporary_postgres("arkhe_gateway_auth_test").await?;
+    let alpha_digest = "a".repeat(64);
+    let beta_digest = "b".repeat(64);
+    seed_evidence_usage(&pool, "tenant-alpha", &alpha_digest).await;
+    seed_evidence_usage(&pool, "tenant-beta", &beta_digest).await;
+
     let delegation_key = "runtime-delegation-signing-secret-32b";
     let observed_runtime_tokens: Arc<Mutex<Vec<(String, String)>>> =
         Arc::new(Mutex::new(Vec::new()));
 
     // Mock arkhe-runtime verifying delegated per-tenant credentials.
     let observed_clone = Arc::clone(&observed_runtime_tokens);
-    let expected_digest = digest.clone();
+    let allowed_digests = vec![alpha_digest.clone(), beta_digest.clone()];
     let runtime_app = Router::new().route(
         "/v1/evidence/{digest}",
         get(move |headers: HeaderMap, Path(req_digest): Path<String>| {
             let observed = Arc::clone(&observed_clone);
-            let expected = expected_digest.clone();
+            let allowed = allowed_digests.clone();
             async move {
                 let bearer = headers
                     .get("authorization")
@@ -113,7 +210,7 @@ async fn unsigned_forged_and_expired_mcp_requests_return_401_and_runtime_uses_de
                     .unwrap()
                     .push((claims.tenant_id.clone(), bearer.to_owned()));
 
-                if req_digest != expected {
+                if !allowed.iter().any(|d| d == &req_digest) {
                     return (StatusCode::NOT_FOUND, Json(json!({"error": "not_found"})));
                 }
                 (
@@ -143,7 +240,7 @@ async fn unsigned_forged_and_expired_mcp_requests_return_401_and_runtime_uses_de
         ..Default::default()
     };
     let shared = ArkheMcp::new(
-        lazy_pool(),
+        pool.clone(),
         "http://127.0.0.1:18081",
         "phase-b-settlement-v1",
         config,
@@ -248,7 +345,7 @@ async fn unsigned_forged_and_expired_mcp_requests_return_401_and_runtime_uses_de
             "method": "tools/call",
             "params": {
                 "name": "get_runtime_evidence",
-                "arguments": { "digest": digest }
+                "arguments": { "digest": alpha_digest }
             }
         }))
         .send()
@@ -295,7 +392,7 @@ async fn unsigned_forged_and_expired_mcp_requests_return_401_and_runtime_uses_de
             "method": "tools/call",
             "params": {
                 "name": "get_runtime_evidence",
-                "arguments": { "digest": digest }
+                "arguments": { "digest": beta_digest }
             }
         }))
         .send()
@@ -357,6 +454,310 @@ async fn unsigned_forged_and_expired_mcp_requests_return_401_and_runtime_uses_de
     cancellation.cancel();
     mcp_handle.abort();
     runtime_handle.abort();
+    pool.close().await;
+    if let Some(postgres) = postgres {
+        postgres.stop().await?;
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn gateway_assertion_rejects_unowned_runtime_evidence_and_meters_owned_reads(
+) -> anyhow::Result<()> {
+    let db_name = "arkhe_gateway_ownership_test";
+    let (postgres, admin_pool) = temporary_postgres(db_name).await?;
+
+    // Enforce PostgreSQL Row-Level Security so tenant_owns_evidence, find_idempotency,
+    // and append are exercised under real RLS policies.
+    sqlx::raw_sql(include_str!(
+        "../../../database/migrations/008_tenant_rls.sql"
+    ))
+    .execute(&admin_pool)
+    .await?;
+
+    let app_pool = if let Some(ref pg) = postgres {
+        sqlx::raw_sql(
+            r#"
+            DO $$
+            BEGIN
+                IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'arkhe_app') THEN
+                    CREATE ROLE arkhe_app LOGIN PASSWORD 'arkhe-app-pass' NOSUPERUSER NOCREATEDB NOCREATEROLE;
+                END IF;
+            END $$;
+            GRANT SELECT, INSERT ON works, royalty_status, usage_events TO arkhe_app;
+            "#,
+        )
+        .execute(&admin_pool)
+        .await?;
+
+        let app_url = format!(
+            "postgres://arkhe_app:arkhe-app-pass@127.0.0.1:{}/{db_name}",
+            pg.settings().port
+        );
+        PgPool::connect(&app_url).await?
+    } else {
+        admin_pool.clone()
+    };
+
+    let alpha_digest = "a".repeat(64);
+    let beta_digest = "b".repeat(64);
+    seed_evidence_usage(&admin_pool, "tenant-alpha", &alpha_digest).await;
+    seed_evidence_usage(&admin_pool, "tenant-beta", &beta_digest).await;
+
+    let alpha_initial_usage = usage_count_for_tenant(&admin_pool, "tenant-alpha").await;
+    let beta_initial_usage = usage_count_for_tenant(&admin_pool, "tenant-beta").await;
+    assert_eq!(alpha_initial_usage, 1);
+    assert_eq!(beta_initial_usage, 1);
+
+    let delegation_key = "runtime-delegation-signing-secret-32b";
+    let runtime_hits = Arc::new(AtomicUsize::new(0));
+    let runtime_hits_clone = Arc::clone(&runtime_hits);
+
+    let runtime_app = Router::new().route(
+        "/v1/evidence/{digest}",
+        get(move |headers: HeaderMap, Path(req_digest): Path<String>| {
+            let hits = Arc::clone(&runtime_hits_clone);
+            async move {
+                hits.fetch_add(1, Ordering::SeqCst);
+                let bearer = headers
+                    .get("authorization")
+                    .and_then(|v| v.to_str().ok())
+                    .and_then(|v| v.strip_prefix("Bearer "))
+                    .unwrap_or("");
+                let claims = match verify_delegated_runtime_token(
+                    bearer,
+                    delegation_key.as_bytes(),
+                    Utc::now().timestamp(),
+                ) {
+                    Ok(c) => c,
+                    Err(_) => {
+                        return (
+                            StatusCode::UNAUTHORIZED,
+                            Json(json!({"error": "invalid_delegated_token"})),
+                        );
+                    }
+                };
+                (
+                    StatusCode::OK,
+                    Json(json!({
+                        "record_hash": req_digest,
+                        "kind": "EvidenceEnvelope",
+                        "subject": claims.tenant_id,
+                    })),
+                )
+            }
+        }),
+    );
+
+    let runtime_listener = TcpListener::bind("127.0.0.1:0").await?;
+    let runtime_addr = runtime_listener.local_addr()?;
+    let runtime_handle = tokio::spawn(async move {
+        let _ = axum::serve(runtime_listener, runtime_app).await;
+    });
+
+    let gateway_verifier = Arc::new(GatewayAssertionVerifier::new(
+        b"gateway-hmac-secret-32-bytes-key",
+    )?);
+    let config = ArkheMcpConfig {
+        price_book_version: "phase-b-settlement-v1".into(),
+        runtime_url: Some(format!("http://{runtime_addr}")),
+        runtime_delegation_key: Some(delegation_key.into()),
+        ..Default::default()
+    };
+    let shared = ArkheMcp::new(
+        app_pool.clone(),
+        "http://127.0.0.1:18081",
+        "phase-b-settlement-v1",
+        config,
+    )?;
+
+    let cancellation = CancellationToken::new();
+    let app = build_mcp_router(
+        shared,
+        Arc::clone(&gateway_verifier),
+        cancellation.child_token(),
+    );
+    let mcp_listener = TcpListener::bind("127.0.0.1:0").await?;
+    let mcp_addr = mcp_listener.local_addr()?;
+    let mcp_handle = tokio::spawn(async move {
+        let _ = axum::serve(mcp_listener, app).await;
+    });
+
+    let base_url = format!("http://{mcp_addr}");
+    let http = Client::new();
+
+    let alpha_assertion = sign_assertion(&gateway_verifier, "tenant-alpha", 60);
+    let (init_status, session_id) =
+        initialize_mcp_session(&http, &base_url, &alpha_assertion).await;
+    assert_eq!(init_status, StatusCode::OK);
+
+    if let Some(ref sid) = session_id {
+        let initialized_resp = http
+            .post(format!("{base_url}/mcp"))
+            .header(GATEWAY_ASSERTION_HEADER, &alpha_assertion)
+            .header("mcp-session-id", sid)
+            .header("accept", "application/json, text/event-stream")
+            .json(&json!({
+                "jsonrpc": "2.0",
+                "method": "notifications/initialized"
+            }))
+            .send()
+            .await?;
+        assert!(initialized_resp.status().is_success());
+    }
+
+    // 1. tenant-alpha requesting tenant-beta's digest must fail closed with an authorization error
+    //    and zero upstream arkhe-runtime hits.
+    let mut req_unowned = http
+        .post(format!("{base_url}/mcp"))
+        .header(GATEWAY_ASSERTION_HEADER, &alpha_assertion)
+        .header("accept", "application/json, text/event-stream");
+    if let Some(ref sid) = session_id {
+        req_unowned = req_unowned.header("mcp-session-id", sid);
+    }
+    let unowned_resp = req_unowned
+        .json(&json!({
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "tools/call",
+            "params": {
+                "name": "get_runtime_evidence",
+                "arguments": { "digest": beta_digest }
+            }
+        }))
+        .send()
+        .await?;
+    assert_eq!(unowned_resp.status(), StatusCode::OK);
+    let unowned_body: Value = unowned_resp.json().await?;
+    assert!(
+        unowned_body.get("error").is_some()
+            || unowned_body
+                .pointer("/result/isError")
+                .and_then(Value::as_bool)
+                == Some(true),
+        "expected authorization error for unowned digest, got: {unowned_body}"
+    );
+    let error_msg = unowned_body
+        .pointer("/error/message")
+        .and_then(Value::as_str)
+        .or_else(|| {
+            unowned_body
+                .pointer("/result/content/0/text")
+                .and_then(Value::as_str)
+        })
+        .unwrap_or("");
+    assert!(
+        error_msg.contains("authorization denied"),
+        "expected authorization denied message, got: {unowned_body}"
+    );
+    assert_eq!(
+        runtime_hits.load(Ordering::SeqCst),
+        0,
+        "arkhe-runtime must not be called for another tenant's digest"
+    );
+    assert_eq!(
+        usage_count_for_tenant(&admin_pool, "tenant-alpha").await,
+        alpha_initial_usage
+    );
+    assert_eq!(
+        usage_count_for_tenant(&admin_pool, "tenant-beta").await,
+        beta_initial_usage
+    );
+
+    // 2. tenant-alpha requesting its own digest succeeds, hits arkhe-runtime once,
+    //    and records a metered usage_events row for tenant-alpha.
+    let mut req_owned = http
+        .post(format!("{base_url}/mcp"))
+        .header(GATEWAY_ASSERTION_HEADER, &alpha_assertion)
+        .header("accept", "application/json, text/event-stream");
+    if let Some(ref sid) = session_id {
+        req_owned = req_owned.header("mcp-session-id", sid);
+    }
+    let owned_resp = req_owned
+        .json(&json!({
+            "jsonrpc": "2.0",
+            "id": 3,
+            "method": "tools/call",
+            "params": {
+                "name": "get_runtime_evidence",
+                "arguments": {
+                    "digest": alpha_digest,
+                    "idempotency_key": "gateway-owned-read-1"
+                }
+            }
+        }))
+        .send()
+        .await?;
+    assert_eq!(owned_resp.status(), StatusCode::OK);
+    let owned_body: Value = owned_resp.json().await?;
+    let owned_text = owned_body
+        .pointer("/result/content/0/text")
+        .and_then(Value::as_str)
+        .expect("expected runtime evidence tool result text");
+    let owned_payload: Value = serde_json::from_str(owned_text)?;
+    assert_eq!(owned_payload["tenant_id"], "tenant-alpha");
+    assert_eq!(
+        owned_payload["envelope"]["record_hash"],
+        json!(alpha_digest)
+    );
+    assert_eq!(runtime_hits.load(Ordering::SeqCst), 1);
+    assert_eq!(
+        usage_count_for_tenant(&admin_pool, "tenant-alpha").await,
+        alpha_initial_usage + 1
+    );
+    assert_eq!(
+        usage_count_for_tenant(&admin_pool, "tenant-beta").await,
+        beta_initial_usage
+    );
+
+    // 3. Replaying the same idempotency_key is rejected without hitting arkhe-runtime again.
+    let mut req_replay = http
+        .post(format!("{base_url}/mcp"))
+        .header(GATEWAY_ASSERTION_HEADER, &alpha_assertion)
+        .header("accept", "application/json, text/event-stream");
+    if let Some(ref sid) = session_id {
+        req_replay = req_replay.header("mcp-session-id", sid);
+    }
+    let replay_resp = req_replay
+        .json(&json!({
+            "jsonrpc": "2.0",
+            "id": 4,
+            "method": "tools/call",
+            "params": {
+                "name": "get_runtime_evidence",
+                "arguments": {
+                    "digest": alpha_digest,
+                    "idempotency_key": "gateway-owned-read-1"
+                }
+            }
+        }))
+        .send()
+        .await?;
+    assert_eq!(replay_resp.status(), StatusCode::OK);
+    let replay_body: Value = replay_resp.json().await?;
+    assert!(
+        replay_body.get("error").is_some()
+            || replay_body
+                .pointer("/result/isError")
+                .and_then(Value::as_bool)
+                == Some(true),
+        "expected duplicate idempotency error, got: {replay_body}"
+    );
+    assert_eq!(runtime_hits.load(Ordering::SeqCst), 1);
+    assert_eq!(
+        usage_count_for_tenant(&admin_pool, "tenant-alpha").await,
+        alpha_initial_usage + 1
+    );
+
+    cancellation.cancel();
+    mcp_handle.abort();
+    runtime_handle.abort();
+    app_pool.close().await;
+    admin_pool.close().await;
+    if let Some(postgres) = postgres {
+        postgres.stop().await?;
+    }
+    Ok(())
 }
 
 #[tokio::test]

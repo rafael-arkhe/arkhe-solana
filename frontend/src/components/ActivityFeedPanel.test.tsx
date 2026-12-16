@@ -74,21 +74,25 @@ describe('ActivityFeedPanel copy catalog and Detalhes técnicos toggle', () => {
     expect(meta.textContent).toContain('50.000.000 lamports');
   });
 
-  it('exposes sr-only demo text, semantic warning icon token, and role="img" on PauseCircle in demo mode', () => {
+  it('exposes high-contrast demo icon, sr-only offline demo status text, and role="img" on paused RPC icon in demo mode', () => {
     mockWorkspaceState.mode = 'demo';
     const { container } = render(<ActivityFeedPanel />);
 
-    // Demo indicator dot is decorative and paired with sr-only text
-    const srOnlyDemoText = screen.getByText('Modo Demo Offline');
-    expect(srOnlyDemoText.className).toContain('sr-only');
-    const decorativeDot = container.querySelector('span.bg-solana-warning[aria-hidden="true"]');
-    expect(decorativeDot).toBeTruthy();
-
-    // Demo Zap icon uses text-solana-warning instead of raw text-amber-300
-    expect(container.innerHTML).toContain('text-solana-warning');
+    // Demo Zap icon uses semantic text-solana-warning (not hardcoded text-amber-300)
+    const zapSvg = container.querySelector('svg.text-solana-warning');
+    expect(zapSvg).toBeTruthy();
     expect(container.innerHTML).not.toContain('text-amber-300');
 
-    // PauseCircle SVG carries role="img" with its accessible label
+    // Offline demo dot exposes readable sr-only text inside role="status" instead of title alone
+    const demoSrText = screen.getByText('Modo Demo Offline');
+    expect(demoSrText.className).toContain('sr-only');
+    const demoStatusWrapper = demoSrText.closest('[role="status"]');
+    expect(demoStatusWrapper).toBeTruthy();
+    const visualDot = demoStatusWrapper?.querySelector('[aria-hidden="true"]');
+    expect(visualDot).toBeTruthy();
+    expect(container.querySelector('[title="Modo Demo Offline"]')).toBeNull();
+
+    // PauseCircle SVG exposes role="img" with aria-label="RPC pausado"
     const pausedIcon = screen.getByRole('img', { name: 'RPC pausado' });
     expect(pausedIcon.tagName.toLowerCase()).toBe('svg');
   });
