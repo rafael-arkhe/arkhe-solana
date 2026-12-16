@@ -6,11 +6,13 @@
 //! `ML-DSA-44` ou contextos FIPS 204 não registrados.
 
 use arkhe_mmr::{verify_inclusion_proof, InclusionProof};
-use fips204::ml_dsa_65;
-use fips204::traits::{SerDes, Verifier};
+use arkhe_verify_primitives::{
+    verify_ml_dsa_65_with_context_bytes, Fips204Context as CanonicalFips204Context, SignatureError,
+    ML_DSA_65_PUBLIC_KEY_LEN, ML_DSA_65_SIGNATURE_LEN,
+};
 
-pub const MLDSA65_PK_LEN: usize = ml_dsa_65::PK_LEN;
-pub const MLDSA65_SIG_LEN: usize = ml_dsa_65::SIG_LEN;
+pub const MLDSA65_PK_LEN: usize = ML_DSA_65_PUBLIC_KEY_LEN;
+pub const MLDSA65_SIG_LEN: usize = ML_DSA_65_SIGNATURE_LEN;
 
 /// Registro unificado de contextos FIPS 204 (ML-DSA-65) compartilhado entre os repositórios Arkhe.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -27,31 +29,22 @@ pub enum Fips204Context {
 impl Fips204Context {
     pub const fn as_bytes(self) -> &'static [u8] {
         match self {
-            Self::WormgraphV1 => b"arkhe-wormgraph-v1",
-            Self::EvidentialV2 => b"arkhe-evidential-v2",
-            Self::AfirV2 => b"arkhe-afir-v2",
-            Self::Rfc0002V1 => b"arkhe-rfc0002-v1",
-            Self::C2paClaimV1 => b"arkhe-c2pa-claim-v1",
-            Self::RbbEvidenceV3 => b"ARKHE_RBB_EVIDENCE_V3",
-            Self::RbbAttestV1 => b"ARKHE_RBB_ATTEST_V1",
+            Self::WormgraphV1 => CanonicalFips204Context::WormgraphV1.as_bytes(),
+            Self::EvidentialV2 => CanonicalFips204Context::EvidentialV2.as_bytes(),
+            Self::AfirV2 => CanonicalFips204Context::AfirV2.as_bytes(),
+            Self::Rfc0002V1 => CanonicalFips204Context::Rfc0002V1.as_bytes(),
+            Self::C2paClaimV1 => CanonicalFips204Context::C2paClaimV1.as_bytes(),
+            Self::RbbEvidenceV3 => CanonicalFips204Context::RbbEvidenceV3.as_bytes(),
+            Self::RbbAttestV1 => CanonicalFips204Context::RbbAttestV1.as_bytes(),
         }
     }
 
     pub fn is_registered(ctx: &[u8]) -> bool {
-        matches!(
-            ctx,
-            b"arkhe-wormgraph-v1"
-                | b"arkhe-evidential-v2"
-                | b"arkhe-afir-v2"
-                | b"arkhe-rfc0002-v1"
-                | b"arkhe-c2pa-claim-v1"
-                | b"ARKHE_RBB_EVIDENCE_V3"
-                | b"ARKHE_RBB_ATTEST_V1"
-        )
+        !ctx.is_empty() && CanonicalFips204Context::from_bytes(ctx).is_some()
     }
 }
 
-/// Verifica assinatura `ML-DSA-65` (FIPS 204) de forma fail-closed.
+/// Verifica assinatura `ML-DSA-65` (FIPS 204) de forma fail-closed delegando para `arkhe-verify-primitives`.
 pub fn verify_mldsa65_strict(
     public_key: &[u8],
     message: &[u8],
@@ -64,39 +57,24 @@ pub fn verify_mldsa65_strict(
     if context.len() > 255 {
         return Err("contexto FIPS 204 excede o limite normativo de 255 bytes".into());
     }
-    if !Fips204Context::is_registered(context) {
-        return Err("contexto FIPS 204 não registrado no catálogo normativo Arkhe".into());
-    }
-    if public_key.len() != MLDSA65_PK_LEN {
-        return Err(format!(
-            "tamanho inválido da chave pública ML-DSA-65: esperado {} bytes, recebido {} bytes",
-            MLDSA65_PK_LEN,
-            public_key.len()
-        ));
-    }
-    if signature.len() != MLDSA65_SIG_LEN {
-        return Err(format!(
-            "tamanho inválido da assinatura ML-DSA-65: esperado {} bytes, recebido {} bytes",
-            MLDSA65_SIG_LEN,
-            signature.len()
-        ));
-    }
 
-    let pk_arr: [u8; MLDSA65_PK_LEN] = public_key
-        .try_into()
-        .map_err(|_| "falha ao converter chave pública ML-DSA-65".to_string())?;
-    let sig_arr: [u8; MLDSA65_SIG_LEN] = signature
-        .try_into()
-        .map_err(|_| "falha ao converter assinatura ML-DSA-65".to_string())?;
-
-    let pk = ml_dsa_65::PublicKey::try_from_bytes(pk_arr)
-        .map_err(|_| "chave pública ML-DSA-65 malformada".to_string())?;
-
-    if pk.verify(message, &sig_arr, context) {
-        Ok(())
-    } else {
-        Err("assinatura ML-DSA-65 inválida para a mensagem e contexto informados".into())
-    }
+    verify_ml_dsa_65_with_context_bytes(message, signature, public_key, context).map_err(|err| {
+        match err {
+            SignatureError::UnregisteredContext => {
+                "contexto FIPS 204 não registrado no catálogo normativo Arkhe".into()
+            }
+            SignatureError::WrongPublicKeyLength { expected, actual } => format!(
+                "tamanho inválido da chave pública ML-DSA-65: esperado {} bytes, recebido {} bytes",
+                expected, actual
+            ),
+            SignatureError::WrongSignatureLength { expected, actual } => format!(
+                "tamanho inválido da assinatura ML-DSA-65: esperado {} bytes, recebido {} bytes",
+                expected, actual
+            ),
+            SignatureError::InvalidPublicKey => "chave pública ML-DSA-65 malformada".into(),
+            _ => "assinatura ML-DSA-65 inválida para a mensagem e contexto informados".into(),
+        }
+    })
 }
 
 /// Verifica uma atestação pós-quântica completa (`ML-DSA-65` + inclusão `AKG-MMR-v2`).
@@ -193,7 +171,8 @@ fn encode_value(value: &serde_json::Value, out: &mut Vec<u8>) -> Result<(), Stri
 mod tests {
     use super::*;
     use arkhe_mmr::{InclusionProof, Mmr};
-    use fips204::traits::{KeyGen, Signer};
+    use fips204::ml_dsa_65;
+    use fips204::traits::{KeyGen, SerDes, Signer};
 
     #[test]
     fn rejeita_contexto_vazio_fail_closed_mesmo_com_assinatura_valida() {
@@ -273,5 +252,20 @@ mod tests {
 
         let longo = [b'a'; 256];
         assert!(verify_mldsa65_strict(&pk_bytes, msg, &sig, &longo).is_err());
+    }
+
+    #[test]
+    fn delega_catalogo_canonico_arkhe_verify_primitives() {
+        let ctx = CanonicalFips204Context::ReceiptEnvelopeV1.as_bytes();
+        assert!(Fips204Context::is_registered(ctx));
+
+        let (pk, sk) = ml_dsa_65::KG::keygen_from_seed(&[0x99u8; 32]);
+        let pk_bytes = pk.into_bytes();
+        let msg = b"payload-catalogo-canonico-primitivas";
+        let sig = sk
+            .try_sign_with_seed(&[0u8; 32], msg, ctx)
+            .expect("assinatura ML-DSA-65 válida");
+        verify_mldsa65_strict(&pk_bytes, msg, &sig, ctx)
+            .expect("delegação a arkhe-verify-primitives deve aceitar ReceiptEnvelopeV1");
     }
 }
