@@ -358,10 +358,25 @@ dependencies = [
 ]
 
 [[package]]
-name = "arkhe-provenance-mcp"
+name = "arkhe-solana-billing"
+version = "0.1.0"
+dependencies = [
+ "arkhe-mmr",
+ "async-stripe",
+ "blake3",
+ "hex",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "tokio",
+]
+
+[[package]]
+name = "arkhe-solana-provenance-mcp"
 version = "0.2.1"
 dependencies = [
  "anyhow",
+ "arkhe-verify-primitives",
  "async-trait",
  "axum",
  "base64 0.22.1",
@@ -401,20 +416,6 @@ dependencies = [
  "uuid 1.28.0",
  "wormhole-ntt",
  "zeroize",
-]
-
-[[package]]
-name = "arkhe-solana-billing"
-version = "0.1.0"
-dependencies = [
- "arkhe-mmr",
- "async-stripe",
- "blake3",
- "hex",
- "serde",
- "serde_json",
- "thiserror 2.0.21",
- "tokio",
 ]
 
 [[package]]

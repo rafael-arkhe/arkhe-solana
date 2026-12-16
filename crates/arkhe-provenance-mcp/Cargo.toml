@@ -1,11 +1,20 @@
 [package]
-name = "arkhe-provenance-mcp"
+name = "arkhe-solana-provenance-mcp"
 version = "0.2.1"
 edition = "2021"
 publish = false
 
+[lib]
+name = "arkhe_provenance_mcp"
+path = "src/lib.rs"
+
+[[bin]]
+name = "arkhe-solana-provenance-mcp"
+path = "src/main.rs"
+
 [dependencies]
 anyhow = "1"
+arkhe-verify-primitives = { git = "https://github.com/rafael-arkhe/arkhe", rev = "37a2638c314a9b3fd75c7a930ce3b08aca9f1803", features = ["ml-dsa-65"] }
 async-trait = "0.1"
 axum = "0.8.9"
 base64 = "0.22"

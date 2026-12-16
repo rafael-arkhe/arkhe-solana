@@ -1,3 +1,6 @@
+use arkhe_verify_primitives::{
+    decode_fixed_hex, decode_hex, verify_ml_dsa_65_with_context_bytes,
+};
 use async_trait::async_trait;
 use reqwest::Client;
 use serde::{Deserialize, Serialize};
@@ -99,12 +102,87 @@ impl PreflightPort for HttpPreflightClient {
             .map_err(|e| PreflightError::Malformed(e.to_string()))?;
 
         validate_evidence(&request, &evidence)?;
+        verify_local_primitives_on_raw_response(&raw_response, &evidence)?;
 
         Ok(VerifiedPreflight {
             evidence,
             raw_response,
         })
     }
+}
+
+/// Verificação local obrigatória com `arkhe-verify-primitives` antes de aceitar
+/// respostas do `HttpPreflightClient`: valida digests canônicos de 32 bytes e,
+/// quando o payload traz assinatura ML-DSA-65, exige verificação estrita FIPS 204.
+pub fn verify_local_primitives_on_raw_response(
+    raw_response: &[u8],
+    evidence: &PreflightEvidence,
+) -> Result<(), PreflightError> {
+    let content_hash = decode_fixed_hex::<32>(&evidence.content_hash).map_err(|err| {
+        PreflightError::InvalidEvidence(format!(
+            "content_hash inválido na verificação local arkhe-verify-primitives: {err}"
+        ))
+    })?;
+    decode_fixed_hex::<32>(&evidence.verifier_sha256).map_err(|err| {
+        PreflightError::InvalidEvidence(format!(
+            "verifier_sha256 inválido na verificação local arkhe-verify-primitives: {err}"
+        ))
+    })?;
+    if let Some(envelope_hash) = evidence.envelope_hash.as_deref() {
+        decode_fixed_hex::<32>(envelope_hash).map_err(|err| {
+            PreflightError::InvalidEvidence(format!(
+                "envelope_hash inválido na verificação local arkhe-verify-primitives: {err}"
+            ))
+        })?;
+    }
+
+    let raw_json: serde_json::Value = serde_json::from_slice(raw_response)
+        .map_err(|e| PreflightError::Malformed(e.to_string()))?;
+
+    let sig_hex = raw_json
+        .get("mldsa65_signature_hex")
+        .and_then(serde_json::Value::as_str);
+    let pk_hex = raw_json
+        .get("mldsa65_public_key_hex")
+        .and_then(serde_json::Value::as_str);
+    let ctx_str = raw_json
+        .get("fips204_context")
+        .and_then(serde_json::Value::as_str);
+
+    if sig_hex.is_some() || pk_hex.is_some() || ctx_str.is_some() {
+        let sig_bytes = decode_hex(sig_hex.ok_or_else(|| {
+            PreflightError::InvalidEvidence(
+                "mldsa65_signature_hex ausente no envelope PQC do preflight".into(),
+            )
+        })?)
+        .map_err(|err| {
+            PreflightError::InvalidEvidence(format!("mldsa65_signature_hex malformado: {err}"))
+        })?;
+        let pk_bytes = decode_hex(pk_hex.ok_or_else(|| {
+            PreflightError::InvalidEvidence(
+                "mldsa65_public_key_hex ausente no envelope PQC do preflight".into(),
+            )
+        })?)
+        .map_err(|err| {
+            PreflightError::InvalidEvidence(format!("mldsa65_public_key_hex malformado: {err}"))
+        })?;
+        let ctx_bytes = ctx_str
+            .ok_or_else(|| {
+                PreflightError::InvalidEvidence(
+                    "fips204_context ausente no envelope PQC do preflight".into(),
+                )
+            })?
+            .as_bytes();
+
+        verify_ml_dsa_65_with_context_bytes(&content_hash, &sig_bytes, &pk_bytes, ctx_bytes)
+            .map_err(|err| {
+                PreflightError::InvalidEvidence(format!(
+                    "verificação local ML-DSA-65 (arkhe-verify-primitives) falhou: {err}"
+                ))
+            })?;
+    }
+
+    Ok(())
 }
 
 pub fn validate_evidence(
@@ -145,5 +223,69 @@ pub fn validate_evidence(
         ));
     }
 
+    decode_fixed_hex::<32>(&evidence.content_hash).map_err(|err| {
+        PreflightError::InvalidEvidence(format!("invalid content_hash: {err}"))
+    })?;
+    decode_fixed_hex::<32>(&evidence.verifier_sha256).map_err(|err| {
+        PreflightError::InvalidEvidence(format!("invalid verifier_sha256: {err}"))
+    })?;
+    if let Some(envelope_hash) = evidence.envelope_hash.as_deref() {
+        decode_fixed_hex::<32>(envelope_hash).map_err(|err| {
+            PreflightError::InvalidEvidence(format!("invalid envelope_hash: {err}"))
+        })?;
+    }
+
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample_evidence() -> PreflightEvidence {
+        PreflightEvidence {
+            result: "PASS".into(),
+            mode: "release".into(),
+            verifier_version: "0.1.0".into(),
+            verifier_sha256: "a".repeat(64),
+            content_hash: "b".repeat(64),
+            envelope_hash: Some("c".repeat(64)),
+            hard_failures: 0,
+            checks: vec![PreflightCheck {
+                id: "schema".into(),
+                passed: true,
+            }],
+        }
+    }
+
+    #[test]
+    fn local_primitives_rejects_malformed_hashes_and_invalid_mldsa65_signature() {
+        let mut bad = sample_evidence();
+        bad.content_hash = "not-a-hex-digest".into();
+        let raw_bad = serde_json::to_vec(&bad).unwrap();
+        assert!(verify_local_primitives_on_raw_response(&raw_bad, &bad).is_err());
+
+        let good = sample_evidence();
+        let raw_good = serde_json::to_vec(&good).unwrap();
+        assert!(verify_local_primitives_on_raw_response(&raw_good, &good).is_ok());
+
+        let tampered_pqc = serde_json::json!({
+            "result": "PASS",
+            "mode": "release",
+            "verifier_version": "0.1.0",
+            "verifier_sha256": "a".repeat(64),
+            "content_hash": "b".repeat(64),
+            "envelope_hash": "c".repeat(64),
+            "hard_failures": 0,
+            "checks": [{"id": "schema", "passed": true}],
+            "mldsa65_signature_hex": "00".repeat(3309),
+            "mldsa65_public_key_hex": "00".repeat(1952),
+            "fips204_context": "arkhe-afir-v2"
+        });
+        let raw_tampered = serde_json::to_vec(&tampered_pqc).unwrap();
+        assert!(
+            verify_local_primitives_on_raw_response(&raw_tampered, &good).is_err(),
+            "assinatura ML-DSA-65 adulterada deve falhar localmente via arkhe-verify-primitives"
+        );
+    }
 }
