@@ -7,8 +7,8 @@ use crate::{
     preflight::HttpPreflightClient,
     royalty::{RoyaltyStatusArgs, RoyaltyStore},
     runtime_client::{
-        HttpRuntimeEvidenceClient, NoopRuntimeEvidenceClient, RuntimeCredentialProvider,
-        RuntimeEvidencePort,
+        GrpcRuntimeEvidenceClient, HttpRuntimeEvidenceClient, NoopRuntimeEvidenceClient,
+        RuntimeCredentialProvider, RuntimeEvidencePort,
     },
     settlement::{
         parse_signer_keypair, BridgeRelayerConfig, DurableBridgeSettlementDispatcher,
@@ -291,29 +291,34 @@ impl ArkheMcp {
         )?);
         let receipt_store = Arc::new(PgCrossChainReceiptStore::new(pool.clone()));
 
-        let runtime_evidence: Arc<dyn RuntimeEvidencePort> = match config.runtime_url.as_deref() {
-            Some(runtime_url) if !runtime_url.trim().is_empty() => {
-                let credentials = if let Some(exchange_url) = config
-                    .runtime_token_exchange_url
-                    .as_deref()
-                    .filter(|s| !s.trim().is_empty())
-                {
-                    RuntimeCredentialProvider::token_exchange(exchange_url)?
-                } else if let Some(delegation_key) = config
-                    .runtime_delegation_key
-                    .as_deref()
-                    .filter(|s| !s.trim().is_empty())
-                {
-                    RuntimeCredentialProvider::signed_delegation(delegation_key.as_bytes())?
-                } else {
-                    anyhow::bail!(
-                        "ARKHE_RUNTIME_URL requires ARKHE_RUNTIME_TOKEN_EXCHANGE_URL or ARKHE_RUNTIME_DELEGATION_KEY; static ARKHE_RUNTIME_TOKEN is disallowed"
-                    );
-                };
-                Arc::new(HttpRuntimeEvidenceClient::new(runtime_url, credentials)?)
-            }
-            _ => Arc::new(NoopRuntimeEvidenceClient),
-        };
+        let runtime_evidence: Arc<dyn RuntimeEvidencePort> =
+            if let Some(grpc_client) = GrpcRuntimeEvidenceClient::from_env() {
+                Arc::new(grpc_client)
+            } else {
+                match config.runtime_url.as_deref() {
+                    Some(runtime_url) if !runtime_url.trim().is_empty() => {
+                        let credentials = if let Some(exchange_url) = config
+                            .runtime_token_exchange_url
+                            .as_deref()
+                            .filter(|s| !s.trim().is_empty())
+                        {
+                            RuntimeCredentialProvider::token_exchange(exchange_url)?
+                        } else if let Some(delegation_key) = config
+                            .runtime_delegation_key
+                            .as_deref()
+                            .filter(|s| !s.trim().is_empty())
+                        {
+                            RuntimeCredentialProvider::signed_delegation(delegation_key.as_bytes())?
+                        } else {
+                            anyhow::bail!(
+                                "ARKHE_RUNTIME_URL requires mTLS gRPC (ARKHE_MTLS_*) or delegated credentials; static ARKHE_RUNTIME_TOKEN is disallowed"
+                            );
+                        };
+                        Arc::new(HttpRuntimeEvidenceClient::new(runtime_url, credentials)?)
+                    }
+                    _ => Arc::new(NoopRuntimeEvidenceClient),
+                }
+            };
 
         let provenance_service = ProvenanceService::with_full_settlement_and_runtime(
             Arc::new(usage.clone()),

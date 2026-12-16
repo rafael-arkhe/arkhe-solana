@@ -582,13 +582,177 @@ impl GrpcRuntimeEvidenceClient {
     /// Recupera os bytes canônicos brutos (`bytes payload`) de um objeto tipado (`ObjectKind`).
     pub async fn get_object_bytes(
         &self,
-        _tenant_id: &str,
-        _kind: ObjectKind,
-        _digest: &str,
+        tenant_id: &str,
+        kind: ObjectKind,
+        digest: &str,
     ) -> Result<Vec<u8>, RuntimeEvidenceError> {
-        Err(RuntimeEvidenceError::Http(
-            "GrpcRuntimeEvidenceClient::get_object_bytes ainda não implementado".into(),
-        ))
+        let tenant_id = tenant_id.trim();
+        if tenant_id.is_empty() {
+            return Err(RuntimeEvidenceError::Unauthorized);
+        }
+        let normalized = normalize_digest_hex(digest)?;
+        let digest_bytes = hex::decode(&normalized)
+            .map_err(|e| RuntimeEvidenceError::InvalidDigest(e.to_string()))?;
+
+        let channel = connect_mtls_channel(
+            &self.config.endpoint,
+            &self.config.server_domain,
+            &self.config.mtls,
+            self.config.timeout,
+        )
+        .await
+        .map_err(|e| RuntimeEvidenceError::Http(format!("FAIL_CLOSED mTLS gRPC: {e}")))?;
+
+        let mut client = EvidenceQueryServiceClient::new(channel);
+        let resp = client
+            .get_object(GetObjectRequest {
+                protocol_version: PROTOCOL_VERSION.to_string(),
+                tenant_id: tenant_id.to_string(),
+                kind: kind as i32,
+                digest: digest_bytes,
+            })
+            .await
+            .map_err(|status| match status.code() {
+                arkhe_federation_proto::tonic::Code::Unauthenticated
+                | arkhe_federation_proto::tonic::Code::PermissionDenied => {
+                    RuntimeEvidenceError::Unauthorized
+                }
+                arkhe_federation_proto::tonic::Code::NotFound => {
+                    RuntimeEvidenceError::NotFound(format!("{kind:?}/{normalized}"))
+                }
+                _ => RuntimeEvidenceError::Http(status.to_string()),
+            })?
+            .into_inner();
+
+        if !resp.found {
+            return Err(RuntimeEvidenceError::NotFound(format!(
+                "{kind:?}/{normalized}"
+            )));
+        }
+        Ok(resp.payload)
+    }
+}
+
+fn parse_object_kind(kind: &str) -> Result<ObjectKind, RuntimeEvidenceError> {
+    match kind.trim().to_ascii_lowercase().as_str() {
+        "work-intent" | "work_intent" | "workintent" => Ok(ObjectKind::WorkIntent),
+        "worker-execution-record" | "worker_execution_record" | "wer" => {
+            Ok(ObjectKind::WorkerExecutionRecord)
+        }
+        "calibration-prediction" | "calibration_prediction" => {
+            Ok(ObjectKind::CalibrationPrediction)
+        }
+        "calibration-outcome" | "calibration_outcome" => Ok(ObjectKind::CalibrationOutcome),
+        "calibration-report" | "calibration_report" => Ok(ObjectKind::CalibrationReport),
+        other => Err(RuntimeEvidenceError::InvalidKind(format!(
+            "tipo de objeto canônico desconhecido: {other}"
+        ))),
+    }
+}
+
+#[async_trait]
+impl RuntimeEvidencePort for GrpcRuntimeEvidenceClient {
+    fn is_enabled(&self) -> bool {
+        true
+    }
+
+    async fn get_evidence(
+        &self,
+        tenant_id: &str,
+        digest: &str,
+    ) -> Result<RuntimeEvidenceEnvelope, RuntimeEvidenceError> {
+        let tenant_id = tenant_id.trim();
+        if tenant_id.is_empty() {
+            return Err(RuntimeEvidenceError::Unauthorized);
+        }
+        let normalized = normalize_digest_hex(digest)?;
+        let digest_bytes = hex::decode(&normalized)
+            .map_err(|e| RuntimeEvidenceError::InvalidDigest(e.to_string()))?;
+
+        let channel = connect_mtls_channel(
+            &self.config.endpoint,
+            &self.config.server_domain,
+            &self.config.mtls,
+            self.config.timeout,
+        )
+        .await
+        .map_err(|e| RuntimeEvidenceError::Http(format!("FAIL_CLOSED mTLS gRPC: {e}")))?;
+
+        let mut client = EvidenceQueryServiceClient::new(channel);
+        let resp = client
+            .get_evidence(GetEvidenceRequest {
+                protocol_version: PROTOCOL_VERSION.to_string(),
+                tenant_id: tenant_id.to_string(),
+                digest: digest_bytes,
+            })
+            .await
+            .map_err(|status| match status.code() {
+                arkhe_federation_proto::tonic::Code::Unauthenticated
+                | arkhe_federation_proto::tonic::Code::PermissionDenied => {
+                    RuntimeEvidenceError::Unauthorized
+                }
+                arkhe_federation_proto::tonic::Code::NotFound => {
+                    RuntimeEvidenceError::NotFound(normalized.clone())
+                }
+                _ => RuntimeEvidenceError::Http(status.to_string()),
+            })?
+            .into_inner();
+
+        if !resp.found {
+            return Err(RuntimeEvidenceError::NotFound(normalized));
+        }
+        let env = resp
+            .envelope
+            .ok_or_else(|| RuntimeEvidenceError::InvalidResponse("envelope ausente".into()))?;
+        let record_hash = if env.record_hash.is_empty() {
+            normalized
+        } else {
+            hex::encode(&env.record_hash)
+        };
+        let causal_parents: Vec<serde_json::Value> = env
+            .causal_parents
+            .iter()
+            .map(|p| serde_json::Value::String(hex::encode(p)))
+            .collect();
+        let raw = serde_json::json!({
+            "transport": "grpc-mtls",
+            "protocol_version": env.protocol_version,
+            "record_hash": record_hash,
+            "kind": env.kind,
+            "tenant_id": env.tenant_id,
+            "causal_parents": causal_parents,
+        });
+        Ok(RuntimeEvidenceEnvelope {
+            record_hash,
+            kind: env.kind,
+            subject: Some(serde_json::Value::String(hex::encode(&env.subject_digest))),
+            payload_digest: Some(serde_json::Value::String(hex::encode(&env.payload_digest))),
+            policy_digest: Some(serde_json::Value::String(hex::encode(&env.policy_digest))),
+            causal_parents,
+            raw,
+        })
+    }
+
+    async fn get_object(
+        &self,
+        tenant_id: &str,
+        kind: &str,
+        digest: &str,
+    ) -> Result<RuntimeObjectRecord, RuntimeEvidenceError> {
+        let parsed_kind = parse_object_kind(kind)?;
+        let normalized = normalize_digest_hex(digest)?;
+        let bytes = self.get_object_bytes(tenant_id, parsed_kind, &normalized).await?;
+        let payload = serde_json::from_slice::<serde_json::Value>(&bytes).unwrap_or_else(|_| {
+            serde_json::json!({
+                "encoding": "base64",
+                "canonical_bytes_b64": URL_SAFE_NO_PAD.encode(&bytes),
+            })
+        });
+        Ok(RuntimeObjectRecord {
+            kind: kind.trim().to_string(),
+            digest: normalized,
+            payload,
+        })
     }
 }
 
