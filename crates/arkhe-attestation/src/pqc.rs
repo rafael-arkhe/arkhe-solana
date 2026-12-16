@@ -6,8 +6,8 @@
 //! `ML-DSA-44` ou contextos FIPS 204 não registrados.
 
 use arkhe_mmr::{verify_inclusion_proof, InclusionProof};
-pub use arkhe_verify_primitives::Fips204Context;
 use arkhe_verify_primitives::pqc::{self, PqcError};
+pub use arkhe_verify_primitives::Fips204Context;
 
 pub const MLDSA65_PK_LEN: usize = arkhe_verify_primitives::ML_DSA_65_PUBLIC_KEY_LEN;
 pub const MLDSA65_SIG_LEN: usize = arkhe_verify_primitives::ML_DSA_65_SIGNATURE_LEN;
@@ -143,18 +143,22 @@ fn encode_value(value: &serde_json::Value, out: &mut Vec<u8>) -> Result<(), Stri
 mod tests {
     use super::*;
     use arkhe_mmr::{InclusionProof, Mmr};
-    use fips204::traits::{KeyGen, Signer};
 
     #[test]
     fn rejeita_contexto_vazio_fail_closed_mesmo_com_assinatura_valida() {
         assert!(!Fips204Context::is_registered(b""));
 
-        let (pk, sk) = ml_dsa_65::KG::keygen_from_seed(&[0x42u8; 32]);
-        let pk_bytes = pk.into_bytes();
+        let (pk, sk) = pqc::keygen_ml_dsa_65_from_seed(&[0x42u8; 32]);
+        let pk_bytes = pk.to_bytes();
         let msg = b"payload-com-contexto-vazio-proibido";
+        assert_eq!(
+            sk.sign_deterministic(msg, b""),
+            Err(PqcError::EmptyContext),
+            "arkhe-pqc-core deve rejeitar assinatura com contexto vazio fail-closed"
+        );
         let sig = sk
-            .try_sign_with_seed(&[0u8; 32], msg, b"")
-            .expect("assinatura fips204 com contexto vazio para teste de regressão");
+            .sign_deterministic(msg, Fips204Context::WormgraphV1.as_bytes())
+            .expect("assinatura ML-DSA-65 determinística");
 
         let err = verify_mldsa65_strict(&pk_bytes, msg, &sig, b"")
             .expect_err("contexto FIPS 204 vazio deve ser rejeitado fail-closed");
@@ -181,27 +185,19 @@ mod tests {
 
     #[test]
     fn aceita_todos_os_contextos_registrados_nao_vazios() {
-        let contextos = [
-            Fips204Context::WormgraphV1,
-            Fips204Context::EvidentialV2,
-            Fips204Context::AfirV2,
-            Fips204Context::Rfc0002V1,
-            Fips204Context::C2paClaimV1,
-            Fips204Context::RbbEvidenceV3,
-            Fips204Context::RbbAttestV1,
-        ];
+        assert_eq!(Fips204Context::ALL.len(), 14);
 
-        let (pk, sk) = ml_dsa_65::KG::keygen_from_seed(&[0x55u8; 32]);
-        let pk_bytes = pk.into_bytes();
+        let (pk, sk) = pqc::keygen_ml_dsa_65_from_seed(&[0x55u8; 32]);
+        let pk_bytes = pk.to_bytes();
         let msg = b"payload-contexto-registrado-arkhe";
 
-        for ctx in contextos {
+        for &ctx in Fips204Context::ALL {
             let ctx_bytes = ctx.as_bytes();
             assert!(!ctx_bytes.is_empty());
             assert!(Fips204Context::is_registered(ctx_bytes));
 
             let sig = sk
-                .try_sign_with_seed(&[0u8; 32], msg, ctx_bytes)
+                .sign_deterministic(msg, ctx_bytes)
                 .expect("assinatura ML-DSA-65 válida");
             verify_mldsa65_strict(&pk_bytes, msg, &sig, ctx_bytes).unwrap_or_else(|e| {
                 panic!("contexto registrado {:?} deveria ser aceito: {e}", ctx)
@@ -211,11 +207,11 @@ mod tests {
 
     #[test]
     fn rejeita_contexto_nao_registrado_e_contexto_acima_de_255_bytes() {
-        let (pk, sk) = ml_dsa_65::KG::keygen_from_seed(&[0x77u8; 32]);
-        let pk_bytes = pk.into_bytes();
+        let (pk, sk) = pqc::keygen_ml_dsa_65_from_seed(&[0x77u8; 32]);
+        let pk_bytes = pk.to_bytes();
         let msg = b"payload-contexto-invalido";
         let sig = sk
-            .try_sign_with_seed(&[0u8; 32], msg, b"arkhe-wormgraph-v1")
+            .sign_deterministic(msg, b"arkhe-wormgraph-v1")
             .expect("assinatura ML-DSA-65 válida");
 
         assert!(!Fips204Context::is_registered(b"arkhe-nao-registrado-v1"));

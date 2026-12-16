@@ -1,8 +1,7 @@
 use arkhe_attestation::pqc::{verify_mldsa65_strict, Fips204Context as AttestationFips204Context};
 use arkhe_mmr::{verify_inclusion_proof, InclusionProof, Mmr, PROFILE_DIGEST_HEX, PROFILE_ID};
+use arkhe_verify_primitives::pqc::{verify_ml_dsa_65, PqcError};
 use arkhe_verify_primitives::signature::{verify_ml_dsa_65_with_context_bytes, Fips204Context};
-use fips204::ml_dsa_65;
-use fips204::traits::{SerDes, Verifier};
 use serde_json::Value;
 
 const VECTORS_JSON: &str = include_str!("../../../tests/vectors/akg_federated_conformance_v1.json");
@@ -22,19 +21,18 @@ fn federated_conformance_mldsa65_mmr_v2_and_tee_blake3() {
     assert_eq!(doc["profile"]["mmr"], PROFILE_ID);
     assert_eq!(doc["profile"]["mmr_profile_digest_hex"], PROFILE_DIGEST_HEX);
 
+    assert_eq!(AttestationFips204Context::ALL.len(), 14);
+
     // 1. ML-DSA-65 valid & invalid vectors
     let pk = hex::decode(doc["ml_dsa_65"]["public_key_hex"].as_str().unwrap()).unwrap();
-    let pk_arr: [u8; ml_dsa_65::PK_LEN] = pk.clone().try_into().expect("ML-DSA-65 pk len");
-    let pk_fips = ml_dsa_65::PublicKey::try_from_bytes(pk_arr).expect("valid ML-DSA-65 pk");
     for entry in doc["ml_dsa_65"]["valid_vectors"].as_array().unwrap() {
         let ctx = hex::decode(entry["context_hex"].as_str().unwrap()).unwrap();
         let msg = hex::decode(entry["message_hex"].as_str().unwrap()).unwrap();
         let sig = hex::decode(entry["signature_hex"].as_str().unwrap()).unwrap();
-        let sig_arr: [u8; ml_dsa_65::SIG_LEN] = sig.clone().try_into().expect("ML-DSA-65 sig len");
         assert!(!ctx.is_empty());
         assert!(
-            pk_fips.verify(&msg, &sig_arr, &ctx),
-            "valid vector {} failed fips204 verification",
+            verify_ml_dsa_65(&pk, &msg, &sig, &ctx).is_ok(),
+            "valid vector {} failed pqc verification",
             entry["id"]
         );
         if Fips204Context::is_registered(&ctx) {
@@ -142,8 +140,6 @@ fn federated_conformance_mldsa65_mmr_v2_and_tee_blake3() {
 fn federated_conformance_rejects_empty_fips204_context_fail_closed() {
     let doc: Value = serde_json::from_str(VECTORS_JSON).expect("valid conformance json");
     let pk = hex::decode(doc["ml_dsa_65"]["public_key_hex"].as_str().unwrap()).unwrap();
-    let pk_arr: [u8; ml_dsa_65::PK_LEN] = pk.clone().try_into().expect("ML-DSA-65 pk len");
-    let pk_fips = ml_dsa_65::PublicKey::try_from_bytes(pk_arr).expect("valid ML-DSA-65 pk");
 
     let empty_vec = doc["ml_dsa_65"]["invalid_vectors"]
         .as_array()
@@ -155,12 +151,12 @@ fn federated_conformance_rejects_empty_fips204_context_fail_closed() {
     let ctx = hex::decode(empty_vec["context_hex"].as_str().unwrap()).unwrap();
     let msg = hex::decode(empty_vec["message_hex"].as_str().unwrap()).unwrap();
     let sig = hex::decode(empty_vec["signature_hex"].as_str().unwrap()).unwrap();
-    let sig_arr: [u8; ml_dsa_65::SIG_LEN] = sig.clone().try_into().expect("ML-DSA-65 sig len");
 
     assert!(ctx.is_empty());
-    assert!(
-        pk_fips.verify(&msg, &sig_arr, &ctx),
-        "assinatura do vetor empty_context_rejected deve ser criptograficamente válida no fips204 cru para provar rejeição pela política fail-closed"
+    assert_eq!(
+        verify_ml_dsa_65(&pk, &msg, &sig, &ctx),
+        Err(PqcError::EmptyContext),
+        "arkhe-pqc-core deve rejeitar contexto vazio fail-closed"
     );
     assert!(!AttestationFips204Context::is_registered(&ctx));
 

@@ -27,8 +27,7 @@ pub fn issue_attestation_envelope(
     mmr_proof: Option<MmrProofRef>,
     seed: &[u8; 32],
 ) -> Result<(ReceiptEnvelope, [u8; ML_DSA_65_PUBLIC_KEY_LEN]), String> {
-    use fips204::traits::{KeyGen, SerDes, Signer};
-    let (pk, sk) = fips204::ml_dsa_65::KG::keygen_from_seed(seed);
+    let (pk, sk) = arkhe_verify_primitives::pqc::keygen_ml_dsa_65_from_seed(seed);
     let mut envelope = ReceiptEnvelope::new_ml_dsa_65(
         Fips204Context::ReceiptEnvelopeV1,
         dual_hash_digest(dual_hash),
@@ -37,10 +36,10 @@ pub fn issue_attestation_envelope(
     );
     let digest = envelope.canonical_digest();
     let sig = sk
-        .try_sign_with_seed(&[0u8; 32], &digest, envelope.context.as_bytes())
+        .sign_deterministic(&digest, envelope.context.as_bytes())
         .map_err(|_| "failed to sign ML-DSA-65 attestation envelope".to_string())?;
     envelope.signature = sig.to_vec();
-    Ok((envelope, pk.into_bytes()))
+    Ok((envelope, pk.to_bytes()))
 }
 
 /// Verifies a versioned [`ReceiptEnvelope`] against `public_key` under an
