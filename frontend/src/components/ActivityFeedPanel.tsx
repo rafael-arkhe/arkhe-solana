@@ -66,7 +66,7 @@ export function ActivityFeedPanel() {
       <div className="px-5 py-4 border-b border-outline-variant flex items-center justify-between gap-2">
         <div className="flex items-center gap-2 min-w-0">
           <Zap
-            className={`w-4 h-4 shrink-0 ${isDemo ? 'text-amber-300' : 'text-primary'}`}
+            className={`w-4 h-4 shrink-0 ${isDemo ? 'text-solana-warning' : 'text-primary'}`}
             aria-hidden="true"
           />
           <h2 className="font-headline-sm text-base font-semibold text-on-surface truncate">
@@ -74,10 +74,10 @@ export function ActivityFeedPanel() {
           </h2>
         </div>
         {isDemo ? (
-          <span
-            className="w-2 h-2 rounded-full bg-solana-warning shrink-0"
-            title="Modo Demo Offline"
-          />
+          <span role="status" className="inline-flex items-center shrink-0">
+            <span className="w-2 h-2 rounded-full bg-solana-warning" aria-hidden="true" />
+            <span className="sr-only">Modo Demo Offline</span>
+          </span>
         ) : (
           showTechnicalDetails && (
             <span className="font-code-sm text-xs text-on-surface-variant shrink-0">
@@ -249,6 +249,7 @@ export function ActivityFeedPanel() {
           </div>
           {isDemo ? (
             <PauseCircle
+              role="img"
               className="w-4 h-4 text-on-surface-variant shrink-0"
               aria-label="RPC pausado"
             />
