@@ -658,4 +658,90 @@ mod tests {
 
         server.abort();
     }
+
+    #[tokio::test]
+    async fn static_token_contract_fetches_evidence_and_canonical_object_bytes() {
+        let expected_digest = "c".repeat(64);
+        let expected_ev = expected_digest.clone();
+        let expected_obj = expected_digest.clone();
+        let canonical_bytes: Vec<u8> = vec![0xDE, 0xAD, 0xBE, 0xEF, 0x01, 0x02, 0x03];
+        let canonical_bytes_clone = canonical_bytes.clone();
+
+        let app = Router::new()
+            .route(
+                "/v1/evidence/{digest}",
+                get(move |headers: HeaderMap, Path(digest): Path<String>| {
+                    let expected = expected_ev.clone();
+                    async move {
+                        let auth = headers
+                            .get("authorization")
+                            .and_then(|v| v.to_str().ok());
+                        if auth != Some("Bearer static-runtime-token") {
+                            return (
+                                StatusCode::UNAUTHORIZED,
+                                Json(json!({"error": "unauthorized"})),
+                            );
+                        }
+                        if digest != expected {
+                            return (StatusCode::NOT_FOUND, Json(json!({"error": "missing"})));
+                        }
+                        let digest32 = arkhe_runtime_client::Digest32([0xCC; 32]);
+                        let envelope = arkhe_runtime_client::EvidenceEnvelope {
+                            record_hash: digest32,
+                            kind: "WorkIntent".into(),
+                            subject: digest32,
+                            payload_digest: digest32,
+                            policy_digest: None,
+                            causal_parents: vec![],
+                        };
+                        (
+                            StatusCode::OK,
+                            Json(serde_json::to_value(envelope).unwrap()),
+                        )
+                    }
+                }),
+            )
+            .route(
+                "/v1/objects/{kind}/{digest}",
+                get(
+                    move |headers: HeaderMap, Path((kind, digest)): Path<(String, String)>| {
+                        let expected = expected_obj.clone();
+                        let bytes = canonical_bytes_clone.clone();
+                        async move {
+                            let auth = headers
+                                .get("authorization")
+                                .and_then(|v| v.to_str().ok());
+                            if auth != Some("Bearer static-runtime-token") {
+                                return (StatusCode::UNAUTHORIZED, Vec::new());
+                            }
+                            if kind != "WorkIntent" || digest != expected {
+                                return (StatusCode::NOT_FOUND, Vec::new());
+                            }
+                            (StatusCode::OK, bytes)
+                        }
+                    },
+                ),
+            );
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let sdk = arkhe_runtime_client::ArkheRuntimeClient::new(
+            format!("http://{addr}"),
+            Some("static-runtime-token".to_string()),
+        )
+        .unwrap();
+
+        let ev = sdk.get_evidence(&expected_digest).await.unwrap();
+        assert_eq!(ev.record_hash.to_hex(), expected_digest);
+        assert_eq!(ev.kind, "WorkIntent");
+
+        let raw = sdk.get_object("WorkIntent", &expected_digest).await.unwrap();
+        assert_eq!(raw, canonical_bytes);
+
+        server.abort();
+    }
 }

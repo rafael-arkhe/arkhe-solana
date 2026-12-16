@@ -6,6 +6,7 @@ publish = false
 
 [dependencies]
 anyhow = "1"
+arkhe-runtime-client = { git = "https://github.com/rafael-arkhe/arkhe-chain", rev = "6545c8f2edc26f79d992679466c5452d0f7329a5" }
 async-trait = "0.1"
 axum = "0.8.9"
 base64 = "0.22"
