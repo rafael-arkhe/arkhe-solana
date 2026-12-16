@@ -99,6 +99,17 @@ impl UsageLedger {
         tenant_id: &str,
         digest: &str,
     ) -> Result<bool, MeteringError> {
+        let mut tx = self
+            .pool
+            .begin()
+            .await
+            .map_err(|e| MeteringError::Unavailable(e.to_string()))?;
+        sqlx::query("SELECT set_config('app.current_tenant_id', $1, true)")
+            .bind(tenant_id)
+            .execute(&mut *tx)
+            .await
+            .map_err(|e| MeteringError::Unavailable(e.to_string()))?;
+
         let row = sqlx::query(
             r#"
             SELECT 1
@@ -110,9 +121,13 @@ impl UsageLedger {
         )
         .bind(tenant_id)
         .bind(digest)
-        .fetch_optional(&self.pool)
+        .fetch_optional(&mut *tx)
         .await
         .map_err(|e| MeteringError::Unavailable(e.to_string()))?;
+
+        tx.commit()
+            .await
+            .map_err(|e| MeteringError::Unavailable(e.to_string()))?;
 
         Ok(row.is_some())
     }
