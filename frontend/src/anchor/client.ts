@@ -638,8 +638,10 @@ function getIdlInstruction(
     | 'proposeAuthority'
     | 'acceptAuthority'
     | 'postMmrRoot'
+    | 'verifyMmrInclusion'
     | 'anchorRecord'
-    | 'settleRoyalty',
+    | 'settleRoyalty'
+    | 'settleRoyaltyWithMmrProof',
 ) {
   const ix = IDL.instructions.find((item) => item.name === name);
   if (!ix) {
@@ -750,6 +752,192 @@ export async function buildSettleRoyaltyTx(params: {
     encodeU64LE(params.amountLamports),
     params.voucher.settlementId,
     encodeU64LE(params.voucher.expirySlot),
+  ]);
+
+  const settleIx = new TransactionInstruction({
+    programId,
+    keys: [
+      { pubkey: checkpointPda, isSigner: false, isWritable: false },
+      { pubkey: workPda, isSigner: false, isWritable: false },
+      { pubkey: receiptPda, isSigner: false, isWritable: true },
+      { pubkey: params.payer, isSigner: true, isWritable: true },
+      { pubkey: params.recipient, isSigner: false, isWritable: true },
+      {
+        pubkey: SYSVAR_INSTRUCTIONS_PUBKEY,
+        isSigner: false,
+        isWritable: false,
+      },
+      {
+        pubkey: SystemProgram.programId,
+        isSigner: false,
+        isWritable: false,
+      },
+    ],
+    data: Buffer.from(data),
+  });
+
+  const transaction = new Transaction().add(ed25519Ix, settleIx);
+  return {
+    transaction,
+    checkpointPda,
+    workPda,
+    receiptPda,
+    receiptBump,
+    voucherMessage,
+  };
+}
+
+/** Maximum number of sibling hashes permitted in an on-chain AKG-MMR-v2 proof. */
+export const MAX_MMR_PROOF_DEPTH = 64;
+
+/** Maximum number of auxiliary mountain peaks permitted in an on-chain AKG-MMR-v2 proof. */
+export const MAX_MMR_PEAKS = 64;
+
+/** Borsh-compatible AKG-MMR-v2 inclusion proof matching `arkhe_verify::MmrInclusionProofArgs`. */
+export interface MmrInclusionProofArgs {
+  leafIndex: bigint;
+  totalLeaves: bigint;
+  siblings: Uint8Array[];
+  leftPeaks: Uint8Array[];
+  rightPeaks: Uint8Array[];
+}
+
+function encodeHashVec(items: Uint8Array[], label: string): Uint8Array {
+  const parts: Uint8Array[] = [encodeU32LE(items.length)];
+  for (let idx = 0; idx < items.length; idx += 1) {
+    const item = items[idx];
+    if (item.length !== 32) {
+      throw new Error(`${label}[${idx}] deve conter exatamente 32 bytes.`);
+    }
+    parts.push(item);
+  }
+  return concatBytes(parts);
+}
+
+/** Validates and Borsh-encodes `MmrInclusionProofArgs` for `arkhe_verify`. */
+export function encodeMmrInclusionProofArgs(proof: MmrInclusionProofArgs): Uint8Array {
+  if (proof.totalLeaves <= 0n) {
+    throw new Error('A contagem de folhas MMR deve ser maior que zero.');
+  }
+  if (proof.leafIndex < 0n || proof.leafIndex >= proof.totalLeaves) {
+    throw new Error('Índice de folha MMR fora dos limites do checkpoint.');
+  }
+  if (proof.siblings.length > MAX_MMR_PROOF_DEPTH) {
+    throw new Error(
+      `Profundidade da prova MMR excede o limite on-chain de ${MAX_MMR_PROOF_DEPTH} nós.`,
+    );
+  }
+  if (proof.leftPeaks.length + proof.rightPeaks.length > MAX_MMR_PEAKS) {
+    throw new Error(
+      `Número de picos auxiliares da prova MMR excede o limite on-chain de ${MAX_MMR_PEAKS}.`,
+    );
+  }
+
+  return concatBytes([
+    encodeU64LE(proof.leafIndex),
+    encodeU64LE(proof.totalLeaves),
+    encodeHashVec(proof.siblings, 'siblings'),
+    encodeHashVec(proof.leftPeaks, 'leftPeaks'),
+    encodeHashVec(proof.rightPeaks, 'rightPeaks'),
+  ]);
+}
+
+/**
+ * Builds an unsigned `verifyMmrInclusion` transaction for `arkhe_verify` verifying
+ * that `leaf` belongs to the anchored `MmrRootCheckpoint` PDA.
+ */
+export async function buildVerifyMmrInclusionTx(params: {
+  leaf: Uint8Array;
+  proof: MmrInclusionProofArgs;
+  programId?: PublicKey;
+}): Promise<{
+  transaction: Transaction;
+  checkpointPda: PublicKey;
+}> {
+  assertValid32ByteHash(params.leaf, 'Folha MMR');
+  const encodedProof = encodeMmrInclusionProofArgs(params.proof);
+
+  const programId = params.programId ?? getArkheProgramId();
+  const idlIx = getIdlInstruction('verifyMmrInclusion');
+  const discriminator = await computeAnchorDiscriminator('global', toSnakeCase(idlIx.name));
+  const [checkpointPda] = deriveMmrRootPda(programId);
+
+  const data = concatBytes([discriminator, params.leaf, encodedProof]);
+
+  const instruction = new TransactionInstruction({
+    programId,
+    keys: [{ pubkey: checkpointPda, isSigner: false, isWritable: false }],
+    data: Buffer.from(data),
+  });
+
+  const transaction = new Transaction().add(instruction);
+  return { transaction, checkpointPda };
+}
+
+/**
+ * Builds an unsigned two-instruction `settleRoyaltyWithMmrProof` transaction for `arkhe_verify`:
+ * 1. Native Solana `Ed25519SigVerify` precompile instruction verifying the voucher.
+ * 2. `arkhe_verify::settle_royalty_with_mmr_proof` instruction validating the AKG-MMR-v2
+ *    inclusion proof against `checkpoint.root` and atomically settling SOL royalties.
+ */
+export async function buildSettleRoyaltyWithMmrProofTx(params: {
+  recordHash: Uint8Array;
+  payer: PublicKey;
+  recipient: PublicKey;
+  amountLamports: bigint;
+  voucher: SignedSettlementVoucher;
+  proof: MmrInclusionProofArgs;
+  programId?: PublicKey;
+}): Promise<{
+  transaction: Transaction;
+  checkpointPda: PublicKey;
+  workPda: PublicKey;
+  receiptPda: PublicKey;
+  receiptBump: number;
+  voucherMessage: Uint8Array;
+}> {
+  assertValid32ByteHash(params.recordHash, 'Resumo BLAKE3 da obra');
+  if (params.amountLamports <= 0n) {
+    throw new Error('O valor do royalty deve ser maior que zero lamports.');
+  }
+  assertValid32ByteHash(params.voucher.settlementId, 'Identificador de liquidação');
+  if (params.voucher.signature.length !== 64) {
+    throw new Error('A assinatura Ed25519 do voucher deve ter exatamente 64 bytes.');
+  }
+  if (params.voucher.expirySlot < 0n) {
+    throw new Error('O slot de expiração do voucher não pode ser negativo.');
+  }
+  const encodedProof = encodeMmrInclusionProofArgs(params.proof);
+
+  const programId = params.programId ?? getArkheProgramId();
+  const idlIx = getIdlInstruction('settleRoyaltyWithMmrProof');
+  const discriminator = await computeAnchorDiscriminator('global', toSnakeCase(idlIx.name));
+  const [checkpointPda] = deriveMmrRootPda(programId);
+  const [workPda] = deriveWorkPda(params.recordHash, programId);
+  const [receiptPda, receiptBump] = deriveRoyaltyReceiptPda(params.voucher.settlementId, programId);
+
+  const voucherMessage = buildSettlementVoucherMessage({
+    programId,
+    recordHash: params.recordHash,
+    recipient: params.recipient,
+    amountLamports: params.amountLamports,
+    settlementId: params.voucher.settlementId,
+    expirySlot: params.voucher.expirySlot,
+  });
+
+  const ed25519Ix = Ed25519Program.createInstructionWithPublicKey({
+    publicKey: params.voucher.authority.toBytes(),
+    message: voucherMessage,
+    signature: params.voucher.signature,
+  });
+
+  const data = concatBytes([
+    discriminator,
+    params.recordHash,
+    encodeU64LE(params.amountLamports),
+    params.voucher.settlementId,
+    encodeU64LE(params.voucher.expirySlot),
+    encodedProof,
   ]);
 
   const settleIx = new TransactionInstruction({

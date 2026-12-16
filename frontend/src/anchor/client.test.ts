@@ -9,26 +9,32 @@ import {
 } from '@solana/web3.js';
 import { describe, expect, it, vi } from 'vitest';
 import { DEFAULT_ARKHE_PROGRAM_ID, SPL_MEMO_PROGRAM_ID } from '../solana/config';
+import { formatIdlType, IDL } from './arkhe_verify';
 import {
   ARKHE_MEMO_VERSION,
   buildAnchorRecordTx,
   buildPostMmrRootTx,
   buildSettlementVoucherMessage,
   buildSettleRoyaltyTx,
+  buildSettleRoyaltyWithMmrProofTx,
+  buildVerifyMmrInclusionTx,
   computeAnchorDiscriminator,
   decodeMmrRootCheckpointData,
   deriveMmrRootPda,
   deriveRoyaltyReceiptPda,
   deriveWorkPda,
   encodeArkheMemoPayload,
+  encodeMmrInclusionProofArgs,
   encodeMmrRootCheckpointData,
   extractAnchoredMemoFromParsedTx,
   fetchAnchoredMemoBySignature,
   fetchAnchoredMemoRecords,
   formatSolanaError,
   MAX_METADATA_URI_BYTES,
+  MAX_MMR_PROOF_DEPTH,
   MAX_SPL_MEMO_BYTES,
   MAX_WORK_METADATA_URI_BYTES,
+  type MmrInclusionProofArgs,
   parseArkheMemoPayload,
   ROYALTY_VOUCHER_DOMAIN,
   ROYALTY_VOUCHER_MESSAGE_BYTES,
@@ -357,5 +363,118 @@ describe('arkhe_verify SPL Memo & minimal Anchor client', () => {
       'Assinatura cancelada',
     );
     expect(formatSolanaError(new Error('Failed to fetch'))).toContain('Falha de comunicação');
+  });
+
+  it('syncs IDL with all 8 instructions, MmrInclusionProofArgs, MmrInclusionVerifiedEvent, and MMR errors', () => {
+    expect(IDL.instructions.map((ix) => ix.name)).toEqual([
+      'initializeCheckpoint',
+      'proposeAuthority',
+      'acceptAuthority',
+      'postMmrRoot',
+      'verifyMmrInclusion',
+      'anchorRecord',
+      'settleRoyalty',
+      'settleRoyaltyWithMmrProof',
+    ]);
+    expect(toSnakeCase('verifyMmrInclusion')).toBe('verify_mmr_inclusion');
+    expect(toSnakeCase('settleRoyaltyWithMmrProof')).toBe('settle_royalty_with_mmr_proof');
+
+    const proofType = IDL.types.find((t) => t.name === 'MmrInclusionProofArgs');
+    expect(proofType).toBeDefined();
+    expect(proofType?.type.fields.map((f) => f.name)).toEqual([
+      'leafIndex',
+      'totalLeaves',
+      'siblings',
+      'leftPeaks',
+      'rightPeaks',
+    ]);
+    expect(formatIdlType({ defined: 'MmrInclusionProofArgs' })).toBe('MmrInclusionProofArgs');
+    expect(formatIdlType({ vec: { array: ['u8', 32] } })).toBe('Vec<[u8; 32]>');
+
+    const mmrEvent = IDL.events.find((e) => e.name === 'MmrInclusionVerifiedEvent');
+    expect(mmrEvent?.fields.map((f) => f.name)).toEqual([
+      'leaf',
+      'leafIndex',
+      'totalLeaves',
+      'root',
+      'slot',
+    ]);
+
+    expect(IDL.errors.find((e) => e.code === 6021)?.name).toBe('MmrProofDepthExceeded');
+    expect(IDL.errors.find((e) => e.code === 6022)?.name).toBe('InvalidMmrProof');
+  });
+
+  it('builds verifyMmrInclusion and settleRoyaltyWithMmrProof transactions with Borsh proof layout', async () => {
+    const leaf = new Uint8Array(32).fill(0x33);
+    const sibling = new Uint8Array(32).fill(0x44);
+    const leftPeak = new Uint8Array(32).fill(0x55);
+    const rightPeak = new Uint8Array(32).fill(0x66);
+    const proof: MmrInclusionProofArgs = {
+      leafIndex: 2n,
+      totalLeaves: 5n,
+      siblings: [sibling],
+      leftPeaks: [leftPeak],
+      rightPeaks: [rightPeak],
+    };
+
+    const encodedProof = encodeMmrInclusionProofArgs(proof);
+    // 8 (leafIndex) + 8 (totalLeaves) + 3 * (4 + 32) = 16 + 108 = 124 bytes
+    expect(encodedProof.length).toBe(124);
+
+    const [expectedCheckpoint] = deriveMmrRootPda(TEST_PROGRAM_ID);
+    const verifyRes = await buildVerifyMmrInclusionTx({
+      leaf,
+      proof,
+      programId: TEST_PROGRAM_ID,
+    });
+    expect(verifyRes.checkpointPda.equals(expectedCheckpoint)).toBe(true);
+    expect(verifyRes.transaction.instructions).toHaveLength(1);
+    const verifyIx = verifyRes.transaction.instructions[0];
+    expect(verifyIx.keys).toHaveLength(1);
+    expect(verifyIx.keys[0].pubkey.equals(expectedCheckpoint)).toBe(true);
+    expect(verifyIx.keys[0].isWritable).toBe(false);
+    const expectedVerifyDisc = await computeAnchorDiscriminator('global', 'verify_mmr_inclusion');
+    expect(Uint8Array.from(verifyIx.data.subarray(0, 8))).toEqual(expectedVerifyDisc);
+    expect(verifyIx.data.length).toBe(8 + 32 + 124);
+
+    const payer = Keypair.generate().publicKey;
+    const recipient = Keypair.generate().publicKey;
+    const authority = Keypair.generate().publicKey;
+    const settlementId = new Uint8Array(32).fill(0x77);
+    const signature = new Uint8Array(64).fill(0x88);
+
+    const settleRes = await buildSettleRoyaltyWithMmrProofTx({
+      recordHash: leaf,
+      payer,
+      recipient,
+      amountLamports: 1_000_000n,
+      voucher: { authority, settlementId, expirySlot: 99_999n, signature },
+      proof,
+      programId: TEST_PROGRAM_ID,
+    });
+    expect(settleRes.transaction.instructions).toHaveLength(2);
+    expect(settleRes.transaction.instructions[0].programId.equals(Ed25519Program.programId)).toBe(
+      true,
+    );
+    const settleIx = settleRes.transaction.instructions[1];
+    const expectedSettleDisc = await computeAnchorDiscriminator(
+      'global',
+      'settle_royalty_with_mmr_proof',
+    );
+    expect(Uint8Array.from(settleIx.data.subarray(0, 8))).toEqual(expectedSettleDisc);
+    expect(settleIx.keys).toHaveLength(7);
+    expect(settleIx.data.length).toBe(88 + 124);
+
+    // Rejects proofs exceeding MAX_MMR_PROOF_DEPTH
+    const tooDeep: MmrInclusionProofArgs = {
+      leafIndex: 0n,
+      totalLeaves: 1n,
+      siblings: Array.from({ length: MAX_MMR_PROOF_DEPTH + 1 }, () => new Uint8Array(32).fill(1)),
+      leftPeaks: [],
+      rightPeaks: [],
+    };
+    await expect(
+      buildVerifyMmrInclusionTx({ leaf, proof: tooDeep, programId: TEST_PROGRAM_ID }),
+    ).rejects.toThrow(/excede o limite/);
   });
 });

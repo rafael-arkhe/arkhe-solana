@@ -1,6 +1,14 @@
 import idlJson from './arkhe_verify.json';
 
-export type IdlFieldType = 'publicKey' | 'u64' | 'u8' | 'bytes' | 'string' | { array: ['u8', 32] };
+export type IdlFieldType =
+  | 'publicKey'
+  | 'u64'
+  | 'u8'
+  | 'bytes'
+  | 'string'
+  | { array: ['u8', 32] }
+  | { defined: string }
+  | { vec: IdlFieldType };
 
 export type ArkheVerify = {
   version: '0.1.0';
@@ -14,8 +22,10 @@ export type ArkheVerify = {
       | 'proposeAuthority'
       | 'acceptAuthority'
       | 'postMmrRoot'
+      | 'verifyMmrInclusion'
       | 'anchorRecord'
-      | 'settleRoyalty';
+      | 'settleRoyalty'
+      | 'settleRoyaltyWithMmrProof';
     accounts: Array<{
       name: string;
       isMut: boolean;
@@ -36,6 +46,16 @@ export type ArkheVerify = {
       }>;
     };
   }>;
+  types: Array<{
+    name: 'MmrInclusionProofArgs';
+    type: {
+      kind: 'struct';
+      fields: Array<{
+        name: string;
+        type: IdlFieldType;
+      }>;
+    };
+  }>;
   events: Array<{
     name:
       | 'CheckpointInitializedEvent'
@@ -43,7 +63,8 @@ export type ArkheVerify = {
       | 'AuthorityAcceptedEvent'
       | 'MmrRootPostedEvent'
       | 'WorkAnchoredEvent'
-      | 'RoyaltySettledEvent';
+      | 'RoyaltySettledEvent'
+      | 'MmrInclusionVerifiedEvent';
     fields: Array<{
       name: string;
       type: IdlFieldType;
@@ -61,5 +82,7 @@ export const IDL: ArkheVerify = idlJson as ArkheVerify;
 
 export function formatIdlType(type: IdlFieldType): string {
   if (typeof type === 'string') return type;
-  return `[${type.array[0]}; ${type.array[1]}]`;
+  if ('array' in type) return `[${type.array[0]}; ${type.array[1]}]`;
+  if ('defined' in type) return type.defined;
+  return `Vec<${formatIdlType(type.vec)}>`;
 }
