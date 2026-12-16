@@ -90,7 +90,7 @@ export function RoyaltyStepperHeader({
                         ? 'text-primary'
                         : isCompleted
                           ? 'text-on-surface-variant font-code-sm'
-                          : 'text-outline'
+                          : 'text-on-surface-variant'
                     }`}
                   >
                     {subtitle}

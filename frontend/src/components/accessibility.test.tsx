@@ -1,6 +1,8 @@
 import { renderToStaticMarkup } from 'react-dom/server';
 import { MemoryRouter } from 'react-router-dom';
 import { beforeAll, describe, expect, it, vi } from 'vitest';
+import CreatorDashboard from '../pages/CreatorDashboard';
+import FullstackArchitecture from '../pages/FullstackArchitecture';
 import ProvenanceWormgraph from '../pages/ProvenanceWormgraph';
 import RoyaltiesSolanaBlinks from '../pages/RoyaltiesSolanaBlinks';
 import WorkRegistrationC2Pa from '../pages/WorkRegistrationC2Pa';
@@ -332,10 +334,14 @@ describe('Accessible shared primitives', () => {
 
     for (const variant of ['success', 'status', 'info'] as const) {
       const html = renderToStaticMarkup(
-        <StatusBanner variant={variant}>Operação concluída</StatusBanner>,
+        <StatusBanner variant={variant} dataTestId={`banner-${variant}`}>
+          Operação concluída
+        </StatusBanner>,
       );
+      expect(html).toContain(`data-testid="banner-${variant}"`);
       expect(html).toContain('role="status"');
       expect(html).toContain('aria-live="polite"');
+      expect(html).toContain('aria-atomic="true"');
     }
   });
 
@@ -356,6 +362,21 @@ describe('Accessible shared primitives', () => {
     expect(html).toContain('border-outline-interactive');
     expect(html).toContain('focus-within:ring-2');
     expect(html).toContain('focus-within:ring-tertiary');
+
+    const withActionsHtml = renderToStaticMarkup(
+      <FileDropzone
+        id="voucher-file-input"
+        onChange={() => {}}
+        title="Arraste voucher.json"
+        dataTestId="voucher-dropzone-test"
+        actions={<button type="button">Colar</button>}
+      />,
+    );
+    expect(withActionsHtml).toContain('data-testid="voucher-dropzone-test"');
+    const labelEndIdx = withActionsHtml.indexOf('</label>');
+    const buttonIdx = withActionsHtml.indexOf('<button type="button">Colar</button>');
+    expect(labelEndIdx).toBeGreaterThan(-1);
+    expect(buttonIdx).toBeGreaterThan(labelEndIdx);
   });
 
   it('FormField enforces explicit label htmlFor association and high-contrast control styles', () => {
@@ -460,6 +481,36 @@ describe('Component and page accessibility integration', () => {
       expect(inputMatch![0]).toContain('focus:ring-primary');
       expect(inputMatch![0]).toContain('border-outline-interactive');
     }
+  });
+
+  it('WebGPUBenchmarkPage mounts a polite StatusBanner live region for async backend detection', () => {
+    const html = renderToStaticMarkup(
+      <MemoryRouter>
+        <WebGPUBenchmarkPage />
+      </MemoryRouter>,
+    );
+    expect(html).toContain('data-testid="webgpu-accelerator-status"');
+    expect(html).toMatch(
+      /data-testid="webgpu-accelerator-status"[^>]*role="status"[^>]*aria-live="polite"[^>]*aria-atomic="true"/,
+    );
+  });
+
+  it('CreatorDashboard and FullstackArchitecture use text-on-surface-variant instead of low-contrast text-outline on 11px metadata', () => {
+    const dashboardHtml = renderToStaticMarkup(
+      <MemoryRouter>
+        <CreatorDashboard />
+      </MemoryRouter>,
+    );
+    expect(dashboardHtml).not.toMatch(/\btext-outline\b/);
+    expect(dashboardHtml).toContain('text-on-surface-variant');
+
+    const archHtml = renderToStaticMarkup(
+      <MemoryRouter>
+        <FullstackArchitecture />
+      </MemoryRouter>,
+    );
+    expect(archHtml).not.toMatch(/\btext-outline\b/);
+    expect(archHtml).toContain('text-on-surface-variant');
   });
 });
 

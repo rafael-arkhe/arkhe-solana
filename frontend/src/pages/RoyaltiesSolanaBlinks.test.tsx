@@ -244,42 +244,56 @@ describe('RoyaltiesSolanaBlinks guided 3-step settlement stepper', () => {
     expect(screen.getByTestId('settlement-step-3')).toBeTruthy();
   });
 
-  it('enforces WCAG 2.2 stepper contrast, single-stop file upload focus, polite live verification status, and semantic warning token', async () => {
+  it('provides a single keyboard focus stop on Step 2 FileDropzone, polite live verification status, and high-contrast stepper/warning tokens', async () => {
     const user = userEvent.setup();
-    mockWorkspaceState.mmrCheckpoint = null;
     const { container } = render(<RoyaltiesSolanaBlinks />);
 
-    // Inactive stepper buttons must not drop contrast via opacity-70
+    // Inactive stepper buttons keep full opacity and use text-on-surface-variant subtitles
     const stepperButtons = container.querySelectorAll('nav ol button');
     expect(stepperButtons.length).toBe(3);
     for (const btn of stepperButtons) {
       expect(btn.className).not.toContain('opacity-70');
     }
+    const step2Button = screen.getByRole('button', { name: /2\. Voucher/i });
+    expect(step2Button.innerHTML).not.toContain('text-outline');
+    expect(step2Button.innerHTML).toContain('text-on-surface-variant');
 
     // Advance to Step 2
     await user.click(screen.getByRole('button', { name: 'Sinfonia Criptográfica #014' }));
     await user.click(screen.getByRole('button', { name: 'Continuar para Voucher' }));
 
-    // Hidden file input is excluded from tab order and AT tree so focus moves directly to visible upload button
-    const hiddenFileInput = container.querySelector('#voucher-file-upload') as HTMLInputElement;
-    expect(hiddenFileInput).toBeTruthy();
-    expect(hiddenFileInput.getAttribute('tabindex')).toBe('-1');
-    expect(hiddenFileInput.getAttribute('aria-hidden')).toBe('true');
+    // FileDropzone wraps #voucher-file-upload in a focus-within label and places Colar outside the label
+    const dropzone = screen.getByTestId('voucher-dropzone');
+    const fileInput = dropzone.querySelector<HTMLInputElement>('#voucher-file-upload');
+    const dropzoneLabel = dropzone.querySelector('label[for="voucher-file-upload"]');
+    const pasteButton = screen.getByRole('button', { name: 'Colar' });
 
-    const visibleUploadButton = screen.getByRole('button', { name: 'Carregar JSON' });
-    expect(visibleUploadButton.className).toContain('focus-visible:ring-2');
-    const step3Button = screen.getByRole('button', { name: /3\. Revisar e Assinar/i });
-    step3Button.focus();
+    expect(fileInput).toBeTruthy();
+    expect(dropzoneLabel).toBeTruthy();
+    expect(dropzoneLabel?.className).toContain('focus-within:ring-2');
+    expect(dropzoneLabel?.contains(fileInput!)).toBe(true);
+    expect(dropzoneLabel?.contains(pasteButton)).toBe(false);
+    // No duplicate upload <button> inside the dropzone
+    expect(screen.queryByRole('button', { name: 'Carregar JSON' })).toBeNull();
+
+    // Tabbing from the file input moves directly to the Colar button
+    fileInput!.focus();
+    expect(document.activeElement).toBe(fileInput);
     await user.tab();
-    expect(document.activeElement).toBe(visibleUploadButton);
+    expect(document.activeElement).toBe(pasteButton);
 
-    // Verification status region announces updates politely and atomically
-    const statusBox = screen.getByTestId('voucher-verification-status');
-    expect(statusBox.getAttribute('role')).toBe('status');
-    expect(statusBox.getAttribute('aria-live')).toBe('polite');
-    expect(statusBox.getAttribute('aria-atomic')).toBe('true');
+    // Verification status box is a polite StatusBanner live region
+    const statusRegion = screen.getByTestId('voucher-verification-status');
+    expect(statusRegion.getAttribute('role')).toBe('status');
+    expect(statusRegion.getAttribute('aria-live')).toBe('polite');
+    expect(statusRegion.getAttribute('aria-atomic')).toBe('true');
 
-    // Unverified authority state uses text-solana-warning instead of raw text-amber-300
+    // Unverified authority uses text-solana-warning (not hardcoded text-amber-300)
+    cleanup();
+    mockWorkspaceState.mmrCheckpoint = null;
+    render(<RoyaltiesSolanaBlinks />);
+    await user.click(screen.getByRole('button', { name: 'Sinfonia Criptográfica #014' }));
+    await user.click(screen.getByRole('button', { name: 'Continuar para Voucher' }));
     fireEvent.paste(screen.getByTestId('voucher-dropzone'), {
       clipboardData: {
         getData: () =>
@@ -291,7 +305,8 @@ describe('RoyaltiesSolanaBlinks guided 3-step settlement stepper', () => {
           }),
       },
     });
-    expect(statusBox.innerHTML).toContain('text-solana-warning');
-    expect(statusBox.innerHTML).not.toContain('text-amber-300');
+    const unverifiedRow = screen.getByText(/Checkpoint ativo indisponível/i).closest('div');
+    expect(unverifiedRow?.className).toContain('text-solana-warning');
+    expect(unverifiedRow?.className).not.toContain('text-amber-300');
   });
 });
