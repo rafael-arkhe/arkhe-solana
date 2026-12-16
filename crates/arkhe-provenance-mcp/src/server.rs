@@ -6,10 +6,7 @@ use crate::{
     metering::{UsageEvent, UsageLedger, UsageLedgerPort},
     preflight::HttpPreflightClient,
     royalty::{RoyaltyStatusArgs, RoyaltyStore},
-    runtime_client::{
-        HttpRuntimeEvidenceClient, NoopRuntimeEvidenceClient, RuntimeCredentialProvider,
-        RuntimeEvidencePort,
-    },
+    runtime_client::{HttpRuntimeEvidenceClient, NoopRuntimeEvidenceClient, RuntimeEvidencePort},
     settlement::{
         parse_signer_keypair, BridgeRelayerConfig, DurableBridgeSettlementDispatcher,
         NoopSolanaSettlement, PgCrossChainReceiptStore, RpcSolanaSettlement, SolanaSettlementPort,
@@ -79,6 +76,12 @@ pub struct ArkheMcpConfig {
     /// Explicit Wormhole guardian quorum threshold (required to enable live Wormhole NTT relayer).
     pub wormhole_min_guardian_quorum: Option<usize>,
     pub runtime_url: Option<String>,
+    /// Token Bearer estático compartilhado (`ARKHE_API_TOKEN` com fallback para `ARKHE_RUNTIME_TOKEN`).
+    /// Nunca é registrado em logs.
+    ///
+    /// **Isolamento de rede obrigatório**: exige rede privada isolada (VPC/mesh/loopback)
+    /// até a adoção de tokens delegados compatíveis no `arkhe-runtime` ou mTLS ponta a ponta.
+    pub runtime_token: Option<String>,
     pub runtime_delegation_key: Option<String>,
     pub runtime_token_exchange_url: Option<String>,
 }
@@ -113,6 +116,10 @@ impl fmt::Debug for ArkheMcpConfig {
                 &self.wormhole_min_guardian_quorum,
             )
             .field("runtime_url", &self.runtime_url)
+            .field(
+                "runtime_token",
+                &self.runtime_token.as_ref().map(|_| "[REDACTED]"),
+            )
             .field(
                 "runtime_delegation_key",
                 &self.runtime_delegation_key.as_ref().map(|_| "[REDACTED]"),
@@ -194,8 +201,16 @@ impl ArkheMcpConfig {
             wormhole_trusted_emitters,
             wormhole_min_guardian_quorum,
             runtime_url: std::env::var("ARKHE_RUNTIME_URL").ok(),
-            runtime_delegation_key: std::env::var("ARKHE_RUNTIME_DELEGATION_KEY").ok(),
-            runtime_token_exchange_url: std::env::var("ARKHE_RUNTIME_TOKEN_EXCHANGE_URL").ok(),
+            runtime_token: std::env::var("ARKHE_API_TOKEN")
+                .ok()
+                .filter(|s| !s.trim().is_empty())
+                .or_else(|| {
+                    std::env::var("ARKHE_RUNTIME_TOKEN")
+                        .ok()
+                        .filter(|s| !s.trim().is_empty())
+                }),
+            runtime_delegation_key: None,
+            runtime_token_exchange_url: None,
         }
     }
 
@@ -291,26 +306,25 @@ impl ArkheMcp {
         )?);
         let receipt_store = Arc::new(PgCrossChainReceiptStore::new(pool.clone()));
 
+        // Cliente consolidado sobre `arkhe-runtime-client` usando token Bearer estático.
+        // Isolamento de rede obrigatório: o token estático compartilhado exige rede privada
+        // isolada até a adoção futura de tokens delegados no `arkhe-runtime` ou mTLS ponta a ponta.
         let runtime_evidence: Arc<dyn RuntimeEvidencePort> = match config.runtime_url.as_deref() {
             Some(runtime_url) if !runtime_url.trim().is_empty() => {
-                let credentials = if let Some(exchange_url) = config
-                    .runtime_token_exchange_url
+                let token = config
+                    .runtime_token
                     .as_deref()
-                    .filter(|s| !s.trim().is_empty())
-                {
-                    RuntimeCredentialProvider::token_exchange(exchange_url)?
-                } else if let Some(delegation_key) = config
-                    .runtime_delegation_key
-                    .as_deref()
-                    .filter(|s| !s.trim().is_empty())
-                {
-                    RuntimeCredentialProvider::signed_delegation(delegation_key.as_bytes())?
-                } else {
-                    anyhow::bail!(
-                        "ARKHE_RUNTIME_URL requires ARKHE_RUNTIME_TOKEN_EXCHANGE_URL or ARKHE_RUNTIME_DELEGATION_KEY; static ARKHE_RUNTIME_TOKEN is disallowed"
-                    );
-                };
-                Arc::new(HttpRuntimeEvidenceClient::new(runtime_url, credentials)?)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .ok_or_else(|| {
+                        anyhow::anyhow!(
+                            "ARKHE_RUNTIME_URL exige ARKHE_API_TOKEN ou ARKHE_RUNTIME_TOKEN configurado (fail-closed)"
+                        )
+                    })?;
+                Arc::new(HttpRuntimeEvidenceClient::with_static_token(
+                    runtime_url,
+                    token,
+                )?)
             }
             _ => Arc::new(NoopRuntimeEvidenceClient),
         };
