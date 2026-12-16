@@ -8,7 +8,6 @@ use async_trait::async_trait;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
-use std::time::Duration;
 use thiserror::Error;
 use uuid::Uuid;
 
@@ -116,178 +115,11 @@ impl RuntimeEvidencePort for UnconfiguredRuntimeEvidenceClient {
     }
 }
 
-/// Cliente HTTP para `GET /v1/evidence/{digest}` no `arkhe-runtime`.
-#[derive(Clone)]
-pub struct HttpRuntimeEvidenceClient {
-    base_url: String,
-    token: Option<String>,
-    client: reqwest::Client,
-}
-
-impl HttpRuntimeEvidenceClient {
-    /// Cria um novo cliente HTTP apontando para `base_url` com token Bearer opcional.
-    pub fn new(
-        base_url: impl Into<String>,
-        token: Option<String>,
-    ) -> Result<Self, RuntimeEvidenceError> {
-        let base_url = base_url.into().trim().trim_end_matches('/').to_string();
-        if base_url.is_empty() {
-            return Err(RuntimeEvidenceError::Unconfigured);
-        }
-        let token = token
-            .map(|t| t.trim().to_string())
-            .filter(|t| !t.is_empty());
-
-        let client = reqwest::Client::builder()
-            .timeout(Duration::from_secs(10))
-            .build()
-            .map_err(|err| RuntimeEvidenceError::Http(err.to_string()))?;
-
-        Ok(Self {
-            base_url,
-            token,
-            client,
-        })
-    }
-}
-
-#[async_trait]
-impl RuntimeEvidencePort for HttpRuntimeEvidenceClient {
-    async fn fetch_evidence(
-        &self,
-        digest: &str,
-    ) -> Result<RuntimeEvidenceEnvelope, RuntimeEvidenceError> {
-        let normalized = normalize_digest(digest)?;
-        let url = format!("{}/v1/evidence/{}", self.base_url, normalized);
-
-        let mut request = self.client.get(&url);
-        if let Some(token) = &self.token {
-            request = request.bearer_auth(token);
-        }
-
-        let response = request
-            .send()
-            .await
-            .map_err(|err| RuntimeEvidenceError::Http(err.to_string()))?;
-
-        let status = response.status();
-        if status == reqwest::StatusCode::NOT_FOUND {
-            return Err(RuntimeEvidenceError::NotFound(normalized));
-        }
-        if status == reqwest::StatusCode::UNAUTHORIZED || status == reqwest::StatusCode::FORBIDDEN {
-            return Err(RuntimeEvidenceError::Unauthorized);
-        }
-        if !status.is_success() {
-            let body = response.text().await.unwrap_or_default();
-            return Err(RuntimeEvidenceError::Http(format!(
-                "HTTP {}: {}",
-                status.as_u16(),
-                body
-            )));
-        }
-
-        let mut envelope: RuntimeEvidenceEnvelope = response
-            .json()
-            .await
-            .map_err(|err| RuntimeEvidenceError::Http(format!("JSON inválido: {err}")))?;
-
-        if envelope.record_hash.is_empty() {
-            envelope.record_hash = normalized;
-        }
-
-        Ok(envelope)
-    }
-
-    fn is_configured(&self) -> bool {
-        true
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use axum::{
-        extract::Path,
-        http::{HeaderMap, StatusCode},
-        routing::get,
-        Json, Router,
-    };
-    use serde_json::json;
-    use tokio::net::TcpListener;
 
     const SAMPLE_DIGEST: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
-
-    #[tokio::test]
-    async fn http_client_fetches_evidence_with_bearer_token() {
-        let app = Router::new().route(
-            "/v1/evidence/{digest}",
-            get(|headers: HeaderMap, Path(digest): Path<String>| async move {
-                let auth = headers
-                    .get(axum::http::header::AUTHORIZATION)
-                    .and_then(|v| v.to_str().ok());
-                if auth != Some("Bearer runtime-secret") {
-                    return (StatusCode::UNAUTHORIZED, Json(json!({"error": "unauthorized"})));
-                }
-                if digest != SAMPLE_DIGEST {
-                    return (StatusCode::NOT_FOUND, Json(json!({"error": "not_found"})));
-                }
-                (
-                    StatusCode::OK,
-                    Json(json!({
-                        "record_hash": digest,
-                        "formal_verdict": "OK",
-                        "merkle_root": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
-                    })),
-                )
-            }),
-        );
-
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let addr = listener.local_addr().unwrap();
-        tokio::spawn(async move {
-            let _ = axum::serve(listener, app).await;
-        });
-
-        let client = HttpRuntimeEvidenceClient::new(
-            format!("http://{addr}"),
-            Some("runtime-secret".to_string()),
-        )
-        .unwrap();
-        assert!(client.is_configured());
-
-        let env = client.fetch_evidence(SAMPLE_DIGEST).await.unwrap();
-        assert_eq!(env.record_hash, SAMPLE_DIGEST);
-        assert_eq!(env.formal_verdict.as_deref(), Some("OK"));
-
-        let missing = "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc";
-        assert!(matches!(
-            client.fetch_evidence(missing).await,
-            Err(RuntimeEvidenceError::NotFound(_))
-        ));
-    }
-
-    #[tokio::test]
-    async fn http_client_rejects_invalid_digest_and_unauthorized() {
-        let app = Router::new().route(
-            "/v1/evidence/{digest}",
-            get(|| async { (StatusCode::UNAUTHORIZED, Json(json!({"error": "denied"}))) }),
-        );
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let addr = listener.local_addr().unwrap();
-        tokio::spawn(async move {
-            let _ = axum::serve(listener, app).await;
-        });
-
-        let client = HttpRuntimeEvidenceClient::new(format!("http://{addr}"), None).unwrap();
-        assert!(matches!(
-            client.fetch_evidence("not-a-hex-digest").await,
-            Err(RuntimeEvidenceError::InvalidDigest(_))
-        ));
-        assert!(matches!(
-            client.fetch_evidence(SAMPLE_DIGEST).await,
-            Err(RuntimeEvidenceError::Unauthorized)
-        ));
-    }
 
     #[tokio::test]
     async fn unconfigured_client_fails_closed() {
