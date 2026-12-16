@@ -14,6 +14,31 @@ repos:
         entry: python3 scripts/check_pt_br_locale.py
         language: system
         pass_filenames: false
+      - id: cargo-workspace-ci-coverage
+        name: Cobertura de CI para membros do workspace Cargo
+        entry: python3 scripts/check_cargo_workspace_ci_coverage.py --repo-root .
+        language: system
+        pass_filenames: false
+      - id: docs-i18n-parity
+        name: Verificador de paridade i18n da documentação
+        entry: python3 scripts/check_docs_i18n_parity.py --mode strict
+        language: system
+        pass_filenames: false
+      - id: repo-hygiene
+        name: Verificador de higiene do repositório
+        entry: python3 tools/scripts/check_repo_hygiene.py
+        language: system
+        pass_filenames: false
+      - id: single-workspace-guard
+        name: Guarda de workspace Cargo único na raiz
+        entry: python3 tools/scripts/check_single_workspace.py --repo-root .
+        language: system
+        pass_filenames: false
+      - id: zero-byte-files
+        name: Verificador de arquivos com zero bytes
+        entry: python3 tools/scripts/check_zero_byte_files.py
+        language: system
+        pass_filenames: false
       - id: rustfmt
         name: rustfmt (workspace)
         entry: cargo fmt --all --check

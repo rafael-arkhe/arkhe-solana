@@ -105,6 +105,11 @@ Workflows de CI: job `ptbr-guard` em `.github/workflows/ptbr-governance.yml` (fi
 
 ```bash
 python3 scripts/check_pt_br_locale.py
+python3 scripts/check_cargo_workspace_ci_coverage.py --repo-root .
+python3 scripts/check_docs_i18n_parity.py --mode strict
+python3 tools/scripts/check_repo_hygiene.py
+python3 tools/scripts/check_single_workspace.py --repo-root .
+python3 tools/scripts/check_zero_byte_files.py
 node scripts/check-pt-br-localization.mjs
 
 # Formatação Prettier na raiz (tests/, frontend/, bridge/, sdk/)
