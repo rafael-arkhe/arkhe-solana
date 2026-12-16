@@ -5,8 +5,9 @@ use crate::runtime_client::{
     NoopRuntimeEvidenceClient, RuntimeEvidenceEnvelope, RuntimeEvidenceError, RuntimeEvidencePort,
 };
 use crate::settlement::{
-    BridgeDispatchSpec, NoopSettlementAnchor, NoopSolanaSettlement, PreparedSolanaAnchorTx,
-    SettlementAnchorPort, SettlementError, SolanaAnchorRequest, SolanaSettlementPort,
+    AnchorSettlementInput, AnchorSettlementOutcome, BridgeDispatchSpec, NoopSettlementAnchor,
+    NoopSolanaSettlement, PreparedSolanaAnchorTx, SettlementAnchorPort, SettlementError,
+    SolanaAnchorRequest, SolanaSettlementPort,
 };
 use chrono::Utc;
 use rust_decimal::Decimal;
@@ -53,13 +54,16 @@ pub struct VerifyProvenanceResponse {
     pub evidence_hash: String,
     pub content_hash: String,
     pub envelope_hash: Option<String>,
-    /// Always `false` during non-custodial unsigned transaction preparation.
+    /// `true` only when a live on-chain bridge settlement completed and returned a confirmed signature.
     pub onchain_write: bool,
-    /// Always `None` during non-custodial unsigned transaction preparation (no fabricated signatures).
+    /// Solana transaction signature from a completed on-chain bridge settlement, or `None` during non-custodial preparation.
     pub solana_tx_signature: Option<String>,
     /// Prepared unsigned Solana `anchor_record` transaction payload for caller signing.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unsigned_anchor_tx: Option<PreparedSolanaAnchorTx>,
+    /// Reconciled cross-chain bridge settlement outcome when a `bridge_settlement` spec was dispatched.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bridge_settlement: Option<AnchorSettlementOutcome>,
     #[serde(default)]
     pub runtime_evidence_digest: Option<String>,
     #[serde(default)]
@@ -237,27 +241,7 @@ impl ProvenanceService {
         }
 
         validate_request(&request)?;
-
-        // Fail closed on server-side cross-chain bridge dispatch requests before any
-        // external verification, state mutation, or metering.
-        if let Some(spec) = parse_optional_bridge_spec(&request.report)? {
-            let _ = self
-                .bridge_settlement
-                .anchor_and_dispatch(crate::settlement::AnchorSettlementInput {
-                    work_id: spec.work_id.clone(),
-                    content_hash: String::new(),
-                    evidence_hash: String::new(),
-                    idempotency_key: request.idempotency_key.clone(),
-                    bridge: Some(spec),
-                })
-                .await?;
-            return Err(ProvenanceError::Settlement(
-                SettlementError::BridgeDispatchUnsupported(
-                    "server-side cross-chain bridge dispatch is not supported in non-custodial mode"
-                        .into(),
-                ),
-            ));
-        }
+        let bridge_spec = parse_optional_bridge_spec(&request.report)?;
 
         let request_digest = request_digest(&request)?;
 
@@ -355,11 +339,32 @@ impl ProvenanceService {
             None
         };
 
+        let bridge_outcome = if verified.evidence.result == "PASS" {
+            if let Some(spec) = bridge_spec {
+                let outcome = self
+                    .bridge_settlement
+                    .anchor_and_dispatch(AnchorSettlementInput {
+                        work_id: spec.work_id.clone(),
+                        content_hash: verified.evidence.content_hash.clone(),
+                        evidence_hash: evidence_hash.clone(),
+                        idempotency_key: request.idempotency_key.clone(),
+                        bridge: Some(spec),
+                    })
+                    .await?;
+                Some(outcome)
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+
         let response = response_from_verified(
             request_id,
             evidence_hash.clone(),
             &verified,
             prepared_anchor.clone(),
+            bridge_outcome.clone(),
             runtime_evidence_verified
                 .as_ref()
                 .map(|(envelope, _)| envelope),
@@ -387,6 +392,39 @@ impl ProvenanceService {
                 "anchor_tx_prepared": false,
             }),
         };
+
+        if let Some(outcome) = &bridge_outcome {
+            if let Some(obj) = metadata.as_object_mut() {
+                obj.insert("phase".into(), serde_json::json!("B"));
+                obj.insert(
+                    "onchain_write".into(),
+                    serde_json::json!(outcome.onchain_write),
+                );
+                obj.insert(
+                    "solana_tx_count".into(),
+                    serde_json::json!(outcome.solana_tx_count),
+                );
+                if let Some(protocol) = outcome.bridge_protocol {
+                    obj.insert(
+                        "bridge_protocol".into(),
+                        serde_json::json!(protocol.as_db_str()),
+                    );
+                }
+                obj.insert(
+                    "bridge_tx_count".into(),
+                    serde_json::json!(outcome.bridge_tx_count),
+                );
+                if let Some(receipt_id) = &outcome.bridge_receipt_id {
+                    obj.insert("bridge_receipt_id".into(), serde_json::json!(receipt_id));
+                }
+                if !outcome.solana_tx_signatures.is_empty() {
+                    obj.insert(
+                        "solana_tx_signatures".into(),
+                        serde_json::json!(outcome.solana_tx_signatures),
+                    );
+                }
+            }
+        }
 
         if let Some((envelope, object_verified)) = &runtime_evidence_verified {
             if let Some(obj) = metadata.as_object_mut() {
@@ -516,8 +554,17 @@ fn response_from_verified(
     evidence_hash: String,
     verified: &VerifiedPreflight,
     unsigned_anchor_tx: Option<PreparedSolanaAnchorTx>,
+    bridge_settlement: Option<AnchorSettlementOutcome>,
     runtime_evidence: Option<&RuntimeEvidenceEnvelope>,
 ) -> VerifyProvenanceResponse {
+    let onchain_write = bridge_settlement
+        .as_ref()
+        .map(|outcome| outcome.onchain_write)
+        .unwrap_or(false);
+    let solana_tx_signature = bridge_settlement
+        .as_ref()
+        .and_then(|outcome| outcome.solana_tx_signatures.first().cloned());
+
     VerifyProvenanceResponse {
         request_id,
         result: verified.evidence.result.clone(),
@@ -525,9 +572,10 @@ fn response_from_verified(
         evidence_hash,
         content_hash: verified.evidence.content_hash.clone(),
         envelope_hash: verified.evidence.envelope_hash.clone(),
-        onchain_write: false,
-        solana_tx_signature: None,
+        onchain_write,
+        solana_tx_signature,
         unsigned_anchor_tx,
+        bridge_settlement,
         runtime_evidence_digest: runtime_evidence.map(|e| e.record_hash.clone()),
         runtime_evidence_kind: runtime_evidence.map(|e| e.kind.clone()),
     }
@@ -545,8 +593,8 @@ mod tests {
     use crate::preflight::{MockPreflightPort, PreflightCheck, PreflightEvidence};
     use crate::runtime_client::{MockRuntimeEvidencePort, RuntimeObjectRecord};
     use crate::settlement::{
-        BridgeSettlementDispatcher, MockSolanaSettlementPort, RoyaltyReceiptSource,
-        DEFAULT_SOLANA_PROGRAM_ID,
+        BridgeSettlementDispatcher, MockSettlementAnchorPort, MockSolanaSettlementPort,
+        RoyaltyReceiptSource, SettlementProtocol, DEFAULT_SOLANA_PROGRAM_ID,
     };
     use mockall::predicate;
 
@@ -771,11 +819,17 @@ mod tests {
         });
 
         let mut ledger = MockUsageLedgerPort::new();
-        ledger.expect_find_idempotency().times(0);
+        ledger
+            .expect_find_idempotency()
+            .times(1)
+            .returning(|_, _| Ok(None));
         ledger.expect_append().times(0);
 
         let mut preflight = MockPreflightPort::new();
-        preflight.expect_verify().times(0);
+        preflight
+            .expect_verify()
+            .times(1)
+            .returning(|_| Ok(verified_pass()));
 
         let dispatcher = Arc::new(BridgeSettlementDispatcher::new());
         let service = ProvenanceService::with_bridge_settlement(
@@ -797,12 +851,116 @@ mod tests {
             .is_empty());
     }
 
+    #[tokio::test]
+    async fn bridge_settlement_dispatches_after_preflight_pass_and_returns_persisted_receipt() {
+        for (protocol_str, expected_protocol, expected_receipt_id, expected_sig) in [
+            (
+                "circle_cctp",
+                SettlementProtocol::CircleCctp,
+                "cctp-receipt-001",
+                "5eykt4UsFv8P8NJdTREpY1vzqKqZKvdpKuc147dw2N9d",
+            ),
+            (
+                "wormhole_ntt",
+                SettlementProtocol::WormholeNtt,
+                "ntt-receipt-001",
+                "4vJ9JU1bJJE96FWSJKvHsmmFADCg4gpZQff4P3bkLKi",
+            ),
+        ] {
+            let mut req = request();
+            req.report = serde_json::json!({
+                "content_hash": "a".repeat(64),
+                "work_id": "work-bridge-live",
+                "bridge_settlement": {
+                    "protocol": protocol_str,
+                    "work_id": "work-bridge-live",
+                    "amount_minor_units": 2500000,
+                    "currency": "USDC",
+                    "source_chain_id": 0,
+                    "destination_chain_id": 5,
+                    "recipient": "So11111111111111111111111111111111111111112",
+                    "bridge_nonce": 9,
+                    "source_tx_hash": "0xabc123",
+                    "message_hash": "0x1111111111111111111111111111111111111111111111111111111111111111",
+                    "splits": [
+                        { "recipient": "creator-1", "bps": 10000 }
+                    ]
+                }
+            });
+
+            let receipt_id_for_ledger = expected_receipt_id.to_owned();
+            let mut ledger = MockUsageLedgerPort::new();
+            ledger
+                .expect_find_idempotency()
+                .times(1)
+                .returning(|_, _| Ok(None));
+            ledger
+                .expect_append()
+                .withf(move |event: &UsageEvent| {
+                    event.metadata["onchain_write"] == serde_json::json!(true)
+                        && event.metadata["solana_tx_count"] == serde_json::json!(1)
+                        && event.metadata["bridge_tx_count"] == serde_json::json!(1)
+                        && event.metadata["bridge_receipt_id"]
+                            == serde_json::json!(receipt_id_for_ledger)
+                })
+                .times(1)
+                .returning(|_| Ok(()));
+
+            let mut preflight = MockPreflightPort::new();
+            preflight
+                .expect_verify()
+                .times(1)
+                .returning(|_| Ok(verified_pass()));
+
+            let expected_outcome = AnchorSettlementOutcome {
+                onchain_write: true,
+                solana_tx_count: 1,
+                solana_tx_signatures: vec![expected_sig.to_owned()],
+                bridge_protocol: Some(expected_protocol),
+                bridge_tx_count: 1,
+                bridge_receipt_id: Some(expected_receipt_id.to_owned()),
+            };
+            let outcome_clone = expected_outcome.clone();
+            let mut dispatcher = MockSettlementAnchorPort::new();
+            dispatcher
+                .expect_anchor_and_dispatch()
+                .withf(|input: &AnchorSettlementInput| {
+                    input.work_id == "work-bridge-live"
+                        && input.content_hash == "a".repeat(64)
+                        && !input.evidence_hash.is_empty()
+                        && input.bridge.is_some()
+                })
+                .times(1)
+                .returning(move |_| Ok(outcome_clone.clone()));
+
+            let service = ProvenanceService::with_bridge_settlement(
+                Arc::new(ledger),
+                Arc::new(preflight),
+                Arc::new(dispatcher),
+                "phase-b-settlement-v1",
+                None,
+            );
+
+            let response = service.verify(&auth_tenant(), req).await.unwrap();
+            assert_eq!(response.result, "PASS");
+            assert!(response.onchain_write);
+            assert_eq!(response.solana_tx_signature.as_deref(), Some(expected_sig));
+            assert_eq!(response.bridge_settlement, Some(expected_outcome));
+        }
+    }
+
     #[test]
     fn evidence_hash_is_sha256_of_exact_raw_preflight_bytes() {
         let verified = verified_pass();
         let expected = sha256_hex(&verified.raw_response);
-        let response =
-            response_from_verified(Uuid::new_v4(), expected.clone(), &verified, None, None);
+        let response = response_from_verified(
+            Uuid::new_v4(),
+            expected.clone(),
+            &verified,
+            None,
+            None,
+            None,
+        );
         assert_eq!(response.evidence_hash, expected);
     }
 

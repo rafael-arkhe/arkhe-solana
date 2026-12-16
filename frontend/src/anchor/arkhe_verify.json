@@ -106,6 +106,30 @@
       ]
     },
     {
+      "name": "verifyMmrInclusion",
+      "accounts": [
+        {
+          "name": "checkpoint",
+          "isMut": false,
+          "isSigner": false
+        }
+      ],
+      "args": [
+        {
+          "name": "leaf",
+          "type": {
+            "array": ["u8", 32]
+          }
+        },
+        {
+          "name": "proof",
+          "type": {
+            "defined": "MmrInclusionProofArgs"
+          }
+        }
+      ]
+    },
+    {
       "name": "anchorRecord",
       "accounts": [
         {
@@ -196,6 +220,74 @@
         {
           "name": "expirySlot",
           "type": "u64"
+        }
+      ]
+    },
+    {
+      "name": "settleRoyaltyWithMmrProof",
+      "accounts": [
+        {
+          "name": "checkpoint",
+          "isMut": false,
+          "isSigner": false
+        },
+        {
+          "name": "work",
+          "isMut": false,
+          "isSigner": false
+        },
+        {
+          "name": "receipt",
+          "isMut": true,
+          "isSigner": false
+        },
+        {
+          "name": "payer",
+          "isMut": true,
+          "isSigner": true
+        },
+        {
+          "name": "recipient",
+          "isMut": true,
+          "isSigner": false
+        },
+        {
+          "name": "instructionsSysvar",
+          "isMut": false,
+          "isSigner": false
+        },
+        {
+          "name": "systemProgram",
+          "isMut": false,
+          "isSigner": false
+        }
+      ],
+      "args": [
+        {
+          "name": "recordHash",
+          "type": {
+            "array": ["u8", 32]
+          }
+        },
+        {
+          "name": "amount",
+          "type": "u64"
+        },
+        {
+          "name": "settlementId",
+          "type": {
+            "array": ["u8", 32]
+          }
+        },
+        {
+          "name": "expirySlot",
+          "type": "u64"
+        },
+        {
+          "name": "proof",
+          "type": {
+            "defined": "MmrInclusionProofArgs"
+          }
         }
       ]
     }
@@ -301,6 +393,48 @@
           {
             "name": "bump",
             "type": "u8"
+          }
+        ]
+      }
+    }
+  ],
+  "types": [
+    {
+      "name": "MmrInclusionProofArgs",
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "leafIndex",
+            "type": "u64"
+          },
+          {
+            "name": "totalLeaves",
+            "type": "u64"
+          },
+          {
+            "name": "siblings",
+            "type": {
+              "vec": {
+                "array": ["u8", 32]
+              }
+            }
+          },
+          {
+            "name": "leftPeaks",
+            "type": {
+              "vec": {
+                "array": ["u8", 32]
+              }
+            }
+          },
+          {
+            "name": "rightPeaks",
+            "type": {
+              "vec": {
+                "array": ["u8", 32]
+              }
+            }
           }
         ]
       }
@@ -459,6 +593,40 @@
           "index": false
         }
       ]
+    },
+    {
+      "name": "MmrInclusionVerifiedEvent",
+      "fields": [
+        {
+          "name": "leaf",
+          "type": {
+            "array": ["u8", 32]
+          },
+          "index": false
+        },
+        {
+          "name": "leafIndex",
+          "type": "u64",
+          "index": false
+        },
+        {
+          "name": "totalLeaves",
+          "type": "u64",
+          "index": false
+        },
+        {
+          "name": "root",
+          "type": {
+            "array": ["u8", 32]
+          },
+          "index": false
+        },
+        {
+          "name": "slot",
+          "type": "u64",
+          "index": false
+        }
+      ]
     }
   ],
   "errors": [
@@ -566,6 +734,41 @@
       "code": 6020,
       "name": "UnauthorizedRecipient",
       "msg": "O destinatário do royalty deve corresponder à autoridade registrada da obra."
+    },
+    {
+      "code": 6021,
+      "name": "MmrProofDepthExceeded",
+      "msg": "Profundidade ou número de picos da prova MMR excede o limite on-chain."
+    },
+    {
+      "code": 6022,
+      "name": "InvalidMmrProof",
+      "msg": "Prova de inclusão AKG-MMR-v2 inválida para a raiz ancorada no checkpoint."
+    },
+    {
+      "code": 6023,
+      "name": "MmrIndexOutOfBounds",
+      "msg": "Índice de folha MMR fora dos limites do checkpoint."
+    },
+    {
+      "code": 6024,
+      "name": "InvalidMmrProofShape",
+      "msg": "Formato ou comprimento inválido de prova de inclusão AKG-MMR-v2."
+    },
+    {
+      "code": 6025,
+      "name": "InvalidMmrProofDirection",
+      "msg": "Direção inválida na prova de inclusão AKG-MMR-v2."
+    },
+    {
+      "code": 6026,
+      "name": "InvalidMmrPeakIndex",
+      "msg": "Índice de pico inválido ou duplicado na prova de inclusão AKG-MMR-v2."
+    },
+    {
+      "code": 6027,
+      "name": "MmrRootMismatch",
+      "msg": "Raiz AKG-MMR-v2 recalculada não corresponde ao checkpoint on-chain."
     }
   ]
 }
