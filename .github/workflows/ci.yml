@@ -67,6 +67,39 @@ jobs:
     - name: Check format
       run: cargo fmt --all --check
 
+  frontend-build:
+    name: Frontend Build, Lint & Tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "22"
+      - name: Install frontend dependencies
+        working-directory: frontend
+        env:
+          NODE_AUTH_TOKEN: ""
+        run: npm ci
+      - name: Lint frontend with Biome
+        working-directory: frontend
+        run: npm run lint
+      - name: Build frontend (TypeScript & Vite)
+        working-directory: frontend
+        run: npm run build
+      - name: Run frontend unit tests (Vitest)
+        working-directory: frontend
+        run: npm test -- --run
+      - name: Verify CSS token import guardrail
+        working-directory: frontend
+        run: |
+          if grep -Eq '@import[[:space:]]+["'\'']@arkhe/ui/theme\.css["'\'']' src/index.css; then
+            echo "::error::frontend/src/index.css must not import @arkhe/ui/theme.css (conflicts with @arkhe/tokens/tailwind-v4.css)."
+            exit 1
+          fi
+
   anchor_verify:
     name: Anchor Program Build & Tests (arkhe-verify)
     runs-on: ubuntu-latest
@@ -169,13 +202,6 @@ jobs:
           NODE_AUTH_TOKEN: ""
         run: |
           yarn install --frozen-lockfile
-          npm run lint
-      - name: Lint and format-check frontend with Biome
-        working-directory: frontend
-        env:
-          NODE_AUTH_TOKEN: ""
-        run: |
-          npm ci
           npm run lint
       - name: Lint arkhe-preflight-verifier
         working-directory: arkhe-preflight-verifier
