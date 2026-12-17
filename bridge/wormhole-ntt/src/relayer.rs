@@ -1,6 +1,6 @@
 use crate::error::WormholeNttError;
 use crate::types::{deterministic_ntt_nonce, NttMode, NttSettlementReceipt, VerifiedVaa};
-use crate::vaa::{parse_and_verify_vaa_async, GuardianSetProvider};
+use crate::vaa::{normalize_bytes32_id, parse_and_verify_vaa_async, GuardianSetProvider};
 use async_trait::async_trait;
 use base64::Engine as _;
 use chrono::{DateTime, Utc};
@@ -32,12 +32,43 @@ pub trait VaaReplayStore: Send + Sync {
     async fn release(&self, vaa_hash: &str);
 }
 
-/// Configuration for the production Solana JSON-RPC Wormhole NTT adapter.
+/// Canonical Solana legacy transaction packet size limit (MTU-safe UDP datagram limit).
+pub const SOLANA_TX_PACKET_LIMIT_BYTES: usize = 1232;
+
+/// Canonical Anchor discriminator for the official Wormhole NTT Solana transceiver
+/// `receive_wormhole_message` instruction: `sha256("global:receive_wormhole_message")[..8]`.
+pub fn receive_wormhole_message_discriminator() -> [u8; 8] {
+    let digest = Sha256::digest(b"global:receive_wormhole_message");
+    let mut disc = [0u8; 8];
+    disc.copy_from_slice(&digest[..8]);
+    disc
+}
+
+/// Encodes the canonical Wormhole NTT Solana `receive_wormhole_message` instruction data.
+///
+/// The VAA payload is read on-chain from the verified Wormhole `PostedVaa` account passed in
+/// the instruction account metas, so instruction data consists solely of the 8-byte Anchor
+/// discriminator.
+pub fn encode_receive_wormhole_message_instruction() -> Vec<u8> {
+    receive_wormhole_message_discriminator().to_vec()
+}
+
+/// Configuration for the production Solana JSON-RPC Wormhole NTT adapter targeting
+/// the official Wormhole NTT Solana program (`receive_wormhole_message`) with an on-chain
+/// `PostedVaa` account and official NTT PDAs.
 #[derive(Debug, Clone)]
 pub struct SolanaNttRpcConfig {
     pub rpc_url: String,
     pub ntt_manager_program_id: String,
     pub wormhole_core_program_id: String,
+    pub wormhole_transceiver_program_id: String,
+    pub posted_vaa_account: String,
+    pub ntt_config_pda: String,
+    pub ntt_peer_pda: String,
+    pub transceiver_message_pda: String,
+    pub inbox_item_pda: String,
+    pub custody_account: String,
+    pub system_program_id: String,
     pub signer_secret_key: [u8; 32],
     pub commitment: String,
     pub confirmation_timeout: Duration,
@@ -45,16 +76,32 @@ pub struct SolanaNttRpcConfig {
 }
 
 impl SolanaNttRpcConfig {
+    #[allow(clippy::too_many_arguments)]
     pub fn new(
         rpc_url: impl Into<String>,
         ntt_manager_program_id: impl Into<String>,
         wormhole_core_program_id: impl Into<String>,
+        wormhole_transceiver_program_id: impl Into<String>,
+        posted_vaa_account: impl Into<String>,
+        ntt_config_pda: impl Into<String>,
+        ntt_peer_pda: impl Into<String>,
+        transceiver_message_pda: impl Into<String>,
+        inbox_item_pda: impl Into<String>,
+        custody_account: impl Into<String>,
         signer_secret_key: [u8; 32],
     ) -> Self {
         Self {
             rpc_url: rpc_url.into(),
             ntt_manager_program_id: ntt_manager_program_id.into(),
             wormhole_core_program_id: wormhole_core_program_id.into(),
+            wormhole_transceiver_program_id: wormhole_transceiver_program_id.into(),
+            posted_vaa_account: posted_vaa_account.into(),
+            ntt_config_pda: ntt_config_pda.into(),
+            ntt_peer_pda: ntt_peer_pda.into(),
+            transceiver_message_pda: transceiver_message_pda.into(),
+            inbox_item_pda: inbox_item_pda.into(),
+            custody_account: custody_account.into(),
+            system_program_id: "11111111111111111111111111111111".to_owned(),
             signer_secret_key,
             commitment: "confirmed".to_owned(),
             confirmation_timeout: Duration::from_secs(45),
@@ -64,12 +111,20 @@ impl SolanaNttRpcConfig {
 }
 
 /// Production Solana JSON-RPC adapter building, Ed25519-signing, submitting, and confirming
-/// Wormhole NTT inbound settlement instructions.
+/// canonical Wormhole NTT inbound `receive_wormhole_message` instructions.
 #[derive(Clone)]
 pub struct SolanaRpcNttPort {
     rpc_url: String,
     ntt_manager_program_id: [u8; 32],
     wormhole_core_program_id: [u8; 32],
+    wormhole_transceiver_program_id: [u8; 32],
+    posted_vaa_account: [u8; 32],
+    ntt_config_pda: [u8; 32],
+    ntt_peer_pda: [u8; 32],
+    transceiver_message_pda: [u8; 32],
+    inbox_item_pda: [u8; 32],
+    custody_account: [u8; 32],
+    system_program_id: [u8; 32],
     signing_key: SigningKey,
     commitment: String,
     confirmation_timeout: Duration,
@@ -87,6 +142,15 @@ impl SolanaRpcNttPort {
         }
         let ntt_manager_program_id = decode_pubkey(&config.ntt_manager_program_id)?;
         let wormhole_core_program_id = decode_pubkey(&config.wormhole_core_program_id)?;
+        let wormhole_transceiver_program_id =
+            decode_pubkey(&config.wormhole_transceiver_program_id)?;
+        let posted_vaa_account = decode_pubkey(&config.posted_vaa_account)?;
+        let ntt_config_pda = decode_pubkey(&config.ntt_config_pda)?;
+        let ntt_peer_pda = decode_pubkey(&config.ntt_peer_pda)?;
+        let transceiver_message_pda = decode_pubkey(&config.transceiver_message_pda)?;
+        let inbox_item_pda = decode_pubkey(&config.inbox_item_pda)?;
+        let custody_account = decode_pubkey(&config.custody_account)?;
+        let system_program_id = decode_pubkey(&config.system_program_id)?;
         let signing_key = SigningKey::from_bytes(&config.signer_secret_key);
         let http = Client::builder()
             .timeout(Duration::from_secs(30))
@@ -97,6 +161,14 @@ impl SolanaRpcNttPort {
             rpc_url,
             ntt_manager_program_id,
             wormhole_core_program_id,
+            wormhole_transceiver_program_id,
+            posted_vaa_account,
+            ntt_config_pda,
+            ntt_peer_pda,
+            transceiver_message_pda,
+            inbox_item_pda,
+            custody_account,
+            system_program_id,
             signing_key,
             commitment: config.commitment,
             confirmation_timeout: config.confirmation_timeout,
@@ -208,44 +280,13 @@ impl SolanaRpcNttPort {
     fn build_signed_ntt_tx(
         &self,
         vaa: &VerifiedVaa,
-        deterministic_nonce: &str,
+        _deterministic_nonce: &str,
         recent_blockhash: [u8; 32],
     ) -> Result<(Vec<u8>, String), WormholeNttError> {
         let payer_pubkey = self.signing_key.verifying_key().to_bytes();
         let recipient_pubkey = decode_pubkey(&vaa.payload.recipient)?;
 
-        let emitter_bytes = hex::decode(vaa.emitter_address.trim_start_matches("0x"))
-            .map_err(|e| WormholeNttError::MalformedVaa(format!("invalid emitter hex: {e}")))?;
-        let emitter_32: [u8; 32] = emitter_bytes.try_into().map_err(|_| {
-            WormholeNttError::MalformedVaa("emitter_address must be 32 bytes".into())
-        })?;
-
-        let vaa_hash_bytes = hex::decode(vaa.vaa_hash.trim_start_matches("0x"))
-            .map_err(|e| WormholeNttError::MalformedVaa(format!("invalid vaa_hash hex: {e}")))?;
-        let vaa_hash_32: [u8; 32] = vaa_hash_bytes
-            .try_into()
-            .map_err(|_| WormholeNttError::MalformedVaa("vaa_hash must be 32 bytes".into()))?;
-
-        let nonce_bytes = hex::decode(deterministic_nonce.trim_start_matches("0x"))
-            .map_err(|e| WormholeNttError::InvalidRequest(format!("invalid nonce hex: {e}")))?;
-        let nonce_32: [u8; 32] = nonce_bytes
-            .try_into()
-            .map_err(|_| WormholeNttError::InvalidRequest("nonce must be 32 bytes".into()))?;
-
-        // Anchor-style discriminator: sha256("global:redeem")[..8]
-        let discriminator = Sha256::digest(b"global:redeem");
-        let mut ix_data = Vec::with_capacity(8 + 2 + 32 + 8 + 32 + 8 + 1 + 32);
-        ix_data.extend_from_slice(&discriminator[..8]);
-        ix_data.extend_from_slice(&vaa.emitter_chain.to_le_bytes());
-        ix_data.extend_from_slice(&emitter_32);
-        ix_data.extend_from_slice(&vaa.sequence.to_le_bytes());
-        ix_data.extend_from_slice(&vaa_hash_32);
-        ix_data.extend_from_slice(&vaa.payload.amount_minor_units.to_le_bytes());
-        ix_data.push(match vaa.payload.mode {
-            NttMode::Locking => 0u8,
-            NttMode::Burning => 1u8,
-        });
-        ix_data.extend_from_slice(&nonce_32);
+        let ix_data = encode_receive_wormhole_message_instruction();
 
         let tx_bytes = build_legacy_signed_tx(
             &self.signing_key,
@@ -253,8 +294,16 @@ impl SolanaRpcNttPort {
             self.ntt_manager_program_id,
             &[
                 (payer_pubkey, true, true),
+                (self.ntt_config_pda, false, false),
+                (self.ntt_peer_pda, false, false),
+                (self.posted_vaa_account, false, false),
+                (self.transceiver_message_pda, false, true),
+                (self.inbox_item_pda, false, true),
+                (self.custody_account, false, true),
                 (recipient_pubkey, false, true),
+                (self.wormhole_transceiver_program_id, false, false),
                 (self.wormhole_core_program_id, false, false),
+                (self.system_program_id, false, false),
             ],
             &ix_data,
             recent_blockhash,
@@ -682,8 +731,10 @@ impl WormholeNttRelayer {
         )
         .await?;
 
-        if verified.payload.work_id != expected_work_id
-            || verified.payload.provenance_hash != expected_provenance_hash
+        let expected_work_bytes = normalize_bytes32_id(expected_work_id)?;
+        let expected_prov_bytes = normalize_bytes32_id(expected_provenance_hash)?;
+        if normalize_bytes32_id(&verified.payload.work_id)? != expected_work_bytes
+            || normalize_bytes32_id(&verified.payload.provenance_hash)? != expected_prov_bytes
         {
             return Err(WormholeNttError::ProvenanceMismatch {
                 expected_work_id: expected_work_id.to_owned(),
@@ -846,8 +897,15 @@ fn build_legacy_signed_tx(
     encode_compact_u16(ix_data.len(), &mut message)?;
     message.extend_from_slice(ix_data);
 
+    let serialized_len = 1 + 64 + message.len();
+    if serialized_len > SOLANA_TX_PACKET_LIMIT_BYTES {
+        return Err(WormholeNttError::SolanaDispatch(format!(
+            "serialized Solana legacy transaction ({serialized_len} bytes) exceeds packet limit ({SOLANA_TX_PACKET_LIMIT_BYTES} bytes)"
+        )));
+    }
+
     let signature = signing_key.sign(&message);
-    let mut tx = Vec::with_capacity(1 + 64 + message.len());
+    let mut tx = Vec::with_capacity(serialized_len);
     encode_compact_u16(1, &mut tx)?;
     tx.extend_from_slice(&signature.to_bytes());
     tx.extend_from_slice(&message);

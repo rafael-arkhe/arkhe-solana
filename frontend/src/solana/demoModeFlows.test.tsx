@@ -10,7 +10,11 @@ import { verifyAkgMmrV2InclusionProof } from '../mmr/verifier';
 import ProvenanceWormgraph from '../pages/ProvenanceWormgraph';
 import RoyaltiesSolanaBlinks from '../pages/RoyaltiesSolanaBlinks';
 import WorkRegistrationC2Pa from '../pages/WorkRegistrationC2Pa';
-import { DEMO_WORKSPACE_STORAGE_KEY, WORKSPACE_MODE_SESSION_KEY } from './demoWorkspace';
+import {
+  createInitialDemoState,
+  DEMO_WORKSPACE_STORAGE_KEY,
+  WORKSPACE_MODE_SESSION_KEY,
+} from './demoWorkspace';
 import {
   type SolanaWorkspaceContextValue,
   SolanaWorkspaceProvider,
@@ -22,7 +26,10 @@ const mockConnection = {
   getBalance: vi.fn().mockResolvedValue(0),
   getSignaturesForAddress: vi.fn().mockResolvedValue([]),
   getAccountInfo: vi.fn().mockResolvedValue(null),
+  getParsedTransaction: vi.fn().mockResolvedValue(null),
 };
+
+const mockSendTransaction = vi.fn();
 
 vi.mock('@solana/wallet-adapter-react', () => ({
   useConnection: () => ({
@@ -31,7 +38,7 @@ vi.mock('@solana/wallet-adapter-react', () => ({
   useWallet: () => ({
     connected: false,
     publicKey: null,
-    sendTransaction: vi.fn(),
+    sendTransaction: mockSendTransaction,
   }),
 }));
 
@@ -98,9 +105,10 @@ describe('Demo Offline end-to-end consumer flows under React 19 StrictMode', () 
     cleanup();
     window.localStorage.removeItem(DEMO_WORKSPACE_STORAGE_KEY);
     window.sessionStorage.removeItem(WORKSPACE_MODE_SESSION_KEY);
+    vi.clearAllMocks();
   });
 
-  it('registers a C2PA work in Demo Offline under StrictMode with synchronous signature, confirmation banner, and zero Explorer 404 links', async () => {
+  it('registers C2PA works on repeated submissions in Demo Offline under StrictMode with synchronous signatures, confirmation banners, localStorage persistence, and zero Explorer 404 links', async () => {
     const user = userEvent.setup();
     const { container } = render(<StrictDemoApp initialEntries={['/registration?mode=demo']} />);
 
@@ -117,27 +125,48 @@ describe('Demo Offline end-to-end consumer flows under React 19 StrictMode', () 
       expect(screen.getByText(/BLAKE3 calculado/i)).toBeTruthy();
     });
 
-    // Step 2: Fill metadata URI and submit
+    // Step 2: Fill metadata URI and submit twice consecutively under StrictMode
     const uriInput = screen.getByLabelText(/URI de Metadados/i);
     await user.type(uriInput, 'ipfs://bafybeistrictmodedemowork001');
-    await user.click(screen.getByRole('button', { name: /Registrar Obra Localmente \(Demo\)/i }));
+    const submitButton = screen.getByRole('button', {
+      name: /Registrar Obra Localmente \(Demo\)/i,
+    });
+    await user.click(submitButton);
 
-    // Confirmation StatusBanner must appear immediately with a non-empty Demo signature
+    let firstSig = '';
     await waitFor(() => {
-      expect(
-        screen.getByText(/Obra registrada localmente em Modo Demo! Referência:/i),
-      ).toBeTruthy();
+      const banner = screen.getByText(/Obra registrada localmente em Modo Demo! Referência:/i);
+      const sigCode = banner.querySelector('code');
+      expect(sigCode?.textContent?.trim()).toMatch(/^Demo[0-9a-f]{12}ArkheLocal/);
+      firstSig = sigCode?.textContent?.trim() ?? '';
     });
 
-    const banner = screen.getByText(/Obra registrada localmente em Modo Demo! Referência:/i);
-    const sigCode = banner.querySelector('code');
-    expect(sigCode?.textContent?.trim()).toMatch(/^Demo[0-9a-f]{12}ArkheLocal/);
-
-    // Still zero Solana Explorer links anywhere in Demo Offline
     expect(container.querySelectorAll('a[href*="explorer.solana.com"]').length).toBe(0);
+
+    await user.clear(uriInput);
+    await user.type(uriInput, 'ipfs://bafybeistrictmodedemowork002');
+    await user.click(submitButton);
+
+    let secondSig = '';
+    await waitFor(() => {
+      const banner = screen.getByText(/Obra registrada localmente em Modo Demo! Referência:/i);
+      const sigCode = banner.querySelector('code');
+      const sig = sigCode?.textContent?.trim() ?? '';
+      expect(sig).toMatch(/^Demo[0-9a-f]{12}ArkheLocal/);
+      expect(sig).not.toBe(firstSig);
+      secondSig = sig;
+    });
+
+    expect(container.querySelectorAll('a[href*="explorer.solana.com"]').length).toBe(0);
+
+    const persistedRaw = window.localStorage.getItem(DEMO_WORKSPACE_STORAGE_KEY);
+    expect(persistedRaw).toBeTruthy();
+    const persisted = JSON.parse(persistedRaw!) as { works: Array<{ signature: string }> };
+    expect(persisted.works.some((w) => w.signature === firstSig)).toBe(true);
+    expect(persisted.works.some((w) => w.signature === secondSig)).toBe(true);
   });
 
-  it('settles a royalty in Demo Offline under StrictMode and renders confirmation banner with synchronous signature', async () => {
+  it('settles royalties on repeated submissions in Demo Offline under StrictMode and renders confirmation banners with synchronous signatures', async () => {
     const user = userEvent.setup();
     const { container } = render(<StrictDemoApp initialEntries={['/royalties?mode=demo']} />);
 
@@ -151,18 +180,31 @@ describe('Demo Offline end-to-end consumer flows under React 19 StrictMode', () 
     await user.click(screen.getByRole('button', { name: /Continuar para Voucher/i }));
     await user.click(screen.getByRole('button', { name: /Continuar para Revisão/i }));
 
-    // Submit simulated royalty settlement
-    await user.click(screen.getByRole('button', { name: /Simular Liquidação Local \(Demo\)/i }));
+    // Submit simulated royalty settlement twice in a row
+    const submitButton = screen.getByRole('button', {
+      name: /Simular Liquidação Local \(Demo\)/i,
+    });
+    await user.click(submitButton);
 
+    let firstSig = '';
     await waitFor(() => {
-      expect(
-        screen.getByText(/Royalty simulado localmente em Modo Demo! Referência:/i),
-      ).toBeTruthy();
+      const banner = screen.getByText(/Royalty simulado localmente em Modo Demo! Referência:/i);
+      const sigCode = banner.querySelector('code');
+      expect(sigCode?.textContent?.trim()).toMatch(/^DemoRoyalty/);
+      firstSig = sigCode?.textContent?.trim() ?? '';
     });
 
-    const banner = screen.getByText(/Royalty simulado localmente em Modo Demo! Referência:/i);
-    const sigCode = banner.querySelector('code');
-    expect(sigCode?.textContent?.trim()).toMatch(/^DemoRoyalty/);
+    expect(container.querySelectorAll('a[href*="explorer.solana.com"]').length).toBe(0);
+
+    await user.click(submitButton);
+
+    await waitFor(() => {
+      const banner = screen.getByText(/Royalty simulado localmente em Modo Demo! Referência:/i);
+      const sigCode = banner.querySelector('code');
+      const sig = sigCode?.textContent?.trim() ?? '';
+      expect(sig).toMatch(/^DemoRoyalty/);
+      expect(sig).not.toBe(firstSig);
+    });
 
     expect(container.querySelectorAll('a[href*="explorer.solana.com"]').length).toBe(0);
   });
@@ -197,14 +239,16 @@ describe('Demo Offline end-to-end consumer flows under React 19 StrictMode', () 
     expect(onConfirmed).toHaveBeenCalledWith(result?.signature, result?.slot);
   });
 
-  it('generates and verifies real AKG-MMR-v2 proofs in ProvenanceWormgraph for seeded works, newly registered works, and after reset', async () => {
+  it('generates and verifies real AKG-MMR-v2 proofs in ProvenanceWormgraph for seeded works, ?sig= deep links, newly registered works, and after reset', async () => {
     const user = userEvent.setup();
+    const initialDemo = createInitialDemoState();
+    const firstDemoSig = initialDemo.works[0].signature;
     let latestCtx: SolanaWorkspaceContextValue | null = null;
     let navigateFn: ReturnType<typeof useNavigate> | null = null;
 
     const { container } = render(
       <StrictDemoApp
-        initialEntries={['/wormgraph?mode=demo']}
+        initialEntries={[`/wormgraph?sig=${encodeURIComponent(firstDemoSig)}&mode=demo`]}
         onContext={(ctx, nav) => {
           latestCtx = ctx;
           navigateFn = nav;
@@ -219,16 +263,9 @@ describe('Demo Offline end-to-end consumer flows under React 19 StrictMode', () 
       expect(latestCtx?.getDemoProofForWork(seeded.recordHashHex)).toBeTruthy();
     });
 
-    // Verify seeded work through ProvenanceWormgraph UI
+    // Selected work card from ?sig= renders local demo badge and zero explorer.solana.com links
     const seededWork = latestCtx!.works[0];
     expect(latestCtx!.getRecordExplorerUrl(seededWork)).toBeNull();
-
-    const quickSelectBtn = screen.getByRole('button', {
-      name: new RegExp(seededWork.signature.slice(0, 6)),
-    });
-    await user.click(quickSelectBtn);
-
-    // Must render local demo badge and zero explorer.solana.com links
     expect(screen.getByText('Simulado localmente (Demo)')).toBeTruthy();
     expect(container.querySelectorAll('a[href*="explorer.solana.com"]').length).toBe(0);
 

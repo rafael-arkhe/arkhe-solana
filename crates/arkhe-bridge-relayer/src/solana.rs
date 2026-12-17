@@ -11,6 +11,9 @@ use std::time::{Duration, Instant};
 /// Solana Compute Budget Program ID (`ComputeBudget111111111111111111111111111111`).
 pub const COMPUTE_BUDGET_PROGRAM_ID: &str = "ComputeBudget111111111111111111111111111111";
 
+/// Maximum serialized Solana legacy transaction packet size (IPv6 MTU minus headers).
+pub const SOLANA_TX_PACKET_LIMIT_BYTES: usize = 1232;
+
 /// 32-byte Solana public key wrapper with Base58 parsing and formatting.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct SolanaPubkey(pub [u8; 32]);
@@ -486,11 +489,18 @@ impl SolanaTxSubmitter {
             message.extend_from_slice(&ix.data);
         }
 
+        let serialized_tx_len = 1 + 64 + message.len();
+        if serialized_tx_len > SOLANA_TX_PACKET_LIMIT_BYTES {
+            return Err(BridgeRelayerError::SolanaEncoding(format!(
+                "serialized Solana legacy transaction size {serialized_tx_len} exceeds {SOLANA_TX_PACKET_LIMIT_BYTES}-byte packet limit"
+            )));
+        }
+
         let signature = self.payer_key.sign(&message);
         let sig_bytes = signature.to_bytes();
         let sig_b58 = bs58::encode(sig_bytes).into_string();
 
-        let mut tx = Vec::with_capacity(1 + 64 + message.len());
+        let mut tx = Vec::with_capacity(serialized_tx_len);
         encode_short_u16(&mut tx, 1)?;
         tx.extend_from_slice(&sig_bytes);
         tx.extend_from_slice(&message);

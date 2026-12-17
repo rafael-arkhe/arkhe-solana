@@ -131,6 +131,7 @@ export const SOLANA_APP_CATALOG = {
   'registration.successDemo': 'Obra registrada localmente em Modo Demo! Referência: ',
   'registration.successLive': 'Obra registrada com sucesso! Assinatura: ',
   'registration.localRecordBadge': 'Registro local (Demo)',
+  'registration.localSimulationBadge': 'Simulação local',
 
   // WormGraph page (/wormgraph)
   'wormgraph.title': 'Explorador de Proveniência e Verificação',
@@ -155,8 +156,19 @@ export const SOLANA_APP_CATALOG = {
   'wormgraph.verifyDemoProofReady':
     'Prova AKG-MMR-v2 local carregada automaticamente para esta obra no Modo Demo Offline.',
   'wormgraph.demoRecordBadge': 'Simulado localmente (Demo)',
+  'wormgraph.verifyProofLoadFileButton': 'Carregar arquivo .json',
+  'wormgraph.verifyProofFileReadError':
+    'Não foi possível ler o arquivo de prova .json selecionado.',
+  'wormgraph.verifyProofFileEmptyError': 'O arquivo de prova .json selecionado está vazio.',
+  'wormgraph.demoSampleButton': 'Carregar prova de exemplo',
+  'wormgraph.demoSampleLoading': 'Gerando exemplo...',
+  'wormgraph.demoSampleError': 'Não foi possível gerar a prova de exemplo AKG-MMR-v2 localmente.',
+  'wormgraph.demoSampleNoWorksError':
+    'Nenhuma obra disponível no Modo Demo Offline para gerar a prova de exemplo.',
   'wormgraph.verifyButton': 'Verificar Inclusão',
   'wormgraph.verifyingButton': 'Verificando...',
+  'wormgraph.localSimulationBadge': 'Simulação local (Demo)',
+  'wormgraph.demoProofError': 'Falha ao gerar a prova AKG-MMR-v2 local para a obra selecionada.',
 } as const;
 
 export const solanaI18n = createReactI18n(SOLANA_APP_CATALOG);
