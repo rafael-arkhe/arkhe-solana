@@ -296,7 +296,7 @@ impl PgBridgeOutboxWorker {
                     provenance_hash,
                     source_domain: spec.source_chain_id,
                     destination_domain: spec.destination_chain_id,
-                    cctp_nonce: spec.bridge_nonce,
+                    cctp_nonce: format!("0x{:064x}", spec.bridge_nonce),
                     source_tx_hash: source_tx_hash.clone(),
                     amount_minor_units: spec.amount_minor_units,
                     mint_recipient: spec.recipient.clone(),

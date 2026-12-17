@@ -565,9 +565,9 @@ export default function RoyaltiesSolanaBlinks() {
                       <span
                         className={`w-7 h-7 rounded-full border flex items-center justify-center shrink-0 text-xs font-semibold ${
                           isCompleted
-                            ? 'bg-secondary-fixed/15 border-secondary-fixed/40 text-secondary-fixed'
+                            ? 'bg-secondary-container border-secondary-fixed text-on-secondary-container'
                             : isActive
-                              ? 'bg-[#7c3aed]/20 border-[#7c3aed] text-primary'
+                              ? 'bg-primary border-primary text-on-primary'
                               : 'bg-surface-container-high border-outline-variant text-on-surface-variant'
                         }`}
                       >

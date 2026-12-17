@@ -1,12 +1,16 @@
 import { PublicKey } from '@solana/web3.js';
 import { describe, expect, it } from 'vitest';
+import { verifyAkgMmrV2InclusionProof } from '../mmr/verifier';
 import {
   appendDemoRoyaltyActivity,
   appendDemoWork,
+  buildDemoWorkMmrProof,
   buildUrlWithWorkspaceMode,
+  computeDemoMmrRootHex,
   createInitialDemoState,
   DEMO_AUTHORITY_ADDRESS,
   DEMO_WORKSPACE_STORAGE_KEY,
+  isLiveExplorerRecord,
   parseExplicitWorkspaceModeFromSearch,
   parseWorkspaceModeFromSearch,
   resolveWorkspaceMode,
@@ -111,5 +115,46 @@ describe('demoWorkspace isolated offline state', () => {
     expect(resolveWorkspaceMode('')).toBe('live');
     expect(resolveWorkspaceMode('?mode=demo')).toBe('demo');
     expect(resolveWorkspaceMode('?mode=live')).toBe('live');
+  });
+
+  it('gates Solana Explorer links via isLiveExplorerRecord for demo mode and demo records', () => {
+    expect(isLiveExplorerRecord(false, { isDemo: false })).toBe(true);
+    expect(isLiveExplorerRecord(false, {})).toBe(true);
+    expect(isLiveExplorerRecord(false, null)).toBe(true);
+    expect(isLiveExplorerRecord(true, { isDemo: false })).toBe(false);
+    expect(isLiveExplorerRecord(true, {})).toBe(false);
+    expect(isLiveExplorerRecord(false, { isDemo: true })).toBe(false);
+    expect(isLiveExplorerRecord(true, { isDemo: true })).toBe(false);
+  });
+
+  it('computes a real AKG-MMR-v2 root and verifiable inclusion proofs for initial and appended demo works', async () => {
+    const initial = createInitialDemoState(1_700_000_000_000);
+    const computedInitialRoot = await computeDemoMmrRootHex(initial.works);
+    expect(computedInitialRoot).toBe(initial.mmrRootHex);
+
+    const newLeafHash = 'ab'.repeat(32);
+    const { nextState: afterWork } = appendDemoWork(
+      initial,
+      {
+        recordHashHex: newLeafHash,
+        metadataUri: 'ipfs://bafybeidemo123',
+        title: 'Obra de Teste MMR',
+      },
+      1_700_000_100_000,
+    );
+
+    // appendDemoWork must never overwrite mmrRootHex with a raw leaf hash
+    expect(afterWork.mmrRootHex).not.toBe(newLeafHash);
+
+    for (const work of afterWork.works) {
+      const bundle = await buildDemoWorkMmrProof(afterWork.works, work);
+      expect(bundle).not.toBeNull();
+      const verified = await verifyAkgMmrV2InclusionProof({
+        leafHex: work.recordHashHex,
+        proofJson: bundle!.proofJson,
+        expectedRootHex: bundle!.rootHex,
+      });
+      expect(verified.valid).toBe(true);
+    }
   });
 });

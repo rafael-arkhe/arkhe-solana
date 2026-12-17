@@ -60,11 +60,18 @@ pub const ROYALTY_VOUCHER_MESSAGE_LEN: usize = 160;
 /// Maximum UTF-8 byte length for a `Work.metadata_uri` string (mirrors `arkhe-verify`).
 pub const MAX_METADATA_URI_LEN: usize = 200;
 
+/// Maximum Solana legacy transaction packet size (IPv6 MTU 1280 - 48 bytes header).
+pub const SOLANA_TX_PACKET_LIMIT_BYTES: usize = 1232;
+
 /// Maximum `AKG-MMR-v2` proof depth accepted on-chain by `arkhe-verify`.
 pub const MAX_MMR_PROOF_DEPTH: usize = 32;
 
 /// Maximum auxiliary peaks accepted on-chain by `arkhe-verify`.
 pub const MAX_MMR_PEAKS: usize = 32;
+
+/// Maximum combined `AKG-MMR-v2` proof hashes (`siblings + left_peaks + right_peaks`)
+/// that fit within a single 1232-byte Solana legacy transaction (`verify_mmr_inclusion`).
+pub const MAX_MMR_SINGLE_TX_HASHES: usize = 30;
 
 /// `AKG-MMR-v2` inclusion proof arguments matching `programs/arkhe-verify/src/lib.rs`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, BorshSerialize, BorshDeserialize)]
@@ -94,9 +101,16 @@ impl MmrInclusionProofArgs {
                 self.siblings.len()
             )));
         }
-        if self.left_peaks.len().saturating_add(self.right_peaks.len()) > MAX_MMR_PEAKS {
+        let aux_peaks = self.left_peaks.len().saturating_add(self.right_peaks.len());
+        if aux_peaks > MAX_MMR_PEAKS {
             return Err(SettlementError::InvalidBridgeSpec(format!(
                 "MMR auxiliary peaks exceed MAX_MMR_PEAKS ({MAX_MMR_PEAKS})"
+            )));
+        }
+        let total_hashes = self.siblings.len().saturating_add(aux_peaks);
+        if total_hashes > MAX_MMR_SINGLE_TX_HASHES {
+            return Err(SettlementError::InvalidBridgeSpec(format!(
+                "MMR proof contains {total_hashes} hashes, exceeding MAX_MMR_SINGLE_TX_HASHES ({MAX_MMR_SINGLE_TX_HASHES}) for a single {SOLANA_TX_PACKET_LIMIT_BYTES}-byte Solana transaction"
             )));
         }
         Ok(())
@@ -294,6 +308,28 @@ pub fn serialize_unsigned_legacy_transaction(message: &Message) -> Vec<u8> {
     out.resize(out.len() + num_sigs * 64, 0u8);
     out.extend_from_slice(&message_bytes);
     out
+}
+
+/// Validates that a compiled legacy Solana transaction fits within
+/// [`SOLANA_TX_PACKET_LIMIT_BYTES`] (1232 bytes), returning its serialized byte length.
+pub fn validate_solana_tx_packet_size(
+    instructions: &[Instruction],
+    payer: &Pubkey,
+    context: &str,
+    split_guidance: Option<&str>,
+) -> Result<usize, SettlementError> {
+    let message = Message::new(instructions, Some(payer));
+    let serialized = serialize_unsigned_legacy_transaction(&message);
+    let tx_len = serialized.len();
+    if tx_len > SOLANA_TX_PACKET_LIMIT_BYTES {
+        let guidance = split_guidance
+            .map(|hint| format!(" {hint}"))
+            .unwrap_or_default();
+        return Err(SettlementError::InvalidBridgeSpec(format!(
+            "{context} serialized transaction size ({tx_len} bytes) exceeds Solana packet limit of {SOLANA_TX_PACKET_LIMIT_BYTES} bytes.{guidance}"
+        )));
+    }
+    Ok(tx_len)
 }
 
 /// Deserializes a canonical Solana legacy transaction wire buffer into
@@ -805,11 +841,27 @@ pub fn build_verify_mmr_inclusion_instruction(
     data.extend_from_slice(&leaf);
     data.extend_from_slice(&proof_bytes);
 
-    Ok(Instruction {
+    let ix = Instruction {
         program_id: *program_id,
         accounts: vec![AccountMeta::new_readonly(checkpoint_pda, false)],
         data,
-    })
+    };
+
+    let primary_ref_payer = Pubkey::new_from_array([0xffu8; 32]);
+    let reference_payer = if *program_id != primary_ref_payer && checkpoint_pda != primary_ref_payer
+    {
+        primary_ref_payer
+    } else {
+        Pubkey::new_from_array([0xfeu8; 32])
+    };
+    validate_solana_tx_packet_size(
+        std::slice::from_ref(&ix),
+        &reference_payer,
+        "verify_mmr_inclusion",
+        None,
+    )?;
+
+    Ok(ix)
 }
 
 /// Builds an `arkhe_verify::settle_royalty_with_mmr_proof` Anchor instruction.
@@ -857,7 +909,7 @@ pub fn build_settle_royalty_with_mmr_proof_instruction(
     data.extend_from_slice(&expiry_slot.to_le_bytes());
     data.extend_from_slice(&proof_bytes);
 
-    Ok(Instruction {
+    let settle_ix = Instruction {
         program_id: *program_id,
         accounts: vec![
             AccountMeta::new_readonly(checkpoint_pda, false),
@@ -869,7 +921,22 @@ pub fn build_settle_royalty_with_mmr_proof_instruction(
             AccountMeta::new_readonly(SYSTEM_PROGRAM_ID, false),
         ],
         data,
-    })
+    };
+
+    let reference_ed25519_ix = build_ed25519_voucher_instruction(
+        &Pubkey::new_from_array([0xeeu8; 32]),
+        &[0u8; 64],
+        &[0u8; ROYALTY_VOUCHER_MESSAGE_LEN],
+    )?;
+    debug_assert_eq!(reference_ed25519_ix.data.len(), 272);
+    validate_solana_tx_packet_size(
+        &[reference_ed25519_ix, settle_ix.clone()],
+        payer,
+        "settle_royalty_with_mmr_proof",
+        Some("Split into 2 transactions: submit verify_mmr_inclusion first, then settle_royalty."),
+    )?;
+
+    Ok(settle_ix)
 }
 
 /// Strictly verifies an 8-byte Anchor account discriminator and Borsh-deserializes the account data.
@@ -994,6 +1061,13 @@ pub fn sign_and_serialize_legacy_transaction(
     tx_bytes.extend_from_slice(&sig_bytes);
     tx_bytes.extend_from_slice(&message_bytes);
 
+    if tx_bytes.len() > SOLANA_TX_PACKET_LIMIT_BYTES {
+        return Err(SettlementError::InvalidBridgeSpec(format!(
+            "serialized Solana legacy transaction ({} bytes) exceeds SOLANA_TX_PACKET_LIMIT_BYTES ({SOLANA_TX_PACKET_LIMIT_BYTES} bytes)",
+            tx_bytes.len()
+        )));
+    }
+
     let sig_base58 = bs58::encode(&sig_bytes).into_string();
     Ok((sig_base58, tx_bytes))
 }
@@ -1082,6 +1156,30 @@ impl std::fmt::Debug for RpcSolanaSettlement {
     }
 }
 
+/// Validates an `ARKHE_SOLANA_PROGRAM_ID` value fail-closed.
+///
+/// Rejects empty strings, invalid Base58 public keys, the native System Program
+/// (`11111111111111111111111111111111`), and synthetic placeholder addresses
+/// containing long repetitive `1` sequences (such as
+/// `ArkheVerify11111111111111111111111111111111`).
+pub fn validate_solana_program_id(raw: &str) -> Result<Pubkey, SettlementError> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err(SettlementError::InvalidConfig(
+            "ARKHE_SOLANA_PROGRAM_ID must not be empty".into(),
+        ));
+    }
+    let pubkey = Pubkey::from_str(trimmed).map_err(|e| {
+        SettlementError::InvalidConfig(format!("invalid ARKHE_SOLANA_PROGRAM_ID: {e}"))
+    })?;
+    if pubkey == system_program::ID || trimmed.contains("11111111") {
+        return Err(SettlementError::InvalidConfig(format!(
+            "ARKHE_SOLANA_PROGRAM_ID must not be a placeholder or system program address: {trimmed}"
+        )));
+    }
+    Ok(pubkey)
+}
+
 impl RpcSolanaSettlement {
     pub fn new(
         rpc_url: impl Into<String>,
@@ -1103,14 +1201,7 @@ impl RpcSolanaSettlement {
                 "ARKHE_SOLANA_RPC_URL must not be empty".into(),
             ));
         }
-        if program_id_raw.trim().is_empty() {
-            return Err(SettlementError::InvalidConfig(
-                "ARKHE_SOLANA_PROGRAM_ID must not be empty".into(),
-            ));
-        }
-        let program_id = Pubkey::from_str(program_id_raw.trim()).map_err(|e| {
-            SettlementError::InvalidConfig(format!("invalid ARKHE_SOLANA_PROGRAM_ID: {e}"))
-        })?;
+        let program_id = validate_solana_program_id(&program_id_raw)?;
         let client = Client::builder()
             .timeout(Duration::from_secs(15))
             .build()
@@ -1864,7 +1955,7 @@ impl SettlementNonceStore for PgSettlementNonceStore {
                 row.try_get::<Option<i32>, _>("destination_domain").ok()??,
             )
             .ok()?,
-            cctp_nonce: u64::try_from(row.try_get::<Option<i64>, _>("cctp_nonce").ok()??).ok()?,
+            cctp_nonce: row.try_get::<Option<String>, _>("cctp_nonce").ok()??,
             source_tx_hash: row.try_get::<Option<String>, _>("source_tx_hash").ok()??,
             message_hash: row.try_get::<Option<String>, _>("message_hash").ok()??,
             attestation_hex: row.try_get::<Option<String>, _>("attestation_hex").ok()??,
@@ -1920,8 +2011,6 @@ impl SettlementNonceStore for PgSettlementNonceStore {
             .map_err(|_| CctpError::InvalidRequest("destination_domain exceeds i32::MAX".into()))?;
         let amount = i64::try_from(receipt.amount_minor_units)
             .map_err(|_| CctpError::InvalidRequest("amount_minor_units exceeds i64::MAX".into()))?;
-        let cctp_nonce = i64::try_from(receipt.cctp_nonce)
-            .map_err(|_| CctpError::InvalidRequest("cctp_nonce exceeds i64::MAX".into()))?;
 
         let mut tx = self
             .pool
@@ -1952,7 +2041,7 @@ impl SettlementNonceStore for PgSettlementNonceStore {
         .bind(&receipt.provenance_hash)
         .bind(source_domain)
         .bind(destination_domain)
-        .bind(cctp_nonce)
+        .bind(&receipt.cctp_nonce)
         .bind(&receipt.source_tx_hash)
         .bind(&receipt.message_hash)
         .bind(&receipt.attestation_hex)
@@ -2611,7 +2700,33 @@ mod tests {
             DEFAULT_SOLANA_PROGRAM_ID,
             "85bCURXZaXqGuFG6iwAUVnjexm5FwNZwUj9odzUAJwaY"
         );
-        assert!(Pubkey::from_str(DEFAULT_SOLANA_PROGRAM_ID).is_ok());
+        assert!(validate_solana_program_id(DEFAULT_SOLANA_PROGRAM_ID).is_ok());
+    }
+
+    #[test]
+    fn validate_solana_program_id_rejects_placeholders_and_accepts_real_keys() {
+        assert_eq!(
+            validate_solana_program_id(DEFAULT_SOLANA_PROGRAM_ID).unwrap(),
+            Pubkey::from_str("85bCURXZaXqGuFG6iwAUVnjexm5FwNZwUj9odzUAJwaY").unwrap()
+        );
+
+        let custom_key = Pubkey::new_from_array([0x42; 32]).to_string();
+        assert!(validate_solana_program_id(&custom_key).is_ok());
+
+        for invalid in [
+            "",
+            "   ",
+            "not-base58-!!!",
+            "ArkheVerify11111111111111111111111111111111",
+            "11111111111111111111111111111111",
+            "FakeAnchor111111111111111111111111111111111",
+        ] {
+            let err = validate_solana_program_id(invalid).unwrap_err();
+            assert!(
+                matches!(err, SettlementError::InvalidConfig(_)),
+                "expected InvalidConfig for {invalid:?}, got {err:?}"
+            );
+        }
     }
 
     #[tokio::test]
@@ -3112,11 +3227,172 @@ mod tests {
         // Bounds check: depth > MAX_MMR_PROOF_DEPTH rejected
         let oversized = MmrInclusionProofArgs {
             siblings: vec![[0x11u8; 32]; MAX_MMR_PROOF_DEPTH + 1],
-            ..proof
+            ..proof.clone()
         };
         assert!(matches!(
             build_verify_mmr_inclusion_instruction(&program_id, record_hash, &oversized),
             Err(SettlementError::InvalidBridgeSpec(_))
+        ));
+
+        // Bounds check: combined hashes > MAX_MMR_SINGLE_TX_HASHES rejected
+        let combined_oversized = MmrInclusionProofArgs {
+            siblings: vec![[0x11u8; 32]; 16],
+            left_peaks: vec![[0x22u8; 32]; MAX_MMR_SINGLE_TX_HASHES - 15],
+            right_peaks: vec![],
+            ..proof
+        };
+        assert!(matches!(
+            build_verify_mmr_inclusion_instruction(&program_id, record_hash, &combined_oversized),
+            Err(SettlementError::InvalidBridgeSpec(_))
+        ));
+    }
+
+    #[test]
+    fn mmr_builders_and_legacy_serializer_enforce_1232_byte_packet_limit() {
+        let program_id = Pubkey::from_str(DEFAULT_SOLANA_PROGRAM_ID).unwrap();
+        let payer = Pubkey::new_from_array([1u8; 32]);
+        let recipient = Pubkey::new_from_array([2u8; 32]);
+        let record_hash = [0x55u8; 32];
+        let settlement_id = [0x88u8; 32];
+        let amount = 250_000_000u64;
+        let expiry_slot = 750_000u64;
+
+        let make_proof = |hash_count: usize| MmrInclusionProofArgs {
+            leaf_index: 0,
+            total_leaves: 1u64 << 31,
+            siblings: vec![[0x11u8; 32]; hash_count],
+            left_peaks: vec![],
+            right_peaks: vec![],
+        };
+
+        // verify_mmr_inclusion: 30 hashes fits in 1231 bytes (<= 1232); 31 hashes is rejected.
+        let verify_30 =
+            build_verify_mmr_inclusion_instruction(&program_id, record_hash, &make_proof(30))
+                .expect("30-hash verify_mmr_inclusion must fit within 1232 bytes");
+        let verify_30_len = validate_solana_tx_packet_size(
+            std::slice::from_ref(&verify_30),
+            &payer,
+            "verify_mmr_inclusion",
+            None,
+        )
+        .unwrap();
+        assert_eq!(verify_30_len, 1231);
+        assert!(verify_30_len <= SOLANA_TX_PACKET_LIMIT_BYTES);
+
+        let verify_31_err =
+            build_verify_mmr_inclusion_instruction(&program_id, record_hash, &make_proof(31))
+                .expect_err("31-hash verify_mmr_inclusion must be rejected");
+        assert!(matches!(
+            verify_31_err,
+            SettlementError::InvalidBridgeSpec(_)
+        ));
+
+        // settle_royalty_with_mmr_proof (distinct payer & recipient = 9 accounts):
+        // 13 hashes fits in 1209 bytes (<= 1232); 14 hashes (1241 bytes) and 15 hashes (1273 bytes)
+        // must fail closed with the serialized size and 2-transaction split guidance.
+        let settle_13 = build_settle_royalty_with_mmr_proof_instruction(
+            &program_id,
+            &payer,
+            &recipient,
+            record_hash,
+            amount,
+            settlement_id,
+            expiry_slot,
+            &make_proof(13),
+        )
+        .expect("13-hash settle_royalty_with_mmr_proof must fit within 1232 bytes");
+        let ed25519_ix = build_ed25519_voucher_instruction(
+            &Pubkey::new_from_array([0xeeu8; 32]),
+            &[0u8; 64],
+            &[0u8; ROYALTY_VOUCHER_MESSAGE_LEN],
+        )
+        .unwrap();
+        let settle_13_len = validate_solana_tx_packet_size(
+            &[ed25519_ix.clone(), settle_13],
+            &payer,
+            "settle_royalty_with_mmr_proof",
+            None,
+        )
+        .unwrap();
+        assert_eq!(settle_13_len, 1209);
+
+        for (hashes, expected_bytes) in [(14usize, "1241 bytes"), (15usize, "1273 bytes")] {
+            let err = build_settle_royalty_with_mmr_proof_instruction(
+                &program_id,
+                &payer,
+                &recipient,
+                record_hash,
+                amount,
+                settlement_id,
+                expiry_slot,
+                &make_proof(hashes),
+            )
+            .expect_err("oversized settle_royalty_with_mmr_proof must be rejected");
+            match err {
+                SettlementError::InvalidBridgeSpec(msg) => {
+                    assert!(
+                        msg.contains(expected_bytes),
+                        "expected serialized size {expected_bytes} in error: {msg}"
+                    );
+                    assert!(msg.contains("1232"), "expected 1232 limit in error: {msg}");
+                    assert!(
+                        msg.contains("verify_mmr_inclusion") && msg.contains("settle_royalty"),
+                        "expected 2-transaction split guidance in error: {msg}"
+                    );
+                }
+                other => panic!("expected InvalidBridgeSpec, got {other:?}"),
+            }
+        }
+
+        // When payer == recipient (8 accounts), 14 hashes fits (1209 bytes) and 15 hashes (1241 bytes) fails.
+        let settle_same_acct_14 = build_settle_royalty_with_mmr_proof_instruction(
+            &program_id,
+            &payer,
+            &payer,
+            record_hash,
+            amount,
+            settlement_id,
+            expiry_slot,
+            &make_proof(14),
+        )
+        .expect("14-hash settle with payer == recipient must fit in 1209 bytes");
+        assert_eq!(
+            validate_solana_tx_packet_size(
+                &[ed25519_ix, settle_same_acct_14],
+                &payer,
+                "settle_royalty_with_mmr_proof",
+                None,
+            )
+            .unwrap(),
+            1209
+        );
+        assert!(matches!(
+            build_settle_royalty_with_mmr_proof_instruction(
+                &program_id,
+                &payer,
+                &payer,
+                record_hash,
+                amount,
+                settlement_id,
+                expiry_slot,
+                &make_proof(15),
+            ),
+            Err(SettlementError::InvalidBridgeSpec(_))
+        ));
+
+        // Defensive check in sign_and_serialize_legacy_transaction rejects > 1232-byte packets.
+        let signing_key = SigningKey::from_bytes(&[7u8; 32]);
+        let oversized_ix = Instruction {
+            program_id,
+            accounts: vec![],
+            data: vec![0xabu8; SOLANA_TX_PACKET_LIMIT_BYTES],
+        };
+        let serialize_err =
+            sign_and_serialize_legacy_transaction(&[oversized_ix], &signing_key, Hash::default())
+                .expect_err("sign_and_serialize_legacy_transaction must reject > 1232-byte tx");
+        assert!(matches!(
+            serialize_err,
+            SettlementError::InvalidBridgeSpec(msg) if msg.contains("1232")
         ));
     }
 

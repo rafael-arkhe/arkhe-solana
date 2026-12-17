@@ -1,7 +1,8 @@
 use arkhe_bridge_relayer::{
-    BridgeProtocol, BridgeRelayerError, CctpSolanaConfig, NttSolanaConfig, PgBridgeReplayStore,
-    SolanaPubkey, SolanaSubmitterConfig, SolanaTxSubmitter, UnifiedBridgeRelayerService,
-    WormholeGuardianSyncProvider,
+    BridgeProtocol, BridgeRelayerError, CctpInstructionBuilder, CctpSolanaConfig,
+    NttInstructionBuilder, NttSolanaConfig, PgBridgeReplayStore, SolanaAccountMeta,
+    SolanaInstruction, SolanaPubkey, SolanaSubmitterConfig, SolanaTxSubmitter,
+    UnifiedBridgeRelayerService, WormholeGuardianSyncProvider, SOLANA_TX_PACKET_LIMIT_BYTES,
 };
 use async_trait::async_trait;
 use axum::extract::{Path, State};
@@ -10,7 +11,8 @@ use axum::{Json, Router};
 use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
 use base64::Engine;
 use circle_gateway::{
-    AttestationProvider, CctpBurnEvent, CctpDomain, CctpError, CircleAttestation,
+    encode_receive_message_instruction, receive_message_discriminator, AttestationProvider,
+    CctpBurnEvent, CctpDomain, CctpError, CircleAttestation,
 };
 use k256::ecdsa::SigningKey;
 use postgresql_embedded::{PostgreSQL, SettingsBuilder, VersionReq};
@@ -23,7 +25,8 @@ use std::time::Duration;
 use tokio::net::TcpListener;
 use tokio::sync::{Barrier, RwLock};
 use wormhole_ntt::{
-    guardian_address_from_signing_key, sign_vaa, GuardianSet, NttMode, NttRoyaltyPayload,
+    guardian_address_from_signing_key, parse_and_verify_vaa_async_at,
+    receive_wormhole_message_discriminator, sign_vaa, GuardianSet, NttMode, NttRoyaltyPayload,
     StaticGuardianSetProvider, VaaEnvelopeParams, WormholeChainId, WormholeNttError,
 };
 
@@ -234,16 +237,29 @@ fn deterministic_guardian_set(
 fn cctp_config() -> CctpSolanaConfig {
     CctpSolanaConfig {
         message_transmitter_program_id: SolanaPubkey([1u8; 32]),
-        token_messenger_minter_program_id: SolanaPubkey([2u8; 32]),
-        settlement_vault_pubkey: SolanaPubkey([3u8; 32]),
+        receive_message_accounts: vec![
+            SolanaAccountMeta::readonly(SolanaPubkey([2u8; 32]), false),
+            SolanaAccountMeta::readonly(SolanaPubkey([3u8; 32]), false),
+            SolanaAccountMeta::writable(SolanaPubkey([4u8; 32]), false),
+            SolanaAccountMeta::writable(SolanaPubkey([5u8; 32]), false),
+            SolanaAccountMeta::readonly(SolanaPubkey([6u8; 32]), false),
+            SolanaAccountMeta::readonly(SolanaPubkey([0u8; 32]), false),
+        ],
     }
 }
 
 fn ntt_config() -> NttSolanaConfig {
     NttSolanaConfig {
-        ntt_manager_program_id: SolanaPubkey([4u8; 32]),
-        wormhole_core_program_id: SolanaPubkey([5u8; 32]),
-        custody_vault_pubkey: SolanaPubkey([6u8; 32]),
+        ntt_manager_program_id: SolanaPubkey([14u8; 32]),
+        wormhole_core_program_id: SolanaPubkey([15u8; 32]),
+        wormhole_transceiver_program_id: SolanaPubkey([16u8; 32]),
+        posted_vaa_account: SolanaPubkey([17u8; 32]),
+        ntt_config_pda: SolanaPubkey([18u8; 32]),
+        ntt_peer_pda: SolanaPubkey([19u8; 32]),
+        transceiver_message_pda: SolanaPubkey([20u8; 32]),
+        inbox_item_pda: SolanaPubkey([21u8; 32]),
+        custody_vault_pubkey: SolanaPubkey([22u8; 32]),
+        system_program_id: SolanaPubkey([0u8; 32]),
     }
 }
 
@@ -263,7 +279,7 @@ fn sample_cctp_event(nonce: u64, work_id: &str) -> CctpBurnEvent {
         provenance_hash: "a".repeat(64),
         source_domain: CctpDomain::Ethereum.id(),
         destination_domain: CctpDomain::Solana.id(),
-        cctp_nonce: nonce,
+        cctp_nonce: format!("0x{:064x}", u128::from(u64::MAX) + u128::from(nonce)),
         source_tx_hash: format!("0x{}", "1".repeat(64)),
         amount_minor_units: 2_500_000,
         mint_recipient: SolanaPubkey([9u8; 32]).to_base58(),
@@ -1013,5 +1029,110 @@ async fn provenance_verify_outbox_to_relayer_daemon_and_cross_chain_receipts_e2e
 
     pool.close().await;
     pg.stop().await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn canonical_cctp_and_ntt_instruction_builders_and_packet_size_guard() -> anyhow::Result<()> {
+    let (rpc_url, rpc_state) = start_mock_solana_validator(0).await;
+    let submitter = fast_submitter(rpc_url, 55);
+    let payer = submitter.payer_pubkey();
+
+    // 1. Canonical Circle CCTP V2 receive_message instruction (no nonce_32 suffix, full accounts)
+    let cctp_builder = CctpInstructionBuilder::new(cctp_config())?;
+    let event = sample_cctp_event(42, "arkhe:work:parity-cctp");
+    let attestation_hex = format!("0x{}", "ab".repeat(65));
+    let attestation_bytes = hex::decode("ab".repeat(65))?;
+    let cctp_ix = cctp_builder.build_mint_and_settle_instruction(
+        payer,
+        &event,
+        &attestation_hex,
+        &"cc".repeat(32),
+    )?;
+    assert_eq!(cctp_ix.data[..8], receive_message_discriminator());
+    assert_eq!(
+        cctp_ix.data,
+        encode_receive_message_instruction(&event.message_bytes, &attestation_bytes)?
+    );
+    assert_eq!(
+        cctp_ix.accounts.len(),
+        1 + cctp_config().receive_message_accounts.len()
+    );
+
+    // 2. Canonical Wormhole NTT receive_wormhole_message instruction with PostedVaa & official PDAs
+    let (signing_keys, guardian_set) = deterministic_guardian_set(4, 77, 4);
+    let (vaa_bytes, _payload) = build_signed_vaa(4, &signing_keys, 3, 202, "arkhe:work:parity-ntt");
+    let verified = wormhole_ntt::parse_and_verify_vaa(
+        &vaa_bytes,
+        3,
+        &trusted_emitters(),
+        &StaticGuardianSetProvider::new([guardian_set.clone()]),
+    )?;
+    let ntt_builder = NttInstructionBuilder::new(ntt_config())?;
+    let ntt_ix =
+        ntt_builder.build_complete_settlement_instruction(payer, &verified, &"dd".repeat(32))?;
+    assert_eq!(ntt_ix.data, receive_wormhole_message_discriminator());
+    assert!(
+        ntt_ix
+            .accounts
+            .iter()
+            .any(|meta| meta.pubkey == ntt_config().posted_vaa_account),
+        "NTT instruction must include PostedVaa account"
+    );
+    assert_eq!(ntt_ix.accounts.len(), 11);
+
+    // 3. Expired GuardianSet fails closed with ExpiredGuardianSet (even via async provider)
+    let mut expired = guardian_set;
+    expired.expiration_time = Some(1_700_000_000);
+    let expired_provider = StaticGuardianSetProvider::new([expired]);
+    let expired_err = parse_and_verify_vaa_async_at(
+        &vaa_bytes,
+        3,
+        &trusted_emitters(),
+        &expired_provider,
+        1_700_000_500,
+    )
+    .await
+    .unwrap_err();
+    assert!(matches!(
+        expired_err,
+        WormholeNttError::ExpiredGuardianSet {
+            guardian_set_index: 4,
+            expiration_time: 1_700_000_000,
+            now_unix: 1_700_000_500
+        }
+    ));
+
+    // 4. Oversized (>1232 bytes) Solana legacy transaction is rejected locally before sendTransaction
+    let oversized_ix = SolanaInstruction {
+        program_id: SolanaPubkey([1u8; 32]),
+        accounts: vec![SolanaAccountMeta::writable(payer, true)],
+        data: vec![0xEEu8; SOLANA_TX_PACKET_LIMIT_BYTES],
+    };
+    let submit_err = submitter
+        .submit_instructions(vec![oversized_ix])
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(submit_err, BridgeRelayerError::SolanaEncoding(ref msg) if msg.contains("1232")),
+        "expected 1232-byte packet limit rejection, got {submit_err:?}"
+    );
+    assert_eq!(
+        rpc_state.send_calls.load(Ordering::SeqCst),
+        0,
+        "oversized transaction must be rejected locally before sendTransaction"
+    );
+
+    // 5. Valid canonical CCTP & NTT instructions submit and fit within 1232 bytes
+    let cctp_submitted = submitter.submit_instructions(vec![cctp_ix]).await?;
+    assert!(!cctp_submitted.signature.is_empty());
+    let ntt_submitted = submitter.submit_instructions(vec![ntt_ix]).await?;
+    assert!(!ntt_submitted.signature.is_empty());
+    assert_eq!(rpc_state.send_calls.load(Ordering::SeqCst), 2);
+    for tx_b64 in rpc_state.submitted_tx_b64.read().await.iter() {
+        let raw = BASE64_STANDARD.decode(tx_b64)?;
+        assert!(raw.len() <= SOLANA_TX_PACKET_LIMIT_BYTES);
+    }
+
     Ok(())
 }

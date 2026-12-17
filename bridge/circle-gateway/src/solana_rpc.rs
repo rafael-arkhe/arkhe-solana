@@ -14,6 +14,9 @@ use std::time::{Duration, Instant};
 pub const DEFAULT_SOLANA_CCTP_MESSAGE_TRANSMITTER_PROGRAM: &str =
     "CCTPmbSD7gX1bxKPAmg77w8oFzNFpaQiQUWD43TKaecd";
 
+/// Maximum serialized Solana legacy transaction packet size (IPv6 MTU minus headers).
+pub const SOLANA_TX_PACKET_LIMIT_BYTES: usize = 1232;
+
 /// Account metadata entry for a Solana instruction.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SolanaAccountMeta {
@@ -416,11 +419,19 @@ pub fn build_signed_legacy_transaction(
     encode_short_u16(instruction_data.len(), &mut message)?;
     message.extend_from_slice(instruction_data);
 
+    // Enforce Solana 1232-byte UDP packet limit before signing or dispatching.
+    let serialized_tx_len = 1 + 64 + message.len();
+    if serialized_tx_len > SOLANA_TX_PACKET_LIMIT_BYTES {
+        return Err(CctpError::SolanaDispatch(format!(
+            "serialized Solana legacy transaction size {serialized_tx_len} exceeds {SOLANA_TX_PACKET_LIMIT_BYTES}-byte packet limit"
+        )));
+    }
+
     // Sign message with payer Ed25519 key
     let signature = payer_key.sign(&message);
 
     // Serialize legacy Transaction: [shortvec(1), sig(64), message...]
-    let mut tx = Vec::with_capacity(1 + 64 + message.len());
+    let mut tx = Vec::with_capacity(serialized_tx_len);
     encode_short_u16(1, &mut tx)?;
     tx.extend_from_slice(&signature.to_bytes());
     tx.extend_from_slice(&message);

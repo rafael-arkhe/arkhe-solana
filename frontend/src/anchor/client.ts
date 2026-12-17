@@ -23,6 +23,7 @@ export const MAX_SPL_MEMO_BYTES = 800;
 export const SOLANA_TX_PACKET_LIMIT_BYTES = 1232;
 export const MAX_MMR_PROOF_DEPTH = 32;
 export const MAX_MMR_PEAKS = 32;
+export const MAX_MMR_SINGLE_TX_HASHES = 30;
 
 export interface ArkheMemoPayload {
   v: typeof ARKHE_MEMO_VERSION;
@@ -94,8 +95,74 @@ const WORK_SEED = new TextEncoder().encode('work');
 const RECEIPT_SEED = new TextEncoder().encode('receipt');
 const ROYALTY_VOUCHER_DOMAIN_BYTES = new TextEncoder().encode(ROYALTY_VOUCHER_DOMAIN);
 const MMR_ROOT_CHECKPOINT_BYTE_LEN = 121;
+const REFERENCE_TX_FEE_PAYER = new PublicKey(new Uint8Array(32).fill(0xff));
+const REFERENCE_TX_FALLBACK_FEE_PAYER = new PublicKey(new Uint8Array(32).fill(0xfe));
+const REFERENCE_TX_BLOCKHASH = '11111111111111111111111111111111';
 const textEncoder = new TextEncoder();
 const textDecoder = new TextDecoder('utf-8', { fatal: true });
+
+function compactU16ByteLength(value: number): number {
+  if (value < 0x80) return 1;
+  if (value < 0x4000) return 2;
+  return 3;
+}
+
+function selectReferenceFeePayer(transaction: Transaction): PublicKey {
+  const collides = transaction.instructions.some(
+    (ix) =>
+      ix.programId.equals(REFERENCE_TX_FEE_PAYER) ||
+      ix.keys.some((key) => key.pubkey.equals(REFERENCE_TX_FEE_PAYER)),
+  );
+  return collides ? REFERENCE_TX_FALLBACK_FEE_PAYER : REFERENCE_TX_FEE_PAYER;
+}
+
+/**
+ * Computes the exact serialized wire byte length of a legacy Solana transaction,
+ * applying deterministic reference `feePayer` and `recentBlockhash` when unset,
+ * and throws a pt-BR error if it exceeds `SOLANA_TX_PACKET_LIMIT_BYTES` (1232 bytes).
+ */
+export function assertSolanaTxPacketSize(
+  transaction: Transaction,
+  options: {
+    context: string;
+    fallbackFeePayer?: PublicKey;
+    splitGuidance?: string;
+  },
+): number {
+  const probeTx = new Transaction({
+    feePayer:
+      transaction.feePayer ?? options.fallbackFeePayer ?? selectReferenceFeePayer(transaction),
+    recentBlockhash: transaction.recentBlockhash ?? REFERENCE_TX_BLOCKHASH,
+  });
+  probeTx.add(...transaction.instructions);
+
+  const message = probeTx.compileMessage();
+  const sigCount = message.header.numRequiredSignatures;
+  let serializedBytes = compactU16ByteLength(sigCount) + sigCount * 64;
+  serializedBytes += 3; // Message header
+  serializedBytes +=
+    compactU16ByteLength(message.accountKeys.length) + message.accountKeys.length * 32;
+  serializedBytes += 32; // recentBlockhash
+  serializedBytes += compactU16ByteLength(message.instructions.length);
+
+  for (let i = 0; i < message.instructions.length; i++) {
+    const compiledIx = message.instructions[i];
+    const rawDataLen = probeTx.instructions[i]?.data.length ?? 0;
+    serializedBytes += 1; // programIdIndex
+    serializedBytes +=
+      compactU16ByteLength(compiledIx.accounts.length) + compiledIx.accounts.length;
+    serializedBytes += compactU16ByteLength(rawDataLen) + rawDataLen;
+  }
+
+  if (serializedBytes > SOLANA_TX_PACKET_LIMIT_BYTES) {
+    const guidance = options.splitGuidance ? ` ${options.splitGuidance}` : '';
+    throw new Error(
+      `A transação ${options.context} serializada tem ${serializedBytes} bytes e excede o limite de pacote Solana de ${SOLANA_TX_PACKET_LIMIT_BYTES} bytes.${guidance}`,
+    );
+  }
+
+  return serializedBytes;
+}
 
 /**
  * Converts camelCase IDL instruction names (e.g. `settleRoyalty`) to Anchor's
@@ -166,6 +233,12 @@ export function encodeMmrInclusionProofArgs(proof: MmrInclusionProofArgs): Uint8
   if (proof.leftPeaks.length + proof.rightPeaks.length > MAX_MMR_PEAKS) {
     throw new Error(
       `Número de picos auxiliares da prova MMR excede o limite on-chain de ${MAX_MMR_PEAKS}.`,
+    );
+  }
+  const totalHashes = proof.siblings.length + proof.leftPeaks.length + proof.rightPeaks.length;
+  if (totalHashes > MAX_MMR_SINGLE_TX_HASHES) {
+    throw new Error(
+      `A prova MMR possui ${totalHashes} hashes, excedendo o limite combinado de ${MAX_MMR_SINGLE_TX_HASHES} hashes por transação Solana (${SOLANA_TX_PACKET_LIMIT_BYTES} bytes).`,
     );
   }
 
@@ -870,6 +943,9 @@ export async function buildVerifyMmrInclusionTx(params: {
   });
 
   const transaction = new Transaction().add(instruction);
+  assertSolanaTxPacketSize(transaction, {
+    context: 'verifyMmrInclusion',
+  });
   return { transaction, checkpointPda, bump };
 }
 
@@ -963,6 +1039,12 @@ export async function buildSettleRoyaltyWithMmrProofTx(params: {
   });
 
   const transaction = new Transaction().add(ed25519Ix, settleIx);
+  assertSolanaTxPacketSize(transaction, {
+    context: 'settleRoyaltyWithMmrProof',
+    fallbackFeePayer: params.payer,
+    splitGuidance:
+      'Divida a operação em 2 transações separadas: execute verifyMmrInclusion primeiro e settleRoyalty em seguida.',
+  });
   return {
     transaction,
     checkpointPda,

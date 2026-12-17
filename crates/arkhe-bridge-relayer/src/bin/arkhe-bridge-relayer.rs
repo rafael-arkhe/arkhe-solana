@@ -1,7 +1,8 @@
 use arkhe_bridge_relayer::{
     BridgeRelayerError, CctpSolanaConfig, NttSolanaConfig, OutboxWorkerConfig,
-    PgBridgeOutboxWorker, PgBridgeReplayStore, SolanaPubkey, SolanaSubmitterConfig,
-    SolanaTxSubmitter, UnifiedBridgeRelayerService, WormholeGuardianSyncProvider,
+    PgBridgeOutboxWorker, PgBridgeReplayStore, SolanaAccountMeta, SolanaPubkey,
+    SolanaSubmitterConfig, SolanaTxSubmitter, UnifiedBridgeRelayerService,
+    WormholeGuardianSyncProvider,
 };
 use circle_gateway::CircleIrisClient;
 use ed25519_dalek::SigningKey;
@@ -30,6 +31,58 @@ fn require_env(name: &str) -> Result<String, BridgeRelayerError> {
 fn require_pubkey_env(name: &str) -> Result<SolanaPubkey, BridgeRelayerError> {
     let raw = require_env(name)?;
     SolanaPubkey::from_base58(&raw)
+}
+
+fn optional_pubkey_env(
+    name: &str,
+    default: SolanaPubkey,
+) -> Result<SolanaPubkey, BridgeRelayerError> {
+    match env::var(name)
+        .ok()
+        .map(|v| v.trim().to_owned())
+        .filter(|v| !v.is_empty())
+    {
+        Some(raw) => SolanaPubkey::from_base58(&raw),
+        None => Ok(default),
+    }
+}
+
+fn parse_account_metas(raw: &str) -> Result<Vec<SolanaAccountMeta>, BridgeRelayerError> {
+    let mut accounts = Vec::new();
+    for entry in raw.split(',').map(str::trim).filter(|s| !s.is_empty()) {
+        let mut parts = entry.split(':').map(str::trim);
+        let pubkey_str = parts.next().unwrap_or_default();
+        let pubkey = SolanaPubkey::from_base58(pubkey_str)?;
+        let mut is_writable = false;
+        let mut is_signer = false;
+        for flag in parts {
+            match flag.to_ascii_lowercase().as_str() {
+                "" | "r" | "ro" | "readonly" => {}
+                "w" | "rw" | "writable" => is_writable = true,
+                "s" | "signer" => is_signer = true,
+                "ws" | "sw" => {
+                    is_writable = true;
+                    is_signer = true;
+                }
+                other => {
+                    return Err(BridgeRelayerError::InvalidConfig(format!(
+                        "invalid account meta flag '{other}' in CCTP_RECEIVE_MESSAGE_ACCOUNTS"
+                    )));
+                }
+            }
+        }
+        accounts.push(if is_writable {
+            SolanaAccountMeta::writable(pubkey, is_signer)
+        } else {
+            SolanaAccountMeta::readonly(pubkey, is_signer)
+        });
+    }
+    if accounts.is_empty() {
+        return Err(BridgeRelayerError::InvalidConfig(
+            "CCTP_RECEIVE_MESSAGE_ACCOUNTS must contain at least one account".into(),
+        ));
+    }
+    Ok(accounts)
 }
 
 fn parse_signing_key(raw: &str) -> Result<SigningKey, BridgeRelayerError> {
@@ -137,14 +190,25 @@ async fn run() -> Result<(), BridgeRelayerError> {
 
     let cctp_config = CctpSolanaConfig {
         message_transmitter_program_id: require_pubkey_env("CCTP_MESSAGE_TRANSMITTER_PROGRAM_ID")?,
-        token_messenger_minter_program_id: require_pubkey_env("CCTP_TOKEN_MESSENGER_PROGRAM_ID")?,
-        settlement_vault_pubkey: require_pubkey_env("CCTP_SETTLEMENT_VAULT")?,
+        receive_message_accounts: parse_account_metas(&require_env(
+            "CCTP_RECEIVE_MESSAGE_ACCOUNTS",
+        )?)?,
     };
 
     let ntt_config = NttSolanaConfig {
         ntt_manager_program_id: require_pubkey_env("WORMHOLE_NTT_MANAGER_PROGRAM_ID")?,
         wormhole_core_program_id: require_pubkey_env("WORMHOLE_CORE_PROGRAM_ID")?,
+        wormhole_transceiver_program_id: require_pubkey_env("WORMHOLE_TRANSCEIVER_PROGRAM_ID")?,
+        posted_vaa_account: require_pubkey_env("WORMHOLE_POSTED_VAA_ACCOUNT")?,
+        ntt_config_pda: require_pubkey_env("WORMHOLE_NTT_CONFIG_PDA")?,
+        ntt_peer_pda: require_pubkey_env("WORMHOLE_NTT_PEER_PDA")?,
+        transceiver_message_pda: require_pubkey_env("WORMHOLE_TRANSCEIVER_MESSAGE_PDA")?,
+        inbox_item_pda: require_pubkey_env("WORMHOLE_INBOX_ITEM_PDA")?,
         custody_vault_pubkey: require_pubkey_env("WORMHOLE_CUSTODY_VAULT")?,
+        system_program_id: optional_pubkey_env(
+            "SOLANA_SYSTEM_PROGRAM_ID",
+            SolanaPubkey([0u8; 32]),
+        )?,
     };
 
     let trusted_emitters_raw = env::var("WORMHOLE_TRUSTED_EMITTERS").unwrap_or_default();

@@ -12,6 +12,7 @@ import { DEFAULT_ARKHE_PROGRAM_ID, SPL_MEMO_PROGRAM_ID } from '../solana/config'
 import { formatIdlType, IDL } from './arkhe_verify';
 import {
   ARKHE_MEMO_VERSION,
+  assertSolanaTxPacketSize,
   buildAnchorRecordTx,
   buildPostMmrRootTx,
   buildSettlementVoucherMessage,
@@ -32,12 +33,14 @@ import {
   formatSolanaError,
   MAX_METADATA_URI_BYTES,
   MAX_MMR_PROOF_DEPTH,
+  MAX_MMR_SINGLE_TX_HASHES,
   MAX_SPL_MEMO_BYTES,
   MAX_WORK_METADATA_URI_BYTES,
   type MmrInclusionProofArgs,
   parseArkheMemoPayload,
   ROYALTY_VOUCHER_DOMAIN,
   ROYALTY_VOUCHER_MESSAGE_BYTES,
+  SOLANA_TX_PACKET_LIMIT_BYTES,
   toSnakeCase,
 } from './client';
 
@@ -484,6 +487,123 @@ describe('arkhe_verify SPL Memo & minimal Anchor client', () => {
         programId: TEST_PROGRAM_ID,
       }),
     ).rejects.toThrow(/excede o limite/);
+  });
+
+  it('enforces the 1232-byte Solana packet guard and MAX_MMR_SINGLE_TX_HASHES cap on MMR builders', async () => {
+    const authority = Keypair.generate().publicKey;
+    const payer = Keypair.generate().publicKey;
+    const recipient = Keypair.generate().publicKey;
+    const recordHash = new Uint8Array(32).fill(0x55);
+    const settlementId = new Uint8Array(32).fill(0x88);
+    const signature = new Uint8Array(64).fill(0x99);
+    const amountLamports = 250_000_000n;
+    const expirySlot = 750_000n;
+    const hash32 = new Uint8Array(32).fill(0x11);
+
+    const makeProof = (hashCount: number) => ({
+      leafIndex: 0n,
+      totalLeaves: 1n << 31n,
+      siblings: Array.from({ length: hashCount }, () => hash32),
+      leftPeaks: [] as Uint8Array[],
+      rightPeaks: [] as Uint8Array[],
+    });
+
+    // Combined hashes > MAX_MMR_SINGLE_TX_HASHES rejected even when siblings and peaks < 32 individually
+    expect(() =>
+      encodeMmrInclusionProofArgs({
+        leafIndex: 0n,
+        totalLeaves: 1n << 31n,
+        siblings: Array.from({ length: 16 }, () => hash32),
+        leftPeaks: Array.from({ length: MAX_MMR_SINGLE_TX_HASHES - 15 }, () => hash32),
+        rightPeaks: [],
+      }),
+    ).toThrow(/excedendo o limite combinado de 30 hashes/);
+
+    // verifyMmrInclusion: 30 hashes fits in 1231 bytes (<= 1232); 31 hashes is rejected
+    const { transaction: verifyTx30 } = await buildVerifyMmrInclusionTx({
+      leaf: recordHash,
+      proof: makeProof(MAX_MMR_SINGLE_TX_HASHES),
+      programId: TEST_PROGRAM_ID,
+    });
+    const verify30Bytes = assertSolanaTxPacketSize(verifyTx30, {
+      context: 'verifyMmrInclusion',
+    });
+    expect(verify30Bytes).toBe(1231);
+    expect(verify30Bytes).toBeLessThanOrEqual(SOLANA_TX_PACKET_LIMIT_BYTES);
+
+    await expect(
+      buildVerifyMmrInclusionTx({
+        leaf: recordHash,
+        proof: makeProof(MAX_MMR_SINGLE_TX_HASHES + 1),
+        programId: TEST_PROGRAM_ID,
+      }),
+    ).rejects.toThrow(/1232 bytes/);
+
+    // settleRoyaltyWithMmrProof (distinct payer & recipient): 13 hashes fits (1209 bytes);
+    // 14 hashes (1241 bytes) and 15 hashes (1273 bytes) fail closed in pt-BR with 2-tx split guidance
+    const { transaction: settleTx13 } = await buildSettleRoyaltyWithMmrProofTx({
+      recordHash,
+      payer,
+      recipient,
+      amountLamports,
+      voucher: { authority, settlementId, expirySlot, signature },
+      proof: makeProof(13),
+      programId: TEST_PROGRAM_ID,
+    });
+    const settle13Bytes = assertSolanaTxPacketSize(settleTx13, {
+      context: 'settleRoyaltyWithMmrProof',
+      fallbackFeePayer: payer,
+    });
+    expect(settle13Bytes).toBe(1209);
+    expect(settle13Bytes).toBeLessThanOrEqual(SOLANA_TX_PACKET_LIMIT_BYTES);
+
+    for (const [hashCount, expectedBytes] of [
+      [14, '1241 bytes'],
+      [15, '1273 bytes'],
+    ] as const) {
+      await expect(
+        buildSettleRoyaltyWithMmrProofTx({
+          recordHash,
+          payer,
+          recipient,
+          amountLamports,
+          voucher: { authority, settlementId, expirySlot, signature },
+          proof: makeProof(hashCount),
+          programId: TEST_PROGRAM_ID,
+        }),
+      ).rejects.toThrow(
+        new RegExp(`${expectedBytes}.*1232 bytes.*verifyMmrInclusion.*settleRoyalty`),
+      );
+    }
+
+    // When payer === recipient (8 accounts), 14 hashes fits (1209 bytes) and 15 hashes (1241 bytes) fails
+    const { transaction: settleSameAcct14 } = await buildSettleRoyaltyWithMmrProofTx({
+      recordHash,
+      payer,
+      recipient: payer,
+      amountLamports,
+      voucher: { authority, settlementId, expirySlot, signature },
+      proof: makeProof(14),
+      programId: TEST_PROGRAM_ID,
+    });
+    expect(
+      assertSolanaTxPacketSize(settleSameAcct14, {
+        context: 'settleRoyaltyWithMmrProof',
+        fallbackFeePayer: payer,
+      }),
+    ).toBe(1209);
+
+    await expect(
+      buildSettleRoyaltyWithMmrProofTx({
+        recordHash,
+        payer,
+        recipient: payer,
+        amountLamports,
+        voucher: { authority, settlementId, expirySlot, signature },
+        proof: makeProof(15),
+        programId: TEST_PROGRAM_ID,
+      }),
+    ).rejects.toThrow(/1241 bytes.*1232 bytes.*verifyMmrInclusion.*settleRoyalty/);
   });
 
   it('formats user rejection and RPC timeout errors clearly in pt-BR', () => {
