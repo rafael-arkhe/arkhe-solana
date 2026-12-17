@@ -767,8 +767,8 @@ impl WormholeNttRelayer {
                 let receipt = NttSettlementReceipt {
                     deterministic_nonce,
                     vaa_hash: verified.vaa_hash,
-                    work_id: verified.payload.work_id,
-                    provenance_hash: verified.payload.provenance_hash,
+                    work_id: expected_work_id.to_owned(),
+                    provenance_hash: expected_provenance_hash.to_owned(),
                     emitter_chain: verified.emitter_chain,
                     emitter_address: verified.emitter_address,
                     sequence: verified.sequence,
