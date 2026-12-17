@@ -5,6 +5,7 @@ import {
   ARKHE_MEMO_VERSION,
   type MmrRootCheckpointAccount,
 } from '../anchor/client';
+import { generateAkgMmrV2RootAndProof } from '../mmr/verifier';
 import { hexToBytes } from './config';
 
 export type WorkspaceMode = 'live' | 'demo';
@@ -78,6 +79,89 @@ export interface WorkspaceWorkRecord extends AnchoredMemoRecord {
   title?: string;
   royaltyPercent?: number;
   isDemo?: boolean;
+}
+
+export interface DemoWorkMmrProofBundle {
+  rootHex: string;
+  proofJson: string;
+  leafIndex: number;
+  totalLeaves: number;
+}
+
+/**
+ * Returns true only when an external Solana Explorer link should be rendered
+ * (i.e. Live workspace mode and a non-demo record).
+ */
+export function isLiveExplorerRecord(
+  isDemo: boolean,
+  record?: { isDemo?: boolean } | null,
+): boolean {
+  return !isDemo && !record?.isDemo;
+}
+
+/**
+ * Returns demo work leaf hashes in chronological (oldest-to-newest) append order
+ * for deterministic `AKG-MMR-v2` root and inclusion proof computation.
+ */
+export function getOrderedDemoLeafHashes(
+  works: ReadonlyArray<Pick<WorkspaceWorkRecord, 'recordHashHex'>>,
+): string[] {
+  return [...works].reverse().map((work) => work.recordHashHex.replace(/^0x/i, '').toLowerCase());
+}
+
+/**
+ * Computes the `AKG-MMR-v2` root hash for the ordered demo works list using
+ * `generateAkgMmrV2RootAndProof`.
+ */
+export async function computeDemoMmrRootHex(
+  works: ReadonlyArray<Pick<WorkspaceWorkRecord, 'recordHashHex'>>,
+): Promise<string | null> {
+  const leavesHex = getOrderedDemoLeafHashes(works);
+  if (leavesHex.length === 0) return null;
+  const generated = await generateAkgMmrV2RootAndProof(leavesHex, leavesHex.length - 1);
+  return generated.root_hash_hex;
+}
+
+/**
+ * Generates an `AKG-MMR-v2` root and inclusion proof JSON bundle for `target`
+ * within the ordered demo works list.
+ */
+export async function buildDemoWorkMmrProof(
+  works: ReadonlyArray<Pick<WorkspaceWorkRecord, 'signature' | 'recordHashHex'>>,
+  target: Pick<WorkspaceWorkRecord, 'signature' | 'recordHashHex'>,
+): Promise<DemoWorkMmrProofBundle | null> {
+  if (works.length === 0) return null;
+  const orderedWorks = [...works].reverse();
+  const normalizedTargetHash = target.recordHashHex.replace(/^0x/i, '').toLowerCase();
+  const targetIndex = orderedWorks.findIndex(
+    (work) =>
+      work.signature === target.signature ||
+      work.recordHashHex.replace(/^0x/i, '').toLowerCase() === normalizedTargetHash,
+  );
+  if (targetIndex < 0) return null;
+
+  const leavesHex = orderedWorks.map((work) =>
+    work.recordHashHex.replace(/^0x/i, '').toLowerCase(),
+  );
+  const generated = await generateAkgMmrV2RootAndProof(leavesHex, targetIndex);
+  const proofJson = JSON.stringify(
+    {
+      profile: generated.profile,
+      leaf_index: generated.leaf_index,
+      total_leaves: generated.total_leaves,
+      hashes: generated.inclusion_proof_hashes,
+      directions: generated.inclusion_proof_directions,
+    },
+    null,
+    2,
+  );
+
+  return {
+    rootHex: generated.root_hash_hex,
+    proofJson,
+    leafIndex: generated.leaf_index,
+    totalLeaves: generated.total_leaves,
+  };
 }
 
 export interface PersistedDemoWork {

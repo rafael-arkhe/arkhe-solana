@@ -10,11 +10,7 @@ import {
 } from 'lucide-react';
 import { type FormEvent, useEffect, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
-import {
-  type AnchoredMemoRecord,
-  fetchAnchoredMemoBySignature,
-  formatSolanaError,
-} from '../anchor/client';
+import { fetchAnchoredMemoBySignature, formatSolanaError } from '../anchor/client';
 import { ActivityFeedPanel } from '../components/ActivityFeedPanel';
 import { FormField } from '../components/FormField';
 import { getFormControlClassName } from '../components/formStyles';
@@ -22,7 +18,7 @@ import { StatusBanner } from '../components/StatusBanner';
 import { useSolanaCopy } from '../i18n/solanaCopy';
 import { type MmrVerificationResult, verifyAkgMmrV2InclusionProof } from '../mmr/verifier';
 import { getSolanaExplorerUrl, truncateAddress } from '../solana/config';
-import { useSolanaWorkspace } from '../solana/SolanaWorkspaceContext';
+import { useSolanaWorkspace, type WorkspaceWorkRecord } from '../solana/SolanaWorkspaceContext';
 
 export default function ProvenanceWormgraph() {
   const [searchParams] = useSearchParams();
@@ -34,7 +30,7 @@ export default function ProvenanceWormgraph() {
 
   const initialQuery = searchParams.get('sig') ?? searchParams.get('pda') ?? '';
   const [lookupInput, setLookupInput] = useState(initialQuery);
-  const [selectedWork, setSelectedWork] = useState<AnchoredMemoRecord | null>(null);
+  const [selectedWork, setSelectedWork] = useState<WorkspaceWorkRecord | null>(null);
   const [isSearching, setIsSearching] = useState(false);
   const [searchError, setSearchError] = useState<string | null>(null);
 
