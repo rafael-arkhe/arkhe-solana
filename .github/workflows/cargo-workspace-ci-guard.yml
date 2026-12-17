@@ -25,3 +25,58 @@ jobs:
 
       - name: Verificar cobertura de workspaces Cargo em .github/workflows/
         run: python3 scripts/check_cargo_workspace_ci_coverage.py --repo-root .
+
+      - name: Bloquear dependência direta de fips204 fora de arkhe-pqc-core
+        run: |
+          python3 - <<'PY'
+          import os, sys, tomllib
+          from pathlib import Path
+
+          ignored = {".git", "target", "node_modules", "__pycache__", ".venv", ".lake"}
+          violations = []
+
+          def has_fips204(table):
+              if not isinstance(table, dict):
+                  return False
+              for name, spec in table.items():
+                  if name == "fips204":
+                      return True
+                  if isinstance(spec, dict) and spec.get("package") == "fips204":
+                      return True
+              return False
+
+          for dirpath, dirnames, filenames in os.walk("."):
+              dirnames[:] = sorted(d for d in dirnames if d not in ignored)
+              if "Cargo.toml" not in filenames:
+                  continue
+              path = Path(dirpath) / "Cargo.toml"
+              data = tomllib.loads(path.read_text(encoding="utf-8"))
+              if data.get("package", {}).get("name") == "arkhe-pqc-core":
+                  continue
+              sections = [
+                  data.get("dependencies"),
+                  data.get("dev-dependencies"),
+                  data.get("build-dependencies"),
+                  data.get("workspace", {}).get("dependencies"),
+              ]
+              for target_cfg in (data.get("target") or {}).values():
+                  if isinstance(target_cfg, dict):
+                      sections.extend([
+                          target_cfg.get("dependencies"),
+                          target_cfg.get("dev-dependencies"),
+                          target_cfg.get("build-dependencies"),
+                      ])
+              if any(has_fips204(s) for s in sections):
+                  violations.append(path.as_posix())
+
+          if violations:
+              print(
+                  "::error::Dependência direta de `fips204` proibida; utilize `arkhe-pqc-core`:",
+                  file=sys.stderr,
+              )
+              for v in sorted(violations):
+                  print(f"  - {v}", file=sys.stderr)
+              sys.exit(1)
+
+          print("OK: nenhuma dependência direta de fips204 encontrada nos manifestos Cargo.toml.")
+          PY
