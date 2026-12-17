@@ -336,6 +336,7 @@ describe('WCAG 2.2 border token, text contrast, and focus indicator contrast', (
     );
     expect(toggleTrackMatch?.[1]).toBeTruthy();
     expect(pressedButtonMatch?.[1]).toBeTruthy();
+    expect(pressedButtonMatch![1]).not.toContain('var(--border-strong)');
 
     const extractColor = (block: string, prop: string, vars: Record<string, string>) => {
       const match = block.match(new RegExp(`(?:^|[;\\s])${prop}:\\s*([^;]+);`));

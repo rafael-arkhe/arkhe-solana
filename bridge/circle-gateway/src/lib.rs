@@ -11,16 +11,20 @@ pub use client::{AttestationProvider, CircleIrisClient};
 pub use error::CctpError;
 #[cfg(any(test, feature = "in-memory-store"))]
 pub use relayer::InMemoryNonceStore;
-pub use relayer::{
-    CctpRelayer, PostgresNonceStore, SettlementNonceStore, SolanaCctpRpcConfig,
-    SolanaRpcSettlementPort, SolanaSettlementPort,
+pub use relayer::{CctpRelayer, PostgresNonceStore, SettlementNonceStore, SolanaSettlementPort};
+pub use solana_rpc::{
+    build_signed_legacy_transaction, decode_pubkey_32, encode_receive_message_instruction,
+    receive_message_discriminator, SolanaAccountMeta, SolanaRpcSettlementConfig,
+    SolanaRpcSettlementPort, DEFAULT_SOLANA_CCTP_MESSAGE_TRANSMITTER_PROGRAM,
+    SOLANA_TX_PACKET_LIMIT_BYTES,
 };
 pub use types::{
-    deterministic_settlement_nonce, validate_splits, CctpBurnEvent, CctpBurnRequest, CctpDomain,
-    CctpGatewayConfig, CctpSettlementReceipt, CircleAttestation, RoyaltySplit,
+    deterministic_settlement_nonce, parse_cctp_nonce_bytes32, validate_splits, CctpBurnEvent,
+    CctpBurnRequest, CctpDomain, CctpGatewayConfig, CctpSettlementReceipt, CircleAttestation,
+    RoyaltySplit,
 };
 
-/// Embedded compiled ABI for `bridge/circle-gateway/contracts/ArkheRoyaltyGateway.sol`.
+/// Embedded compiled ABI for `arkhe-chain/contracts/bridges/src/circle-gateway/ArkheRoyaltyGateway.sol`.
 pub const GATEWAY_ABI_JSON: &str = include_str!("../abi/ArkheRoyaltyGateway.abi");
 
 /// Parses the embedded gateway ABI and confirms it exposes royalty settlement functions/events.
