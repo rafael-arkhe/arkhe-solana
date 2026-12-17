@@ -34,6 +34,7 @@ import { useSolanaCopy } from '../i18n/solanaCopy';
 import { hexToBytes, truncateAddress } from '../solana/config';
 import { useSolanaWorkspace } from '../solana/SolanaWorkspaceContext';
 import { parseSettlementVoucherJson, validateSettlementVoucher } from '../solana/settlementVoucher';
+import { useInputBoundResult } from '../solana/useInputBoundResult';
 
 type SettlementStep = 1 | 2 | 3;
 
@@ -78,7 +79,16 @@ export default function RoyaltiesSolanaBlinks() {
   // Form submission state
   const [formError, setFormError] = useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
-  const [lastSig, setLastSig] = useState<string | null>(null);
+  const settlementInputKey = JSON.stringify([
+    recordHashInput,
+    recipientInput,
+    amountSol,
+    voucherAuthorityInput,
+    settlementIdInput,
+    expirySlotInput,
+    voucherSignatureInput,
+  ]);
+  const [lastSig, setLastSig] = useInputBoundResult<string>(settlementInputKey);
 
   const pasteTextareaRef = useRef<HTMLTextAreaElement>(null);
 
@@ -625,9 +635,7 @@ export default function RoyaltiesSolanaBlinks() {
                           type="button"
                           onClick={() => {
                             setRecordHashInput(w.recordHashHex);
-                            if (!recipientInput) {
-                              setRecipientInput(w.authority);
-                            }
+                            setRecipientInput(w.authority);
                             setFormError(null);
                           }}
                           className={`px-2.5 py-1.5 rounded-lg border text-xs transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-tertiary focus-visible:ring-offset-2 focus-visible:ring-offset-surface-container-low ${

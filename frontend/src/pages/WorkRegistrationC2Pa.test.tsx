@@ -161,4 +161,92 @@ describe('WorkRegistrationC2Pa BLAKE3 consumer seam', () => {
     expect(screen.queryByText(`0x${zeroHex}`)).toBeNull();
     expect(screen.queryByText(/BLAKE3 calculado/i)).toBeNull();
   });
+
+  it('invalidates the registration success banner when metadataUri changes or a new payload is hashed', async () => {
+    const user = userEvent.setup();
+    render(<WorkRegistrationC2Pa />);
+
+    const payloadInput = screen.getByLabelText(/calcule o resumo diretamente/i);
+    await user.type(payloadInput, 'obra-original');
+    await user.click(screen.getByRole('button', { name: /Calcular BLAKE3/i }));
+
+    await waitFor(() => {
+      expect(screen.getByText(/BLAKE3 calculado/i)).toBeTruthy();
+    });
+
+    const uriInput = screen.getByLabelText(/URI de Metadados/i);
+    await user.type(uriInput, 'ipfs://bafybeigdyrzt5sfp7udm7hu76uh7y26nf3efuylqabf3oclgtqy55fbzdi');
+    await user.click(screen.getByRole('button', { name: /Registrar Obra Localmente/i }));
+
+    expect(screen.getByText('demo-sig')).toBeTruthy();
+
+    // Editing metadataUri immediately hides the stale success banner
+    await user.type(uriInput, '-v2');
+    expect(screen.queryByText('demo-sig')).toBeNull();
+
+    // Re-submit with updated metadataUri
+    await user.click(screen.getByRole('button', { name: /Registrar Obra Localmente/i }));
+    expect(screen.getByText('demo-sig')).toBeTruthy();
+
+    // Hashing a different payload also invalidates the stale success banner
+    await user.clear(payloadInput);
+    await user.type(payloadInput, 'obra-alterada');
+    await user.click(screen.getByRole('button', { name: /Calcular BLAKE3/i }));
+
+    await waitFor(() => {
+      expect(screen.queryByText('demo-sig')).toBeNull();
+    });
+  });
+
+  it('surfaces file.arrayBuffer() read errors in hashError and resets file input value to allow re-selection', async () => {
+    const { container } = render(<WorkRegistrationC2Pa />);
+    const fileInput = container.querySelector<HTMLInputElement>('#c2pa-file-upload');
+    expect(fileInput).toBeTruthy();
+
+    const failingFile = new File(['conteudo'], 'falha.bin', { type: 'application/octet-stream' });
+    Object.defineProperty(failingFile, 'arrayBuffer', {
+      value: vi.fn().mockRejectedValue(new Error('Falha de leitura simulada no disco')),
+    });
+
+    let currentValue = 'C:\\fakepath\\falha.bin';
+    Object.defineProperty(fileInput!, 'value', {
+      configurable: true,
+      get: () => currentValue,
+      set: (next: string) => {
+        currentValue = next;
+      },
+    });
+    Object.defineProperty(fileInput!, 'files', {
+      configurable: true,
+      value: [failingFile],
+    });
+
+    const changeEvent = new Event('change', { bubbles: true });
+    fileInput!.dispatchEvent(changeEvent);
+
+    await waitFor(() => {
+      expect(screen.getByRole('alert').textContent).toContain('Falha de leitura simulada no disco');
+    });
+    expect(currentValue).toBe('');
+
+    // Successful read also resets input.value so the same file can be selected again after edits
+    const validFile = new File(['conteudo-valido'], 'obra.bin', {
+      type: 'application/octet-stream',
+    });
+    Object.defineProperty(validFile, 'arrayBuffer', {
+      value: vi.fn().mockResolvedValue(new TextEncoder().encode('conteudo-valido').buffer),
+    });
+    currentValue = 'C:\\fakepath\\obra.bin';
+    Object.defineProperty(fileInput!, 'files', {
+      configurable: true,
+      value: [validFile],
+    });
+
+    fileInput!.dispatchEvent(new Event('change', { bubbles: true }));
+
+    await waitFor(() => {
+      expect(screen.getByText(/BLAKE3 calculado/i)).toBeTruthy();
+    });
+    expect(currentValue).toBe('');
+  });
 });

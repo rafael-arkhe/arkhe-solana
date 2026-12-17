@@ -34,6 +34,7 @@ import {
 } from '../solana/config';
 import { DEMO_AUTHORITY_ADDRESS } from '../solana/demoWorkspace';
 import { useSolanaWorkspace } from '../solana/SolanaWorkspaceContext';
+import { useInputBoundResult } from '../solana/useInputBoundResult';
 
 export default function WorkRegistrationC2Pa() {
   const { connected, publicKey } = useWallet();
@@ -57,9 +58,10 @@ export default function WorkRegistrationC2Pa() {
   const [metadataUri, setMetadataUri] = useState('');
   const [submitError, setSubmitError] = useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
-  const [lastSignature, setLastSignature] = useState<string | null>(null);
 
   const hashHex = useMemo(() => (hashBytes ? bytesToHex(hashBytes) : ''), [hashBytes]);
+  const registrationInputKey = JSON.stringify([hashHex, metadataUri]);
+  const [lastSignature, setLastSignature] = useInputBoundResult<string>(registrationInputKey);
 
   const memoPreview = useMemo(() => {
     if (!hashBytes || !effectiveAuthority || !metadataUri.trim()) return null;
@@ -104,10 +106,20 @@ export default function WorkRegistrationC2Pa() {
   };
 
   const handleFileChange = async (event: ChangeEvent<HTMLInputElement>) => {
-    const file = event.target.files?.[0];
+    const input = event.target;
+    const file = input.files?.[0];
     if (!file) return;
-    const buffer = await file.arrayBuffer();
-    await runHash(new Uint8Array(buffer), file.name);
+    setHashError(null);
+    try {
+      const buffer = await file.arrayBuffer();
+      await runHash(new Uint8Array(buffer), file.name);
+    } catch (err) {
+      setHashError(
+        err instanceof Error ? err.message : 'Falha ao ler o arquivo selecionado no navegador.',
+      );
+    } finally {
+      input.value = '';
+    }
   };
 
   const handleHashText = async () => {
