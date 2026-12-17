@@ -15,7 +15,7 @@ import { ActivityFeedPanel } from '../components/ActivityFeedPanel';
 import { IconActionButton, IconActionLink } from '../components/IconAction';
 import { ConnectWalletBanner, RpcErrorBanner } from '../components/WalletPromptBanner';
 import { WorkspaceLink } from '../components/WorkspaceLink';
-import { getSolanaExplorerUrl, truncateAddress } from '../solana/config';
+import { truncateAddress } from '../solana/config';
 import { useSolanaWorkspace } from '../solana/SolanaWorkspaceContext';
 
 function WorkRowSkeleton() {
@@ -37,7 +37,7 @@ function WorkRowSkeleton() {
 
 export default function CreatorDashboard() {
   const { connected, publicKey } = useWallet();
-  const { mode, works, isLoadingWorks, worksError, refreshWorks, network, programId } =
+  const { mode, works, isLoadingWorks, worksError, refreshWorks, programId, getRecordExplorerUrl } =
     useSolanaWorkspace();
   const [copiedValue, setCopiedValue] = useState<string | null>(null);
   const [copyAnnouncement, setCopyAnnouncement] = useState('');
@@ -271,15 +271,20 @@ export default function CreatorDashboard() {
                                   <Copy className="w-3.5 h-3.5" aria-hidden="true" />
                                 )}
                               </IconActionButton>
-                              <IconActionLink
-                                href={getSolanaExplorerUrl('tx', work.signature, network)}
-                                external
-                                className="hover:text-tertiary"
-                                aria-label="Abrir transação no Solana Explorer"
-                                title="Abrir transação no Solana Explorer"
-                              >
-                                <ExternalLink className="w-3.5 h-3.5" aria-hidden="true" />
-                              </IconActionLink>
+                              {(() => {
+                                const explorerUrl = getRecordExplorerUrl(work);
+                                return explorerUrl ? (
+                                  <IconActionLink
+                                    href={explorerUrl}
+                                    external
+                                    className="hover:text-tertiary"
+                                    aria-label="Abrir transação no Solana Explorer"
+                                    title="Abrir transação no Solana Explorer"
+                                  >
+                                    <ExternalLink className="w-3.5 h-3.5" aria-hidden="true" />
+                                  </IconActionLink>
+                                ) : null;
+                              })()}
                             </div>
                           )}
                         </div>

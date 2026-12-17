@@ -10,7 +10,7 @@ import {
 } from 'lucide-react';
 import { useState } from 'react';
 import { getInstructionPlainLabel, useSolanaCopy } from '../i18n/solanaCopy';
-import { getSolanaExplorerUrl, truncateAddress } from '../solana/config';
+import { truncateAddress } from '../solana/config';
 import { useSolanaWorkspace } from '../solana/SolanaWorkspaceContext';
 
 function formatRelativeTime(timestamp: number): string {
@@ -26,12 +26,12 @@ export function ActivityFeedPanel() {
   const {
     mode,
     activities,
-    network,
     networkOption,
     telemetry,
     refreshWorks,
     refreshTelemetry,
     isLoadingWorks,
+    getRecordExplorerUrl,
   } = useSolanaWorkspace();
   const { t } = useSolanaCopy();
   const [showTechnicalDetails, setShowTechnicalDetails] = useState(false);
@@ -188,24 +188,31 @@ export function ActivityFeedPanel() {
                         ? `Ref: ${truncateAddress(item.signature, 6, 4)} · Simulado`
                         : truncateAddress(item.signature, 6, 6)}
                     </code>
-                    {!item.isDemo && (
-                      <div className="flex items-center gap-3">
-                        {item.slot !== undefined && (
-                          <span className="font-code-sm text-xs tabular-nums text-on-surface-variant">
-                            Slot {item.slot.toLocaleString('pt-BR')}
-                          </span>
-                        )}
-                        <a
-                          href={getSolanaExplorerUrl('tx', item.signature, network)}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          className="inline-flex items-center gap-1 text-xs font-medium text-tertiary hover:underline"
-                        >
-                          <span>Solana Explorer</span>
-                          <ExternalLink className="w-3.5 h-3.5" aria-hidden="true" />
-                        </a>
-                      </div>
-                    )}
+                    {(() => {
+                      const explorerUrl = getRecordExplorerUrl({
+                        signature: item.signature,
+                        isDemo: item.isDemo,
+                      });
+                      if (!explorerUrl) return null;
+                      return (
+                        <div className="flex items-center gap-3">
+                          {item.slot !== undefined && (
+                            <span className="font-code-sm text-xs tabular-nums text-on-surface-variant">
+                              Slot {item.slot.toLocaleString('pt-BR')}
+                            </span>
+                          )}
+                          <a
+                            href={explorerUrl}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="inline-flex items-center gap-1 text-xs font-medium text-tertiary hover:underline"
+                          >
+                            <span>Solana Explorer</span>
+                            <ExternalLink className="w-3.5 h-3.5" aria-hidden="true" />
+                          </a>
+                        </div>
+                      );
+                    })()}
                   </div>
                 )}
 

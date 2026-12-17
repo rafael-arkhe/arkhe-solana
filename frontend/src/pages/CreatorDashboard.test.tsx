@@ -43,6 +43,8 @@ vi.mock('../solana/SolanaWorkspaceContext', () => ({
     refreshWorks: vi.fn(),
     network: 'devnet' as const,
     programId: '85bCURXZaXqGuFG6iwAUVnjexm5FwNZwUj9odzUAJwaY',
+    getRecordExplorerUrl: ({ signature, isDemo }: { signature: string; isDemo?: boolean }) =>
+      isDemo ? null : `https://explorer.solana.com/tx/${signature}?cluster=devnet`,
   }),
 }));
 

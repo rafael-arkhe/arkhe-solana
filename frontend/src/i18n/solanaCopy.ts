@@ -130,6 +130,7 @@ export const SOLANA_APP_CATALOG = {
     'O registro da obra não foi confirmado. Consulte o painel Atividade da Carteira ao lado para detalhes ou tentar novamente.',
   'registration.successDemo': 'Obra registrada localmente em Modo Demo! Referência: ',
   'registration.successLive': 'Obra registrada com sucesso! Assinatura: ',
+  'registration.localRecordBadge': 'Registro local (Demo)',
 
   // WormGraph page (/wormgraph)
   'wormgraph.title': 'Explorador de Proveniência e Verificação',
@@ -150,6 +151,10 @@ export const SOLANA_APP_CATALOG = {
   'wormgraph.verifyRootLabel': 'Raiz MMR Esperada (Checkpoint Ativo ou Hex de 64 caracteres)',
   'wormgraph.verifyUseCheckpointRoot': 'Usar raiz do checkpoint ativo',
   'wormgraph.verifyProofLabel': 'Prova de Inclusão (JSON obrigatório)',
+  'wormgraph.verifyLoadDemoProof': 'Carregar prova local (Demo)',
+  'wormgraph.verifyDemoProofReady':
+    'Prova AKG-MMR-v2 local carregada automaticamente para esta obra no Modo Demo Offline.',
+  'wormgraph.demoRecordBadge': 'Simulado localmente (Demo)',
   'wormgraph.verifyButton': 'Verificar Inclusão',
   'wormgraph.verifyingButton': 'Verificando...',
 } as const;

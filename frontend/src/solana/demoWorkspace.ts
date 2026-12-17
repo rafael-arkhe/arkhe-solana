@@ -309,7 +309,7 @@ export function appendDemoWork(
     nextState: {
       works: [newWork, ...prev.works],
       activities: [newActivity, ...prev.activities],
-      mmrRootHex: normalizedHex.length === 64 ? normalizedHex : prev.mmrRootHex,
+      mmrRootHex: prev.mmrRootHex,
       leafCount: prev.leafCount + 1,
       checkpointSlot: nextSlot,
     },

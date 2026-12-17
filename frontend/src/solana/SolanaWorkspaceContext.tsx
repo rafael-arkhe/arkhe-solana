@@ -27,27 +27,21 @@ import {
 import {
   getArkheProgramId,
   getNetworkOptions,
-  getSolanaExplorerUrl,
   type NetworkOption,
   type SolanaNetworkId,
 } from './config';
 import {
-  appendDemoRoyaltyActivity,
-  appendDemoWork,
   buildUrlWithWorkspaceMode,
-  clearDemoWorkspaceState,
-  loadDemoWorkspaceState,
   type PersistedDemoWorkspaceState,
   parseExplicitWorkspaceModeFromSearch,
   resolveWorkspaceMode,
-  saveDemoWorkspaceState,
   toDemoMmrCheckpoint,
   toWorkspaceWorkRecords,
   type WorkspaceMode,
   type WorkspaceWorkRecord,
   writeSessionWorkspaceMode,
 } from './demoWorkspace';
-import type { ExplorerRecordRef } from './demoWorkspaceAdapter';
+import { DemoWorkspaceAdapter, type ExplorerRecordRef } from './demoWorkspaceAdapter';
 
 export type { WorkspaceMode, WorkspaceWorkRecord } from './demoWorkspace';
 
@@ -179,10 +173,28 @@ function SolanaWorkspaceProviderInner({
   const [isLoadingLiveCheckpoint, setIsLoadingLiveCheckpoint] = useState(false);
   const [liveActivities, setLiveActivities] = useState<ActivityItem[]>([]);
 
-  // Strictly isolated localStorage-backed demo state
+  // Strictly isolated localStorage-backed demo adapter held in a ref
+  const demoAdapterRef = useRef<DemoWorkspaceAdapter | null>(null);
+  if (!demoAdapterRef.current) {
+    demoAdapterRef.current = new DemoWorkspaceAdapter();
+  }
+  const demoAdapter = demoAdapterRef.current;
+
   const [demoState, setDemoState] = useState<PersistedDemoWorkspaceState>(() =>
-    loadDemoWorkspaceState(),
+    demoAdapter.getState(),
   );
+  const [demoRevision, setDemoRevision] = useState(0);
+
+  useEffect(() => {
+    const unsubscribe = demoAdapter.subscribe((nextState) => {
+      setDemoState(nextState);
+      setDemoRevision((rev) => rev + 1);
+    });
+    if (mode === 'demo') {
+      void demoAdapter.ensureMmrProofs();
+    }
+    return unsubscribe;
+  }, [demoAdapter, mode]);
 
   const setMode = useCallback(
     (nextMode: WorkspaceMode) => {
@@ -364,9 +376,9 @@ function SolanaWorkspaceProviderInner({
   }, [mode, refreshBalance, refreshWorks, refreshMmrCheckpoint]);
 
   const resetDemoWorkspace = useCallback(() => {
-    const fresh = clearDemoWorkspaceState();
+    const fresh = demoAdapter.reset();
     setDemoState(fresh);
-  }, []);
+  }, [demoAdapter]);
 
   const registerDemoWork = useCallback(
     (params: {
@@ -375,30 +387,20 @@ function SolanaWorkspaceProviderInner({
       title?: string;
       royaltyPercent?: number;
     }) => {
-      let result = { signature: '', slot: 0 };
-      setDemoState((prev) => {
-        const appended = appendDemoWork(prev, params);
-        result = { signature: appended.signature, slot: appended.slot };
-        saveDemoWorkspaceState(appended.nextState);
-        return appended.nextState;
-      });
+      const result = demoAdapter.registerWork(params);
+      setDemoState(demoAdapter.getState());
       return result;
     },
-    [],
+    [demoAdapter],
   );
 
   const settleDemoRoyalty = useCallback(
     (params: { summary: string; recordHashHex?: string; amountLamports?: string }) => {
-      let result = { signature: '', slot: 0 };
-      setDemoState((prev) => {
-        const appended = appendDemoRoyaltyActivity(prev, params);
-        result = { signature: appended.signature, slot: appended.slot };
-        saveDemoWorkspaceState(appended.nextState);
-        return appended.nextState;
-      });
+      const result = demoAdapter.settleRoyalty(params);
+      setDemoState(demoAdapter.getState());
       return result;
     },
-    [],
+    [demoAdapter],
   );
 
   const executeAnchorTransaction = useCallback(
@@ -515,28 +517,28 @@ function SolanaWorkspaceProviderInner({
 
   const clearActivities = useCallback(() => {
     if (mode === 'demo') {
-      setDemoState((prev) => {
-        const next = { ...prev, activities: [] };
-        saveDemoWorkspaceState(next);
-        return next;
-      });
+      setDemoState(demoAdapter.clearActivities());
       return;
     }
     setLiveActivities([]);
-  }, [mode]);
+  }, [mode, demoAdapter]);
 
-  const getDemoProofForWork = useCallback((_recordHashHexOrSignature: string): string | null => {
-    return null;
-  }, []);
+  const getDemoProofForWork = useCallback(
+    (recordHashHexOrSignature: string): string | null => {
+      void demoRevision;
+      return demoAdapter.getProofForWork(recordHashHexOrSignature);
+    },
+    [demoAdapter, demoRevision],
+  );
 
   const getRecordExplorerUrl = useCallback(
     (record: ExplorerRecordRef): string | null => {
-      if (mode === 'demo' || record.isDemo || !record.signature.trim()) {
+      if (mode === 'demo' || record.isDemo) {
         return null;
       }
-      return getSolanaExplorerUrl('tx', record.signature, network);
+      return demoAdapter.getExplorerUrl(record, network);
     },
-    [mode, network],
+    [demoAdapter, mode, network],
   );
 
   const demoWorks = useMemo(() => toWorkspaceWorkRecords(demoState.works), [demoState.works]);

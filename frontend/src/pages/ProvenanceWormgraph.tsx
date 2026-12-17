@@ -10,42 +10,56 @@ import {
 } from 'lucide-react';
 import { type FormEvent, useEffect, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
-import {
-  type AnchoredMemoRecord,
-  fetchAnchoredMemoBySignature,
-  formatSolanaError,
-} from '../anchor/client';
+import { fetchAnchoredMemoBySignature, formatSolanaError } from '../anchor/client';
 import { ActivityFeedPanel } from '../components/ActivityFeedPanel';
 import { FormField } from '../components/FormField';
 import { getFormControlClassName } from '../components/formStyles';
 import { StatusBanner } from '../components/StatusBanner';
 import { useSolanaCopy } from '../i18n/solanaCopy';
 import { type MmrVerificationResult, verifyAkgMmrV2InclusionProof } from '../mmr/verifier';
-import { getSolanaExplorerUrl, truncateAddress } from '../solana/config';
-import { useSolanaWorkspace } from '../solana/SolanaWorkspaceContext';
+import { truncateAddress } from '../solana/config';
+import { useSolanaWorkspace, type WorkspaceWorkRecord } from '../solana/SolanaWorkspaceContext';
 
 export default function ProvenanceWormgraph() {
   const [searchParams] = useSearchParams();
   const { connection } = useConnection();
-  const { mode, works, network, mmrCheckpoint, isLoadingCheckpoint, refreshMmrCheckpoint } =
-    useSolanaWorkspace();
+  const {
+    mode,
+    works,
+    mmrCheckpoint,
+    isLoadingCheckpoint,
+    refreshMmrCheckpoint,
+    getDemoProofForWork,
+    getRecordExplorerUrl,
+  } = useSolanaWorkspace();
   const { t } = useSolanaCopy();
   const isDemo = mode === 'demo';
 
   const initialQuery = searchParams.get('sig') ?? searchParams.get('pda') ?? '';
   const [lookupInput, setLookupInput] = useState(initialQuery);
-  const [selectedWork, setSelectedWork] = useState<AnchoredMemoRecord | null>(null);
+  const [selectedWork, setSelectedWork] = useState<WorkspaceWorkRecord | null>(null);
   const [isSearching, setIsSearching] = useState(false);
   const [searchError, setSearchError] = useState<string | null>(null);
 
   const [recordHashHex, setRecordHashHex] = useState('');
   const [expectedRootOverride, setExpectedRootOverride] = useState<string | null>(null);
   const [proofInput, setProofInput] = useState('');
+  const [hasManualProofEdit, setHasManualProofEdit] = useState(false);
   const [verifyError, setVerifyError] = useState<string | null>(null);
   const [isVerifying, setIsVerifying] = useState(false);
   const [verificationResult, setVerificationResult] = useState<MmrVerificationResult | null>(null);
 
   const expectedRootHex = expectedRootOverride ?? mmrCheckpoint?.rootHex ?? '';
+  const activeDemoProof = isDemo
+    ? (getDemoProofForWork(selectedWork?.signature ?? '') ?? getDemoProofForWork(recordHashHex))
+    : null;
+
+  useEffect(() => {
+    if (!isDemo || !activeDemoProof || hasManualProofEdit) {
+      return;
+    }
+    setProofInput(activeDemoProof);
+  }, [isDemo, activeDemoProof, hasManualProofEdit]);
 
   const lookupWork = async (query: string) => {
     const trimmed = query.trim();
@@ -62,6 +76,17 @@ export default function ProvenanceWormgraph() {
       if (localMatch) {
         setSelectedWork(localMatch);
         setRecordHashHex(localMatch.recordHashHex);
+        setHasManualProofEdit(false);
+        setVerifyError(null);
+        setVerificationResult(null);
+        if (isDemo) {
+          const demoProof =
+            getDemoProofForWork(localMatch.signature) ??
+            getDemoProofForWork(localMatch.recordHashHex);
+          if (demoProof) {
+            setProofInput(demoProof);
+          }
+        }
         return;
       }
 
@@ -110,6 +135,15 @@ export default function ProvenanceWormgraph() {
             setSelectedWork(localMatch);
             setRecordHashHex(localMatch.recordHashHex);
             setSearchError(null);
+            setHasManualProofEdit(false);
+            if (isDemo) {
+              const demoProof =
+                getDemoProofForWork(localMatch.signature) ??
+                getDemoProofForWork(localMatch.recordHashHex);
+              if (demoProof) {
+                setProofInput(demoProof);
+              }
+            }
           }
           return;
         }
@@ -146,7 +180,7 @@ export default function ProvenanceWormgraph() {
     return () => {
       cancelled = true;
     };
-  }, [searchParams, connection, isDemo, works]);
+  }, [searchParams, connection, isDemo, works, getDemoProofForWork]);
 
   const handleLookupSubmit = (event: FormEvent) => {
     event.preventDefault();
@@ -317,6 +351,16 @@ export default function ProvenanceWormgraph() {
                     setSelectedWork(w);
                     setRecordHashHex(w.recordHashHex);
                     setSearchError(null);
+                    setHasManualProofEdit(false);
+                    setVerifyError(null);
+                    setVerificationResult(null);
+                    if (isDemo) {
+                      const demoProof =
+                        getDemoProofForWork(w.signature) ?? getDemoProofForWork(w.recordHashHex);
+                      if (demoProof) {
+                        setProofInput(demoProof);
+                      }
+                    }
                   }}
                   className="px-2.5 py-1 rounded-md bg-surface-container border border-outline-interactive hover:border-tertiary text-xs font-code-sm text-on-surface transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-tertiary focus-visible:ring-offset-2 focus-visible:ring-offset-surface-container-low"
                 >
@@ -332,53 +376,63 @@ export default function ProvenanceWormgraph() {
             </StatusBanner>
           )}
 
-          {selectedWork && (
-            <div className="p-4 rounded-xl bg-surface-container border border-outline-variant space-y-2.5">
-              <div className="flex items-center justify-between gap-2">
-                <div className="flex items-center gap-2">
-                  <GitBranch className="w-4 h-4 text-secondary-fixed" />
-                  <span className="text-sm font-semibold text-on-surface">
-                    Registro SPL Memo ({selectedWork.version})
-                  </span>
+          {selectedWork &&
+            (() => {
+              const selectedWorkExplorerUrl = getRecordExplorerUrl(selectedWork);
+              return (
+                <div className="p-4 rounded-xl bg-surface-container border border-outline-variant space-y-2.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-2">
+                      <GitBranch className="w-4 h-4 text-secondary-fixed" />
+                      <span className="text-sm font-semibold text-on-surface">
+                        Registro SPL Memo ({selectedWork.version})
+                      </span>
+                    </div>
+                    {selectedWorkExplorerUrl ? (
+                      <a
+                        href={selectedWorkExplorerUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center gap-1 text-xs text-tertiary hover:underline"
+                      >
+                        <span>Solana Explorer</span>
+                        <ExternalLink className="w-3.5 h-3.5" />
+                      </a>
+                    ) : (
+                      <span className="inline-flex items-center px-2 py-0.5 rounded-md bg-surface-container-low border border-outline-variant text-[11px] text-on-surface-variant">
+                        {t('wormgraph.demoRecordBadge')}
+                      </span>
+                    )}
+                  </div>
+                  <dl className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs pt-1">
+                    <div>
+                      <dt className="text-on-surface-variant">Assinatura da Transação</dt>
+                      <dd className="font-code-sm text-on-surface break-all mt-0.5">
+                        {selectedWork.signature}
+                      </dd>
+                    </div>
+                    <div>
+                      <dt className="text-on-surface-variant">Autoridade (Signatário)</dt>
+                      <dd className="font-code-sm text-on-surface break-all mt-0.5">
+                        {selectedWork.authority}
+                      </dd>
+                    </div>
+                    <div className="sm:col-span-2">
+                      <dt className="text-on-surface-variant">Resumo BLAKE3</dt>
+                      <dd className="font-code-sm text-tertiary break-all mt-0.5">
+                        0x{selectedWork.recordHashHex}
+                      </dd>
+                    </div>
+                    <div className="sm:col-span-2">
+                      <dt className="text-on-surface-variant">URI de Metadados</dt>
+                      <dd className="font-code-sm text-on-surface break-all mt-0.5">
+                        {selectedWork.metadataUri || '—'}
+                      </dd>
+                    </div>
+                  </dl>
                 </div>
-                <a
-                  href={getSolanaExplorerUrl('tx', selectedWork.signature, network)}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="inline-flex items-center gap-1 text-xs text-tertiary hover:underline"
-                >
-                  <span>Solana Explorer</span>
-                  <ExternalLink className="w-3.5 h-3.5" />
-                </a>
-              </div>
-              <dl className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs pt-1">
-                <div>
-                  <dt className="text-on-surface-variant">Assinatura da Transação</dt>
-                  <dd className="font-code-sm text-on-surface break-all mt-0.5">
-                    {selectedWork.signature}
-                  </dd>
-                </div>
-                <div>
-                  <dt className="text-on-surface-variant">Autoridade (Signatário)</dt>
-                  <dd className="font-code-sm text-on-surface break-all mt-0.5">
-                    {selectedWork.authority}
-                  </dd>
-                </div>
-                <div className="sm:col-span-2">
-                  <dt className="text-on-surface-variant">Resumo BLAKE3</dt>
-                  <dd className="font-code-sm text-tertiary break-all mt-0.5">
-                    0x{selectedWork.recordHashHex}
-                  </dd>
-                </div>
-                <div className="sm:col-span-2">
-                  <dt className="text-on-surface-variant">URI de Metadados</dt>
-                  <dd className="font-code-sm text-on-surface break-all mt-0.5">
-                    {selectedWork.metadataUri || '—'}
-                  </dd>
-                </div>
-              </dl>
-            </div>
-          )}
+              );
+            })()}
         </div>
 
         {/* Client-Side AKG-MMR-v2 WASM Verification Form (No Wallet / Gas Needed) */}
@@ -429,15 +483,41 @@ export default function ProvenanceWormgraph() {
             />
           </FormField>
 
-          <FormField id="verify-proof" label={t('wormgraph.verifyProofLabel')}>
+          <FormField
+            id="verify-proof"
+            label={t('wormgraph.verifyProofLabel')}
+            labelAction={
+              activeDemoProof ? (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setProofInput(activeDemoProof);
+                    setHasManualProofEdit(false);
+                    setVerifyError(null);
+                  }}
+                  className="text-[11px] text-tertiary hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-tertiary rounded"
+                >
+                  {t('wormgraph.verifyLoadDemoProof')}
+                </button>
+              ) : undefined
+            }
+          >
             <textarea
               id="verify-proof"
               rows={4}
               value={proofInput}
-              onChange={(e) => setProofInput(e.target.value)}
+              onChange={(e) => {
+                setProofInput(e.target.value);
+                setHasManualProofEdit(true);
+              }}
               placeholder='{"profile":"AKG-MMR-v2","leaf_index":0,"total_leaves":1,"hashes":[],"directions":[]}'
               className={getFormControlClassName('primary', 'w-full px-3.5 py-2 font-code-sm')}
             />
+            {activeDemoProof && (
+              <p className="text-[11px] text-secondary-fixed">
+                {t('wormgraph.verifyDemoProofReady')}
+              </p>
+            )}
           </FormField>
 
           {verifyError && (

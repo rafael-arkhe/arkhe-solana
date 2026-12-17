@@ -62,6 +62,10 @@ vi.mock('../solana/SolanaWorkspaceContext', () => ({
     executeAnchorTransaction: vi.fn(),
     registerDemoWork: vi.fn(),
     settleDemoRoyalty: vi.fn(),
+    getDemoProofForWork: vi.fn(() => null),
+    getRecordExplorerUrl: vi.fn(({ signature, isDemo }: { signature: string; isDemo?: boolean }) =>
+      isDemo ? null : `https://explorer.solana.com/tx/${signature}?cluster=devnet`,
+    ),
   }),
 }));
 
