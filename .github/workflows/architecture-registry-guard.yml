@@ -15,7 +15,60 @@ concurrency:
 jobs:
   canonical-registry-guard:
     name: Validar registro arquitetural canônico, Foundry e AST Solidity
-    uses: rafael-arkhe/arkhe-chain/.github/workflows/reusable-architecture-guard.yml@240cea1274255f076aee878387eeb8f8ddf90d8e # fix-ci-guard-legacy-solidity-sunset
-    with:
-      repo: rafael-arkhe/arkhe-solana
-      registry_ref: 240cea1274255f076aee878387eeb8f8ddf90d8e
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout do repositório alvo
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Checkout do registro e validador canônicos (rafael-arkhe/arkhe-chain)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: rafael-arkhe/arkhe-chain
+          ref: 240cea1274255f076aee878387eeb8f8ddf90d8e # fix-ci-guard-legacy-solidity-sunset
+          path: .architecture-registry-guard
+          sparse-checkout: |
+            architecture-registry.toml
+            scripts/check_architecture_registry.py
+            formal/constitutional_invariants.json
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+
+      - name: Instalar compilador solc fixado com verificação SHA-256
+        run: |
+          set -euo pipefail
+          TOOL_ROOT=".architecture-registry-guard"
+          read -r SOLC_ARTIFACT SOLC_SHA256 < <(
+            python3 - "$TOOL_ROOT/architecture-registry.toml" <<'PY'
+          import sys, tomllib
+          from pathlib import Path
+          data = tomllib.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))
+          sol = data["toolchain"]["solidity"]
+          print(sol["solc_linux_amd64_artifact"], sol["solc_linux_amd64_sha256"])
+          PY
+          )
+
+          mkdir -p "$HOME/.local/bin"
+          curl --fail --location --silent --show-error --retry 3 \
+            "https://binaries.soliditylang.org/linux-amd64/${SOLC_ARTIFACT}" \
+            -o /tmp/solc
+          echo "${SOLC_SHA256}  /tmp/solc" | sha256sum -c -
+          install -m 0755 /tmp/solc "$HOME/.local/bin/solc"
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+
+      - name: Verificar registro arquitetural, Foundry e AST Solidity (fail-closed)
+        run: |
+          set -euo pipefail
+          TOOL_ROOT=".architecture-registry-guard"
+          python3 "${TOOL_ROOT}/scripts/check_architecture_registry.py" \
+            --repo-root "." \
+            --repo "rafael-arkhe/arkhe-solana" \
+            --registry "${TOOL_ROOT}/architecture-registry.toml" \
+            --constitutional-manifest "${TOOL_ROOT}/formal/constitutional_invariants.json" \
+            --solc-bin "$HOME/.local/bin/solc" \
+            --require-solc
