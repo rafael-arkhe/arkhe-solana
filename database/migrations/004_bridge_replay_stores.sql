@@ -10,7 +10,7 @@ CREATE TABLE IF NOT EXISTS cctp_settlement_nonces (
     provenance_hash TEXT,
     source_domain INTEGER,
     destination_domain INTEGER,
-    cctp_nonce BIGINT,
+    cctp_nonce TEXT,
     source_tx_hash TEXT,
     message_hash TEXT,
     attestation_hex TEXT,

@@ -16,6 +16,6 @@ pub use ntt_adapter::{NttInstructionBuilder, NttSolanaConfig, SolanaNttAdapter};
 pub use service::UnifiedBridgeRelayerService;
 pub use solana::{
     SolanaAccountMeta, SolanaInstruction, SolanaPubkey, SolanaSubmitterConfig, SolanaTxSubmitter,
-    SubmittedSolanaTx, COMPUTE_BUDGET_PROGRAM_ID,
+    SubmittedSolanaTx, COMPUTE_BUDGET_PROGRAM_ID, SOLANA_TX_PACKET_LIMIT_BYTES,
 };
 pub use store::{BridgeProtocol, DeadLetterEntry, PgBridgeReplayStore, ReconciliationReceipt};
