@@ -12,6 +12,39 @@ use fips204::traits::{SerDes, Verifier};
 pub const MLDSA65_PK_LEN: usize = ml_dsa_65::PK_LEN;
 pub const MLDSA65_SIG_LEN: usize = ml_dsa_65::SIG_LEN;
 
+/// Tamanho normativo da chave pública NIST FIPS 205 SLH-DSA-SHA2-128s (32 bytes).
+pub const SLH_DSA_128S_PK_LEN: usize = arkhe_pqc_core::SLH_DSA_SHA2_128S_PK_LEN;
+
+/// Tamanho normativo da assinatura NIST FIPS 205 SLH-DSA-SHA2-128s (7856 bytes).
+pub const SLH_DSA_128S_SIG_LEN: usize = arkhe_pqc_core::SLH_DSA_SHA2_128S_SIG_LEN;
+
+/// Separador de domínio BLAKE3 para o compromisso de raiz SLH-DSA ancorado em `MmrRootCheckpoint`.
+pub const SLH_DSA_ROOT_COMMITMENT_DOMAIN: &[u8] = b"ARKHE:SLH_DSA_ROOT_COMMITMENT:v1";
+
+/// Registro unificado de contextos FIPS 205 (SLH-DSA-SHA2-128s) para modo contingência (I-WG-06).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Fips205Context {
+    EmergencyRotationV1,
+    ContingencyAttestationV1,
+    WormgraphContingencyV1,
+}
+
+/// Chave pública SLH-DSA-SHA2-128s (FIPS 205, 32 bytes) validada via `arkhe-pqc-core`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SlhDsa128sPublicKey {
+    pub bytes: [u8; SLH_DSA_128S_PK_LEN],
+}
+
+/// Trait de verificação fail-closed para assinaturas SLH-DSA-SHA2-128s (FIPS 205).
+pub trait SlhDsa128sVerifier {
+    fn verify_slh_dsa_128s(
+        &self,
+        message: &[u8],
+        signature: &[u8],
+        context: &[u8],
+    ) -> Result<(), String>;
+}
+
 /// Registro unificado de contextos FIPS 204 (ML-DSA-65) compartilhado entre os repositórios Arkhe.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Fips204Context {

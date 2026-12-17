@@ -50,6 +50,37 @@ const MMR_DOMAIN_NODE: [u8; 1] = [0x01];
 /// `BLAKE3(0x02 || total_leaves_le || right_acc || left_peak)`.
 const MMR_DOMAIN_BAG: [u8; 1] = [0x02];
 
+/// Teto rígido de tamanho serializado por transação na Solana (1232 bytes).
+pub const MAX_SOLANA_TX_BYTES: usize = 1232;
+
+/// Limite superior de bytes para prova STARK compacta de rotação SLH-DSA on-chain,
+/// garantindo que a transação inteira permaneça estritamente abaixo de 1232 B/tx
+/// e bloqueando o envio direto de assinaturas SLH-DSA-128s brutas de 7856 bytes.
+pub const MAX_COMPACT_STARK_PROOF_LEN: usize = 512;
+
+/// Comprimento mínimo da prova STARK compacta (32 bytes de tag Fiat-Shamir + 32 bytes de abertura FRI).
+pub const MIN_COMPACT_STARK_PROOF_LEN: usize = 64;
+
+/// Versão canônica do envelope de prova STARK compacta de rotação emergencial SLH-DSA.
+pub const SLH_DSA_STARK_PROOF_VERSION_V1: u8 = 1;
+
+/// Separador de domínio BLAKE3 para entradas públicas da rotação emergencial SLH-DSA via STARK.
+pub const SLH_DSA_STARK_DOMAIN: &[u8] = b"ARKHE-SOLANA-SLH-DSA-STARK-ROTATION-V1";
+
+/// Separador de domínio BLAKE3 para vínculo Fiat-Shamir da prova STARK compacta.
+pub const SLH_DSA_STARK_FRI_BIND_DOMAIN: &[u8] = b"ARKHE-STARK-FRI-BIND-V1";
+
+/// Prova STARK compacta que atesta verificação off-chain de quórum SLH-DSA-SHA2-128s (FIPS 205)
+/// contra `MmrRootCheckpoint.slh_dsa_root_commitment`, respeitando o teto de 1232 B/tx.
+#[derive(AnchorSerialize, AnchorDeserialize, Clone, Debug, PartialEq, Eq)]
+pub struct CompactStarkRotationProof {
+    pub version: u8,
+    pub slh_dsa_root_commitment: [u8; 32],
+    pub fri_root: [u8; 32],
+    pub public_inputs_digest: [u8; 32],
+    pub proof_bytes: Vec<u8>,
+}
+
 /// Empacota picos `AKG-MMR-v2` da direita para a esquerda sobre picos ordenados da maior para a menor montanha.
 pub fn mmr_v2_bag_peaks(total_leaves: u64, peaks: &[[u8; 32]]) -> [u8; 32] {
     match peaks.len() {
@@ -535,6 +566,9 @@ pub mod arkhe_verify {
         checkpoint.updated_at_slot = slot;
         checkpoint.bump = ctx.bumps.checkpoint;
         checkpoint.pending_authority = Pubkey::default();
+        checkpoint.slh_dsa_root_commitment = [0u8; 32];
+        checkpoint.emergency_rotation_epoch = 0;
+        checkpoint.stark_emergency_enabled = false;
 
         emit!(CheckpointInitializedEvent {
             upgrade_authority: ctx.accounts.upgrade_authority.key(),
@@ -833,6 +867,29 @@ pub struct AcceptAuthority<'info> {
 }
 
 #[derive(Accounts)]
+pub struct ConfigureSlhDsaEmergencyRoot<'info> {
+    #[account(
+        mut,
+        seeds = [MMR_ROOT_SEED],
+        bump = checkpoint.bump,
+        has_one = authority @ ArkheError::UnauthorizedRootAuthority,
+    )]
+    pub checkpoint: Account<'info, MmrRootCheckpoint>,
+    pub authority: Signer<'info>,
+}
+
+#[derive(Accounts)]
+pub struct EmergencyRotateAuthorityWithStark<'info> {
+    #[account(
+        mut,
+        seeds = [MMR_ROOT_SEED],
+        bump = checkpoint.bump,
+    )]
+    pub checkpoint: Account<'info, MmrRootCheckpoint>,
+    pub relayer: Signer<'info>,
+}
+
+#[derive(Accounts)]
 pub struct PostMmrRoot<'info> {
     #[account(
         mut,
@@ -914,6 +971,12 @@ pub struct MmrRootCheckpoint {
     pub updated_at_slot: u64,
     pub bump: u8,
     pub pending_authority: Pubkey,
+    /// Compromisso BLAKE3 da raiz constitucional SLH-DSA-SHA2-128s (I-WG-06).
+    pub slh_dsa_root_commitment: [u8; 32],
+    /// Época monotônica de rotação emergencial SLH-DSA via STARK (proteção contra replay).
+    pub emergency_rotation_epoch: u64,
+    /// Habilitação explícita da verificação STARK emergencial (falso por padrão até auditoria PQ-STARK).
+    pub stark_emergency_enabled: bool,
 }
 
 /// Deterministic on-chain provenance record binding a BLAKE3 work hash to its creator wallet.
@@ -997,6 +1060,25 @@ pub struct MmrInclusionVerifiedEvent {
     pub slot: u64,
 }
 
+#[event]
+pub struct SlhDsaEmergencyRootConfiguredEvent {
+    pub authority: Pubkey,
+    pub slh_dsa_root_commitment: [u8; 32],
+    pub stark_emergency_enabled: bool,
+    pub slot: u64,
+}
+
+#[event]
+pub struct EmergencyAuthorityRotatedEvent {
+    pub previous_authority: Pubkey,
+    pub new_authority: Pubkey,
+    pub slh_dsa_root_commitment: [u8; 32],
+    pub rotation_epoch: u64,
+    pub envelope_hash: [u8; 32],
+    pub fri_root: [u8; 32],
+    pub slot: u64,
+}
+
 #[error_code]
 pub enum ArkheError {
     #[msg("Apenas a autoridade configurada pode atualizar o checkpoint MMR.")]
@@ -1055,6 +1137,18 @@ pub enum ArkheError {
     InvalidMmrPeakIndex,
     #[msg("Raiz AKG-MMR-v2 recalculada não corresponde ao checkpoint on-chain.")]
     MmrRootMismatch,
+    #[msg("Verificação STARK emergencial SLH-DSA está desabilitada neste checkpoint.")]
+    StarkEmergencyVerificationDisabled,
+    #[msg("Compromisso slh_dsa_root_commitment inválido ou não configurado.")]
+    InvalidSlhDsaRootCommitment,
+    #[msg("Compromisso slh_dsa_root_commitment da prova STARK diverge do checkpoint on-chain.")]
+    SlhDsaRootCommitmentMismatch,
+    #[msg("Época de rotação emergencial SLH-DSA inválida ou já consumida.")]
+    InvalidEmergencyRotationEpoch,
+    #[msg("Resumo do envelope de rotação emergencial SLH-DSA inválido (nulo).")]
+    InvalidEmergencyEnvelopeHash,
+    #[msg("Prova STARK compacta de rotação emergencial SLH-DSA inválida ou excede limite de tamanho.")]
+    InvalidStarkRotationProof,
 }
 
 #[cfg(test)]
