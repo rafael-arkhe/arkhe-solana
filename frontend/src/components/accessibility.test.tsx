@@ -111,9 +111,9 @@ type ThemeMode = 'dark' | 'light';
 
 function extractLightCssVars(tokensCss: string): Record<string, string> {
   const vars: Record<string, string> = {};
-  const rootMatch = tokensCss.match(/:root\s*\{([^}]*)\}/);
-  if (rootMatch) {
-    for (const [, name, value] of rootMatch[1].matchAll(/(--[a-z0-9-]+)\s*:\s*([^;]+);/g)) {
+  const rootBlocks = tokensCss.matchAll(/:root\s*\{([^}]*)\}/g);
+  for (const block of rootBlocks) {
+    for (const [, name, value] of block[1].matchAll(/(--[a-z0-9-]+)\s*:\s*([^;]+);/g)) {
       vars[name] = value.trim();
     }
   }
