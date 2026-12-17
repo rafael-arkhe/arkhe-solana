@@ -30,7 +30,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: rafael-arkhe/arkhe-chain
-          ref: 240cea1274255f076aee878387eeb8f8ddf90d8e # fix-ci-guard-legacy-solidity-sunset
+          ref: aa25317806ed50c5518c3f85af81e7c11539a253 # restore-registry-guard-pin-sync-wave2
           path: .architecture-registry-guard
           sparse-checkout: |
             architecture-registry.toml

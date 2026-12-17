@@ -1943,7 +1943,7 @@ impl SettlementNonceStore for PgSettlementNonceStore {
                 row.try_get::<Option<i32>, _>("destination_domain").ok()??,
             )
             .ok()?,
-            cctp_nonce: u64::try_from(row.try_get::<Option<i64>, _>("cctp_nonce").ok()??).ok()?,
+            cctp_nonce: row.try_get::<Option<String>, _>("cctp_nonce").ok()??,
             source_tx_hash: row.try_get::<Option<String>, _>("source_tx_hash").ok()??,
             message_hash: row.try_get::<Option<String>, _>("message_hash").ok()??,
             attestation_hex: row.try_get::<Option<String>, _>("attestation_hex").ok()??,
@@ -1999,8 +1999,6 @@ impl SettlementNonceStore for PgSettlementNonceStore {
             .map_err(|_| CctpError::InvalidRequest("destination_domain exceeds i32::MAX".into()))?;
         let amount = i64::try_from(receipt.amount_minor_units)
             .map_err(|_| CctpError::InvalidRequest("amount_minor_units exceeds i64::MAX".into()))?;
-        let cctp_nonce = i64::try_from(receipt.cctp_nonce)
-            .map_err(|_| CctpError::InvalidRequest("cctp_nonce exceeds i64::MAX".into()))?;
 
         let mut tx = self
             .pool
@@ -2031,7 +2029,7 @@ impl SettlementNonceStore for PgSettlementNonceStore {
         .bind(&receipt.provenance_hash)
         .bind(source_domain)
         .bind(destination_domain)
-        .bind(cctp_nonce)
+        .bind(&receipt.cctp_nonce)
         .bind(&receipt.source_tx_hash)
         .bind(&receipt.message_hash)
         .bind(&receipt.attestation_hex)
@@ -2548,7 +2546,7 @@ impl SettlementAnchorPort for DurableBridgeSettlementDispatcher {
                     provenance_hash: provenance_hash.to_owned(),
                     source_domain: spec.source_chain_id,
                     destination_domain: spec.destination_chain_id,
-                    cctp_nonce: spec.bridge_nonce,
+                    cctp_nonce: format!("0x{:064x}", spec.bridge_nonce),
                     source_tx_hash,
                     amount_minor_units: spec.amount_minor_units,
                     mint_recipient: spec.recipient.trim().to_owned(),
