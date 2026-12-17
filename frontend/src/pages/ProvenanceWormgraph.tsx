@@ -7,22 +7,29 @@ import {
   RefreshCw,
   Search,
   ShieldCheck,
+  Sparkles,
+  Upload,
 } from 'lucide-react';
-import { type FormEvent, useEffect, useState } from 'react';
+import { type ChangeEvent, type FormEvent, useEffect, useRef, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
-import {
-  type AnchoredMemoRecord,
-  fetchAnchoredMemoBySignature,
-  formatSolanaError,
-} from '../anchor/client';
+import { fetchAnchoredMemoBySignature, formatSolanaError } from '../anchor/client';
 import { ActivityFeedPanel } from '../components/ActivityFeedPanel';
 import { FormField } from '../components/FormField';
 import { getFormControlClassName } from '../components/formStyles';
 import { StatusBanner } from '../components/StatusBanner';
 import { useSolanaCopy } from '../i18n/solanaCopy';
-import { type MmrVerificationResult, verifyAkgMmrV2InclusionProof } from '../mmr/verifier';
+import {
+  generateAkgMmrV2RootAndProof,
+  type MmrVerificationResult,
+  verifyAkgMmrV2InclusionProof,
+} from '../mmr/verifier';
 import { getSolanaExplorerUrl, truncateAddress } from '../solana/config';
-import { useSolanaWorkspace } from '../solana/SolanaWorkspaceContext';
+import { buildDemoWorkMmrProof, isLiveExplorerRecord } from '../solana/demoWorkspace';
+import { useSolanaWorkspace, type WorkspaceWorkRecord } from '../solana/SolanaWorkspaceContext';
+
+export async function readProofFileText(file: File): Promise<string> {
+  return file.text();
+}
 
 export default function ProvenanceWormgraph() {
   const [searchParams] = useSearchParams();
@@ -34,7 +41,7 @@ export default function ProvenanceWormgraph() {
 
   const initialQuery = searchParams.get('sig') ?? searchParams.get('pda') ?? '';
   const [lookupInput, setLookupInput] = useState(initialQuery);
-  const [selectedWork, setSelectedWork] = useState<AnchoredMemoRecord | null>(null);
+  const [selectedWork, setSelectedWork] = useState<WorkspaceWorkRecord | null>(null);
   const [isSearching, setIsSearching] = useState(false);
   const [searchError, setSearchError] = useState<string | null>(null);
 
@@ -43,7 +50,9 @@ export default function ProvenanceWormgraph() {
   const [proofInput, setProofInput] = useState('');
   const [verifyError, setVerifyError] = useState<string | null>(null);
   const [isVerifying, setIsVerifying] = useState(false);
+  const [isLoadingSample, setIsLoadingSample] = useState(false);
   const [verificationResult, setVerificationResult] = useState<MmrVerificationResult | null>(null);
+  const proofFileInputRef = useRef<HTMLInputElement | null>(null);
 
   const expectedRootHex = expectedRootOverride ?? mmrCheckpoint?.rootHex ?? '';
 
@@ -148,9 +157,85 @@ export default function ProvenanceWormgraph() {
     };
   }, [searchParams, connection, isDemo, works]);
 
+  useEffect(() => {
+    if (!selectedWork || isLiveExplorerRecord(isDemo, selectedWork)) return;
+    let cancelled = false;
+    void buildDemoWorkMmrProof(works, selectedWork)
+      .then((bundle) => {
+        if (cancelled || !bundle) return;
+        setExpectedRootOverride(bundle.rootHex);
+        setProofInput(bundle.proofJson);
+        setVerifyError(null);
+        setVerificationResult(null);
+      })
+      .catch((err) => {
+        if (cancelled) return;
+        setVerifyError(err instanceof Error ? err.message : t('wormgraph.demoProofError'));
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [isDemo, selectedWork, works, t]);
+
   const handleLookupSubmit = (event: FormEvent) => {
     event.preventDefault();
     void lookupWork(lookupInput);
+  };
+
+  const handleProofFileChange = async (event: ChangeEvent<HTMLInputElement>) => {
+    const file = event.target.files?.[0];
+    if (!file) return;
+
+    setVerifyError(null);
+    setVerificationResult(null);
+
+    try {
+      const content = await readProofFileText(file);
+      if (!content.trim()) {
+        setVerifyError(t('wormgraph.verifyProofFileEmptyError'));
+        return;
+      }
+      setProofInput(content);
+    } catch {
+      setVerifyError(t('wormgraph.verifyProofFileReadError'));
+    } finally {
+      event.target.value = '';
+    }
+  };
+
+  const handleLoadDemoSample = async () => {
+    setVerifyError(null);
+    setVerificationResult(null);
+
+    const leaves = works.map((w) => w.recordHashHex);
+    if (leaves.length === 0) {
+      setVerifyError(t('wormgraph.demoSampleNoWorksError'));
+      return;
+    }
+
+    const selectedIndex = selectedWork
+      ? works.findIndex((w) => w.recordHashHex === selectedWork.recordHashHex)
+      : -1;
+    const targetIndex = Math.max(selectedIndex, 0);
+
+    setIsLoadingSample(true);
+    try {
+      const generated = await generateAkgMmrV2RootAndProof(leaves, targetIndex);
+      const proofPayload = {
+        profile: generated.profile,
+        leaf_index: generated.leaf_index,
+        total_leaves: generated.total_leaves,
+        hashes: generated.inclusion_proof_hashes,
+        directions: generated.inclusion_proof_directions,
+      };
+      setRecordHashHex(leaves[targetIndex]);
+      setExpectedRootOverride(generated.root_hash_hex);
+      setProofInput(JSON.stringify(proofPayload, null, 2));
+    } catch {
+      setVerifyError(t('wormgraph.demoSampleError'));
+    } finally {
+      setIsLoadingSample(false);
+    }
   };
 
   const handleVerifySubmit = async (event: FormEvent) => {
@@ -317,6 +402,8 @@ export default function ProvenanceWormgraph() {
                     setSelectedWork(w);
                     setRecordHashHex(w.recordHashHex);
                     setSearchError(null);
+                    setVerifyError(null);
+                    setVerificationResult(null);
                   }}
                   className="px-2.5 py-1 rounded-md bg-surface-container border border-outline-interactive hover:border-tertiary text-xs font-code-sm text-on-surface transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-tertiary focus-visible:ring-offset-2 focus-visible:ring-offset-surface-container-low"
                 >
@@ -341,15 +428,21 @@ export default function ProvenanceWormgraph() {
                     Registro SPL Memo ({selectedWork.version})
                   </span>
                 </div>
-                <a
-                  href={getSolanaExplorerUrl('tx', selectedWork.signature, network)}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="inline-flex items-center gap-1 text-xs text-tertiary hover:underline"
-                >
-                  <span>Solana Explorer</span>
-                  <ExternalLink className="w-3.5 h-3.5" />
-                </a>
+                {isLiveExplorerRecord(isDemo, selectedWork) ? (
+                  <a
+                    href={getSolanaExplorerUrl('tx', selectedWork.signature, network)}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1 text-xs text-tertiary hover:underline"
+                  >
+                    <span>Solana Explorer</span>
+                    <ExternalLink className="w-3.5 h-3.5" />
+                  </a>
+                ) : (
+                  <span className="inline-flex items-center px-2 py-0.5 rounded-md bg-surface-container-high border border-outline-variant text-[11px] font-medium text-on-surface-variant shrink-0">
+                    {t('wormgraph.localSimulationBadge')}
+                  </span>
+                )}
               </div>
               <dl className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs pt-1">
                 <div>
@@ -386,11 +479,33 @@ export default function ProvenanceWormgraph() {
           onSubmit={handleVerifySubmit}
           className="bg-surface-container-low border border-outline-variant rounded-xl p-5 sm:p-6 space-y-4"
         >
-          <div className="flex items-center gap-2">
-            <FileCheck2 className="w-4 h-4 text-primary" />
-            <h2 className="font-headline-sm text-base font-semibold text-on-surface">
-              {t('wormgraph.verifyHeading')}
-            </h2>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <FileCheck2 className="w-4 h-4 text-primary" />
+              <h2 className="font-headline-sm text-base font-semibold text-on-surface">
+                {t('wormgraph.verifyHeading')}
+              </h2>
+            </div>
+            {isDemo && (
+              <button
+                type="button"
+                onClick={() => void handleLoadDemoSample()}
+                disabled={isLoadingSample || works.length === 0}
+                className="px-3 py-1.5 rounded-lg bg-surface-container border border-outline-interactive hover:border-tertiary text-xs font-medium text-on-surface transition-colors inline-flex items-center gap-1.5 disabled:opacity-50 disabled:cursor-not-allowed focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-tertiary focus-visible:ring-offset-2 focus-visible:ring-offset-surface-container-low"
+              >
+                {isLoadingSample ? (
+                  <>
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />
+                    <span>{t('wormgraph.demoSampleLoading')}</span>
+                  </>
+                ) : (
+                  <>
+                    <Sparkles className="w-3.5 h-3.5 text-tertiary" aria-hidden="true" />
+                    <span>{t('wormgraph.demoSampleButton')}</span>
+                  </>
+                )}
+              </button>
+            )}
           </div>
 
           <FormField id="verify-hash" label={t('wormgraph.verifyHashLabel')}>
@@ -429,7 +544,31 @@ export default function ProvenanceWormgraph() {
             />
           </FormField>
 
-          <FormField id="verify-proof" label={t('wormgraph.verifyProofLabel')}>
+          <FormField
+            id="verify-proof"
+            label={t('wormgraph.verifyProofLabel')}
+            labelAction={
+              <div className="flex items-center">
+                <input
+                  ref={proofFileInputRef}
+                  id="verify-proof-file"
+                  type="file"
+                  accept=".json,application/json"
+                  onChange={(e) => void handleProofFileChange(e)}
+                  className="hidden"
+                  aria-label={t('wormgraph.verifyProofLoadFileButton')}
+                />
+                <button
+                  type="button"
+                  onClick={() => proofFileInputRef.current?.click()}
+                  className="px-2.5 py-1 rounded-md bg-surface-container border border-outline-interactive hover:border-tertiary text-[11px] font-medium text-on-surface transition-colors inline-flex items-center gap-1.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-tertiary focus-visible:ring-offset-2 focus-visible:ring-offset-surface-container-low"
+                >
+                  <Upload className="w-3.5 h-3.5 text-tertiary" aria-hidden="true" />
+                  <span>{t('wormgraph.verifyProofLoadFileButton')}</span>
+                </button>
+              </div>
+            }
+          >
             <textarea
               id="verify-proof"
               rows={4}

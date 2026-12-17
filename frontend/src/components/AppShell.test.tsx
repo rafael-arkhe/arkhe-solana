@@ -245,4 +245,22 @@ describe('AppShell accessibility', () => {
     expect(screen.getByTestId('theme-light')).toBeTruthy();
     expect(screen.getByTestId('theme-dark')).toBeTruthy();
   });
+
+  it('renders non-sticky header and opaque live-mode pill classes', () => {
+    const { container } = render(<StatefulAppShellHarness />);
+
+    const header = container.querySelector('header');
+    expect(header).not.toBeNull();
+    expect(header?.className).not.toMatch(/\bsticky\b/);
+    expect(header?.className).not.toMatch(/\btop-0\b/);
+    expect(header?.className).not.toMatch(/\bz-50\b/);
+
+    const liveModeButton = screen.getByTestId('mode-live-btn');
+    expect(liveModeButton.getAttribute('aria-pressed')).toBe('true');
+    expect(liveModeButton.className).toContain('bg-secondary-container');
+    expect(liveModeButton.className).toContain('text-on-secondary-container');
+    expect(liveModeButton.className).toContain('border-secondary-fixed');
+    expect(liveModeButton.className).not.toContain('bg-secondary-fixed/15');
+    expect(liveModeButton.className).not.toContain('border-secondary-fixed/40');
+  });
 });

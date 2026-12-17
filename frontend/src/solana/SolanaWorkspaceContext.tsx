@@ -109,7 +109,7 @@ function SolanaWorkspaceProviderInner({
   const live = useLiveSolanaTelemetry({ mode, connection, publicKey, programIdObj });
   onEnterLiveModeRef.current = live.resetTelemetryForLive;
 
-  const demo = useDemoWorkspaceState();
+  const demo = useDemoWorkspaceState(mode);
 
   const onTransactionConfirmedRefresh = useCallback(() => {
     void live.refreshBalance();
@@ -126,7 +126,6 @@ function SolanaWorkspaceProviderInner({
     settleDemoRoyalty: demo.settleDemoRoyalty,
     onTransactionConfirmedRefresh,
   });
-
   const clearActivities = useCallback(() => {
     if (mode === 'demo') {
       demo.clearDemoActivities();
