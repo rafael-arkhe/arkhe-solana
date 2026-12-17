@@ -45,6 +45,87 @@ pub trait SlhDsa128sVerifier {
     ) -> Result<(), String>;
 }
 
+impl Fips205Context {
+    pub const fn as_bytes(self) -> &'static [u8] {
+        match self {
+            Self::EmergencyRotationV1 => b"arkhe-slh-dsa-emergency-rotation-v1",
+            Self::ContingencyAttestationV1 => b"arkhe-slh-dsa-contingency-v1",
+            Self::WormgraphContingencyV1 => b"arkhe-wormgraph-slh-dsa-v1",
+        }
+    }
+
+    pub fn is_registered(ctx: &[u8]) -> bool {
+        matches!(
+            ctx,
+            b"arkhe-slh-dsa-emergency-rotation-v1"
+                | b"arkhe-slh-dsa-contingency-v1"
+                | b"arkhe-wormgraph-slh-dsa-v1"
+        )
+    }
+}
+
+impl SlhDsa128sPublicKey {
+    /// Decodifica uma chave pública SLH-DSA-SHA2-128s (32 bytes) via `arkhe-pqc-core`.
+    pub fn from_bytes(bytes: &[u8]) -> Result<Self, String> {
+        let pk = arkhe_pqc_core::SlhDsaSha2_128sPublicKey::from_bytes(bytes)
+            .map_err(|e| format!("chave pública SLH-DSA-SHA2-128s inválida: {e}"))?;
+        Ok(Self {
+            bytes: pk.to_bytes(),
+        })
+    }
+}
+
+impl SlhDsa128sVerifier for SlhDsa128sPublicKey {
+    fn verify_slh_dsa_128s(
+        &self,
+        message: &[u8],
+        signature: &[u8],
+        context: &[u8],
+    ) -> Result<(), String> {
+        verify_slh_dsa_128s_strict(&self.bytes, message, signature, context)
+    }
+}
+
+/// Verifica assinatura `SLH-DSA-SHA2-128s` (FIPS 205, 7856 bytes) de forma fail-closed
+/// delegando integralmente a `arkhe-pqc-core` (sem reimplementar `fips205`).
+pub fn verify_slh_dsa_128s_strict(
+    public_key: &[u8],
+    message: &[u8],
+    signature: &[u8],
+    context: &[u8],
+) -> Result<(), String> {
+    if context.is_empty() {
+        return Err(
+            "contexto FIPS 205 vazio é proibido em verificação ativa SLH-DSA (fail-closed)".into(),
+        );
+    }
+    if context.len() > 255 {
+        return Err("contexto FIPS 205 excede o limite normativo de 255 bytes".into());
+    }
+    if !Fips205Context::is_registered(context) {
+        return Err("contexto FIPS 205 não registrado no catálogo normativo Arkhe".into());
+    }
+    arkhe_pqc_core::verify_slh_dsa_sha2_128s(public_key, message, signature, context)
+        .map_err(|e| format!("falha na verificação SLH-DSA-SHA2-128s (FIPS 205): {e}"))
+}
+
+/// Calcula o compromisso `BLAKE3` de 32 bytes sobre um conjunto não vazio de chaves públicas
+/// SLH-DSA-SHA2-128s (32 bytes cada), ancorável em `MmrRootCheckpoint.slh_dsa_root_commitment`.
+pub fn compute_slh_dsa_root_commitment(
+    public_keys: &[[u8; SLH_DSA_128S_PK_LEN]],
+) -> Result<[u8; 32], String> {
+    if public_keys.is_empty() {
+        return Err("conjunto de chaves públicas SLH-DSA-128s não pode ser vazio".into());
+    }
+    let mut hasher = blake3::Hasher::new();
+    hasher.update(SLH_DSA_ROOT_COMMITMENT_DOMAIN);
+    hasher.update(&(public_keys.len() as u32).to_le_bytes());
+    for pk in public_keys {
+        hasher.update(pk);
+    }
+    Ok(*hasher.finalize().as_bytes())
+}
+
 /// Registro unificado de contextos FIPS 204 (ML-DSA-65) compartilhado entre os repositórios Arkhe.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Fips204Context {
@@ -306,5 +387,50 @@ mod tests {
 
         let longo = [b'a'; 256];
         assert!(verify_mldsa65_strict(&pk_bytes, msg, &sig, &longo).is_err());
+    }
+
+    #[test]
+    fn verify_slh_dsa_128s_strict_rejects_empty_context() {
+        assert!(!Fips205Context::is_registered(b""));
+        assert_eq!(SLH_DSA_128S_PK_LEN, 32);
+        assert_eq!(SLH_DSA_128S_SIG_LEN, 7856);
+
+        let seed = [0x3Cu8; arkhe_pqc_core::SLH_DSA_SHA2_128S_SEED_LEN];
+        let (pk, sk) =
+            arkhe_pqc_core::keygen_slh_dsa_sha2_128s_from_seed(&seed).expect("keygen slh-dsa-128s");
+        let pk_bytes = pk.to_bytes();
+        let msg = b"arkhe-solana-slh-dsa-contingency-attestation";
+        let ctx = Fips205Context::EmergencyRotationV1.as_bytes();
+        let sig = sk
+            .sign_deterministic(msg, ctx)
+            .expect("assinatura SLH-DSA-SHA2-128s válida");
+        assert_eq!(sig.len(), 7856);
+
+        // Contexto registrado válido é aceito tanto pela função quanto pelo trait.
+        verify_slh_dsa_128s_strict(&pk_bytes, msg, &sig, ctx)
+            .expect("assinatura SLH-DSA-128s com contexto registrado deve passar");
+        let typed_pk = SlhDsa128sPublicKey::from_bytes(&pk_bytes).expect("pk slh-dsa válida");
+        typed_pk
+            .verify_slh_dsa_128s(msg, &sig, ctx)
+            .expect("verificação via trait SlhDsa128sVerifier deve passar");
+
+        // Contexto vazio deve ser rejeitado fail-closed em pt-BR.
+        let err = verify_slh_dsa_128s_strict(&pk_bytes, msg, &sig, b"")
+            .expect_err("contexto FIPS 205 vazio deve ser rejeitado fail-closed");
+        assert!(
+            err.contains("vazio") && err.contains("proibido"),
+            "mensagem de erro deve explicar rejeição fail-closed de contexto vazio, recebido: {err}"
+        );
+
+        // Contexto não registrado e mensagem adulterada falham fail-closed.
+        assert!(verify_slh_dsa_128s_strict(&pk_bytes, msg, &sig, b"arkhe-nao-registrado").is_err());
+        assert!(verify_slh_dsa_128s_strict(&pk_bytes, b"tampered", &sig, ctx).is_err());
+
+        // Compromisso blake3 para MmrRootCheckpoint é determinístico e rejeita conjunto vazio.
+        assert!(compute_slh_dsa_root_commitment(&[]).is_err());
+        let c1 = compute_slh_dsa_root_commitment(&[pk_bytes]).expect("commitment");
+        let c2 = compute_slh_dsa_root_commitment(&[pk_bytes]).expect("commitment determinístico");
+        assert_eq!(c1, c2);
+        assert_ne!(c1, [0u8; 32]);
     }
 }
