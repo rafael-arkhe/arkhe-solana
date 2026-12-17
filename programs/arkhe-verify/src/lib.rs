@@ -32,12 +32,19 @@ pub const ROYALTY_VOUCHER_MESSAGE_LEN: usize = 160;
 /// Minimum length of an Ed25519SigVerify precompile instruction header (2-byte header + 14-byte offsets).
 const ED25519_HEADER_LEN: usize = 16;
 
+/// Limite de pacote de transação legacy da Solana (IPv6 MTU 1280 - 48 bytes de cabeçalho).
+pub const SOLANA_TX_PACKET_LIMIT_BYTES: usize = 1232;
+
 /// Profundidade máxima permitida de prova de inclusão `AKG-MMR-v2` on-chain
 /// (limita o orçamento de computação Solana e suporta até 2^32 folhas).
 pub const MAX_MMR_PROOF_DEPTH: usize = 32;
 
 /// Número máximo de picos auxiliares permitidos na verificação `AKG-MMR-v2` on-chain.
 pub const MAX_MMR_PEAKS: usize = 32;
+
+/// Teto combinado de hashes (`siblings + left_peaks + right_peaks`) de uma prova `AKG-MMR-v2`
+/// que cabe em uma única transação legacy Solana de 1232 bytes (`verify_mmr_inclusion`).
+pub const MAX_MMR_SINGLE_TX_HASHES: usize = 30;
 
 /// Número máximo de hashes aceitos em uma prova de inclusão `AKG-MMR-v2` (limite O(log N) para u64).
 pub const MAX_MMR_PROOF_HASHES: usize = 128;
@@ -204,7 +211,8 @@ pub fn mmr_bag_hash(total_leaves: u64, right_acc: &[u8; 32], left_peak: &[u8; 32
 }
 
 /// Verifica estritamente uma prova de inclusão `AKG-MMR-v2` para `leaf` contra `expected_root`
-/// com profundidade e número de picos limitados (`MAX_MMR_PROOF_DEPTH`, `MAX_MMR_PEAKS`).
+/// com profundidade, picos auxiliares e orçamento combinado limitados (`MAX_MMR_PROOF_DEPTH`,
+/// `MAX_MMR_PEAKS` e `MAX_MMR_SINGLE_TX_HASHES`).
 pub fn verify_akg_mmr_v2_inclusion(
     leaf: &[u8; 32],
     proof: &MmrInclusionProofArgs,
@@ -227,6 +235,15 @@ pub fn verify_akg_mmr_v2_inclusion(
         .ok_or_else(|| error!(ArkheError::MmrProofDepthExceeded))?;
     require!(
         aux_peaks <= MAX_MMR_PEAKS,
+        ArkheError::MmrProofDepthExceeded
+    );
+    let total_hashes = proof
+        .siblings
+        .len()
+        .checked_add(aux_peaks)
+        .ok_or_else(|| error!(ArkheError::MmrProofDepthExceeded))?;
+    require!(
+        total_hashes <= MAX_MMR_SINGLE_TX_HASHES,
         ArkheError::MmrProofDepthExceeded
     );
 
@@ -1646,6 +1663,28 @@ mod tests {
             right_peaks: vec![],
         };
         assert!(verify_akg_mmr_v2_inclusion(&leaf, &deep_proof, &root).is_err());
+
+        // Soma combinada (siblings + left_peaks + right_peaks) acima de MAX_MMR_SINGLE_TX_HASHES
+        // é rejeitada mesmo quando irmãos e picos ficam isoladamente abaixo de 32.
+        let combined_overflow_proof = MmrInclusionProofArgs {
+            leaf_index: 0,
+            total_leaves: (1u64 << 16) + ((1u64 << 15) - 1),
+            siblings: vec![[0x11u8; 32]; 16],
+            left_peaks: vec![],
+            right_peaks: vec![[0x22u8; 32]; MAX_MMR_SINGLE_TX_HASHES - 15],
+        };
+        assert_eq!(
+            combined_overflow_proof.siblings.len()
+                + combined_overflow_proof.left_peaks.len()
+                + combined_overflow_proof.right_peaks.len(),
+            MAX_MMR_SINGLE_TX_HASHES + 1
+        );
+        let combined_err = verify_akg_mmr_v2_inclusion(&leaf, &combined_overflow_proof, &root)
+            .expect_err("prova acima de MAX_MMR_SINGLE_TX_HASHES deve falhar");
+        assert!(
+            combined_err.to_string().contains("MmrProofDepthExceeded"),
+            "erro inesperado: {combined_err}"
+        );
 
         // Índice fora do intervalo é rejeitado.
         let oob_proof = MmrInclusionProofArgs {
