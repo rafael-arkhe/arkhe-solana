@@ -134,7 +134,7 @@ export function AppShell({ defaultMobileNavOpen = false }: AppShellProps = {}) {
       </a>
 
       {/* Shared Top Navigation Bar */}
-      <header className="sticky top-0 z-50 bg-surface-container/95 backdrop-blur-md border-b border-outline-variant/40">
+      <header className="bg-surface-container/95 backdrop-blur-md border-b border-outline-variant/40">
         <div className="max-w-[1440px] mx-auto px-4 sm:px-5 py-2 sm:py-0 sm:h-16 flex flex-wrap sm:flex-nowrap items-center justify-between gap-2 sm:gap-2.5">
           {/* Left: Brand & Horizontal Route Links */}
           <div className="flex items-center gap-3 xl:gap-4 min-w-0 order-1 sm:order-none">
@@ -182,7 +182,7 @@ export function AppShell({ defaultMobileNavOpen = false }: AppShellProps = {}) {
               onClick={() => handleSelectMode('live')}
               className={`px-2.5 py-1 rounded-full text-xs font-medium transition-colors duration-150 inline-flex items-center justify-center gap-1.5 whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-tertiary ${
                 !isDemo
-                  ? 'bg-secondary-fixed/15 text-secondary-fixed border border-secondary-fixed/40'
+                  ? 'bg-secondary-container text-on-secondary-container border border-secondary-fixed'
                   : 'text-on-surface-variant hover:text-on-surface border border-transparent'
               }`}
             >

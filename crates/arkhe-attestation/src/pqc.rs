@@ -12,6 +12,15 @@ use fips204::traits::{SerDes, Verifier};
 pub const MLDSA65_PK_LEN: usize = ml_dsa_65::PK_LEN;
 pub const MLDSA65_SIG_LEN: usize = ml_dsa_65::SIG_LEN;
 
+/// Comprimento normativo da chave pública NIST FIPS 205 SLH-DSA-SHA2-128s (32 bytes).
+pub const SLH_DSA_128S_PK_LEN: usize = arkhe_pqc_core::SLH_DSA_SHA2_128S_PK_LEN;
+
+/// Comprimento normativo da assinatura NIST FIPS 205 SLH-DSA-SHA2-128s (7856 bytes).
+pub const SLH_DSA_128S_SIG_LEN: usize = arkhe_pqc_core::SLH_DSA_SHA2_128S_SIG_LEN;
+
+/// Contexto canônico não vazio FIPS 205 para contingência constitucional (Invariante I-WG-06).
+pub const FIPS205_CTX_CONTINGENCY_V1: &[u8] = b"arkhe-l4-slh-dsa-contingency-v1";
+
 /// Registro unificado de contextos FIPS 204 (ML-DSA-65) compartilhado entre os repositórios Arkhe.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Fips204Context {
@@ -97,6 +106,44 @@ pub fn verify_mldsa65_strict(
     } else {
         Err("assinatura ML-DSA-65 inválida para a mensagem e contexto informados".into())
     }
+}
+
+/// Verifica assinatura `SLH-DSA-SHA2-128s` (NIST FIPS 205) off-chain de forma fail-closed
+/// via `arkhe-pqc-core`, impondo contexto de domínio não vazio (`1..=255` bytes) e
+/// comprimentos normativos (chave pública 32 B, assinatura 7856 B).
+///
+/// A verificação é estritamente off-chain (Fase 1 de I-WG-06) porque uma assinatura de
+/// 7856 bytes excede o limite de 1232 B/tx da Solana; apenas o compromisso BLAKE3 de
+/// 32 bytes é ancorado em `MmrRootCheckpoint.slh_dsa_root_commitment`.
+pub fn verify_slh_dsa_128s_strict(
+    public_key: &[u8],
+    message: &[u8],
+    signature: &[u8],
+    context: &[u8],
+) -> Result<(), String> {
+    if context.is_empty() {
+        return Err("contexto FIPS 205 vazio é proibido em verificação ativa (fail-closed)".into());
+    }
+    if context.len() > arkhe_pqc_core::MAX_FIPS204_CONTEXT_LEN {
+        return Err("contexto FIPS 205 excede o limite normativo de 255 bytes".into());
+    }
+    if public_key.len() != SLH_DSA_128S_PK_LEN {
+        return Err(format!(
+            "tamanho inválido da chave pública SLH-DSA-SHA2-128s: esperado {} bytes, recebido {} bytes",
+            SLH_DSA_128S_PK_LEN,
+            public_key.len()
+        ));
+    }
+    if signature.len() != SLH_DSA_128S_SIG_LEN {
+        return Err(format!(
+            "tamanho inválido da assinatura SLH-DSA-SHA2-128s: esperado {} bytes, recebido {} bytes",
+            SLH_DSA_128S_SIG_LEN,
+            signature.len()
+        ));
+    }
+
+    arkhe_pqc_core::verify_slh_dsa_sha2_128s(public_key, message, signature, context)
+        .map_err(|err| format!("assinatura SLH-DSA-SHA2-128s inválida: {err}"))
 }
 
 /// Verifica uma atestação pós-quântica completa (`ML-DSA-65` + inclusão `AKG-MMR-v2`).
@@ -273,5 +320,73 @@ mod tests {
 
         let longo = [b'a'; 256];
         assert!(verify_mldsa65_strict(&pk_bytes, msg, &sig, &longo).is_err());
+    }
+
+    #[test]
+    fn verify_slh_dsa_128s_strict_accepts_valid_and_rejects_tampered() {
+        assert_eq!(SLH_DSA_128S_PK_LEN, 32);
+        assert_eq!(SLH_DSA_128S_SIG_LEN, 7856);
+
+        let seed = [0x44u8; arkhe_pqc_core::SLH_DSA_SHA2_128S_SEED_LEN];
+        let (pk, sk) = arkhe_pqc_core::keygen_slh_dsa_sha2_128s_from_seed(&seed)
+            .expect("keygen determinístico SLH-DSA-SHA2-128s");
+        let pk_bytes = pk.to_bytes();
+        let msg = b"arkhe-solana-contingency-root-commitment-v1";
+        let sig = sk
+            .sign_deterministic(msg, FIPS205_CTX_CONTINGENCY_V1)
+            .expect("assinatura SLH-DSA-SHA2-128s válida");
+
+        // Assinatura válida com contexto não vazio deve ser aceita.
+        assert_eq!(
+            verify_slh_dsa_128s_strict(&pk_bytes, msg, &sig, FIPS205_CTX_CONTINGENCY_V1),
+            Ok(())
+        );
+
+        // Contexto vazio deve ser rejeitado (fail-closed).
+        let empty_err = verify_slh_dsa_128s_strict(&pk_bytes, msg, &sig, b"")
+            .expect_err("contexto FIPS 205 vazio deve ser rejeitado");
+        assert!(
+            empty_err.contains("vazio") && empty_err.contains("proibido"),
+            "mensagem esperada em pt-BR, recebido: {empty_err}"
+        );
+
+        // Contexto > 255 bytes deve ser rejeitado.
+        let long_ctx = [b'c'; 256];
+        assert!(verify_slh_dsa_128s_strict(&pk_bytes, msg, &sig, &long_ctx).is_err());
+
+        // Mensagem adulterada deve ser rejeitada.
+        assert!(verify_slh_dsa_128s_strict(
+            &pk_bytes,
+            b"mensagem-adulterada",
+            &sig,
+            FIPS205_CTX_CONTINGENCY_V1
+        )
+        .is_err());
+
+        // Assinatura adulterada deve ser rejeitada.
+        let mut tampered_sig = sig;
+        tampered_sig[0] ^= 0x01;
+        assert!(verify_slh_dsa_128s_strict(
+            &pk_bytes,
+            msg,
+            &tampered_sig,
+            FIPS205_CTX_CONTINGENCY_V1
+        )
+        .is_err());
+
+        // Contexto divergente deve ser rejeitado.
+        assert!(
+            verify_slh_dsa_128s_strict(&pk_bytes, msg, &sig, b"arkhe-outro-contexto-v1").is_err()
+        );
+
+        // Comprimentos inválidos de chave pública e assinatura devem ser rejeitados.
+        assert!(
+            verify_slh_dsa_128s_strict(&pk_bytes[..16], msg, &sig, FIPS205_CTX_CONTINGENCY_V1)
+                .is_err()
+        );
+        assert!(
+            verify_slh_dsa_128s_strict(&pk_bytes, msg, &sig[..64], FIPS205_CTX_CONTINGENCY_V1)
+                .is_err()
+        );
     }
 }
