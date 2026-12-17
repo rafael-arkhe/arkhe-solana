@@ -14,11 +14,7 @@ import {
 } from 'lucide-react';
 import { type FormEvent, useEffect, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
-import {
-  type AnchoredMemoRecord,
-  fetchAnchoredMemoBySignature,
-  formatSolanaError,
-} from '../anchor/client';
+import { fetchAnchoredMemoBySignature, formatSolanaError } from '../anchor/client';
 import { ActivityFeedPanel } from '../components/ActivityFeedPanel';
 import { FileDropzone } from '../components/FileDropzone';
 import { FormField } from '../components/FormField';
@@ -33,7 +29,12 @@ import {
   verifyAkgMmrV2InclusionProof,
 } from '../mmr/verifier';
 import { getSolanaExplorerUrl, truncateAddress } from '../solana/config';
-import { useSolanaWorkspace } from '../solana/SolanaWorkspaceContext';
+import { buildDemoWorkMmrProof, isLiveExplorerRecord } from '../solana/demoWorkspace';
+import { useSolanaWorkspace, type WorkspaceWorkRecord } from '../solana/SolanaWorkspaceContext';
+
+export async function readProofFileText(file: File): Promise<string> {
+  return file.text();
+}
 
 export default function ProvenanceWormgraph() {
   const [searchParams] = useSearchParams();
@@ -45,7 +46,7 @@ export default function ProvenanceWormgraph() {
 
   const initialQuery = searchParams.get('sig') ?? searchParams.get('pda') ?? '';
   const [lookupInput, setLookupInput] = useState(initialQuery);
-  const [selectedWork, setSelectedWork] = useState<AnchoredMemoRecord | null>(null);
+  const [selectedWork, setSelectedWork] = useState<WorkspaceWorkRecord | null>(null);
   const [isSearching, setIsSearching] = useState(false);
   const [searchError, setSearchError] = useState<string | null>(null);
 
@@ -164,6 +165,29 @@ export default function ProvenanceWormgraph() {
     };
   }, [searchParams, connection, isDemo, works]);
 
+  useEffect(() => {
+    if (!selectedWork || isLiveExplorerRecord(isDemo, selectedWork)) return;
+    let cancelled = false;
+    void buildDemoWorkMmrProof(works, selectedWork)
+      .then((bundle) => {
+        if (cancelled || !bundle) return;
+        setExpectedRootOverride(bundle.rootHex);
+        setProofInput(bundle.proofJson);
+        setVerifyError(null);
+        setVerificationResult(null);
+        setVerificationReceipt(null);
+        setReceiptCopied(false);
+        setReceiptError(null);
+      })
+      .catch((err) => {
+        if (cancelled) return;
+        setVerifyError(err instanceof Error ? err.message : t('wormgraph.demoProofError'));
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [isDemo, selectedWork, works, t]);
+
   const handleLookupSubmit = (event: FormEvent) => {
     event.preventDefault();
     void lookupWork(lookupInput);
@@ -176,11 +200,15 @@ export default function ProvenanceWormgraph() {
     setReceiptCopied(false);
     setReceiptError(null);
     try {
-      const text = await file.text();
+      const text = await readProofFileText(file);
+      if (!text.trim()) {
+        setVerifyError(t('wormgraph.verifyProofFileEmptyError'));
+        return;
+      }
       setProofInput(text);
       setProofFileName(file.name);
     } catch {
-      setVerifyError(t('wormgraph.proofFileReadError'));
+      setVerifyError(t('wormgraph.verifyProofFileReadError'));
     }
   };
 
@@ -191,13 +219,15 @@ export default function ProvenanceWormgraph() {
     setVerificationReceipt(null);
     setReceiptCopied(false);
     setReceiptError(null);
+
+    const leaves = works.map((work) => work.recordHashHex).filter(Boolean);
+    if (leaves.length === 0) {
+      setVerifyError(t('wormgraph.demoSampleNoWorksError'));
+      return;
+    }
+
     setIsLoadingDemoProof(true);
     try {
-      const leaves = works.map((work) => work.recordHashHex).filter(Boolean);
-      if (leaves.length === 0) {
-        setVerifyError(t('wormgraph.loadDemoProofError'));
-        return;
-      }
       const selectedIndex = selectedWork ? leaves.indexOf(selectedWork.recordHashHex) : 0;
       const targetIndex = Math.max(selectedIndex, 0);
       const generated = await generateAkgMmrV2RootAndProof(leaves, targetIndex);
@@ -248,7 +278,6 @@ export default function ProvenanceWormgraph() {
     document.body.removeChild(anchor);
     URL.revokeObjectURL(url);
   };
-
   const handleVerifySubmit = async (event: FormEvent) => {
     event.preventDefault();
     setVerifyError(null);
@@ -418,6 +447,11 @@ export default function ProvenanceWormgraph() {
                     setSelectedWork(w);
                     setRecordHashHex(w.recordHashHex);
                     setSearchError(null);
+                    setVerifyError(null);
+                    setVerificationResult(null);
+                    setVerificationReceipt(null);
+                    setReceiptCopied(false);
+                    setReceiptError(null);
                   }}
                   className="px-2.5 py-1 rounded-md bg-surface-container border border-outline-interactive hover:border-tertiary text-xs font-code-sm text-on-surface transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-tertiary focus-visible:ring-offset-2 focus-visible:ring-offset-surface-container-low"
                 >
@@ -442,15 +476,21 @@ export default function ProvenanceWormgraph() {
                     Registro SPL Memo ({selectedWork.version})
                   </span>
                 </div>
-                <a
-                  href={getSolanaExplorerUrl('tx', selectedWork.signature, network)}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="inline-flex items-center gap-1 text-xs text-tertiary hover:underline"
-                >
-                  <span>Solana Explorer</span>
-                  <ExternalLink className="w-3.5 h-3.5" />
-                </a>
+                {isLiveExplorerRecord(isDemo, selectedWork) ? (
+                  <a
+                    href={getSolanaExplorerUrl('tx', selectedWork.signature, network)}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1 text-xs text-tertiary hover:underline"
+                  >
+                    <span>Solana Explorer</span>
+                    <ExternalLink className="w-3.5 h-3.5" />
+                  </a>
+                ) : (
+                  <span className="inline-flex items-center px-2 py-0.5 rounded-md bg-surface-container-high border border-outline-variant text-[11px] font-medium text-on-surface-variant shrink-0">
+                    {t('wormgraph.localSimulationBadge')}
+                  </span>
+                )}
               </div>
               <dl className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs pt-1">
                 <div>
@@ -498,8 +538,8 @@ export default function ProvenanceWormgraph() {
               <button
                 type="button"
                 onClick={() => void handleLoadDemoProof()}
-                disabled={isLoadingDemoProof}
-                className="px-3 py-1.5 rounded-lg bg-surface-container border border-outline-interactive hover:border-tertiary text-xs font-medium text-on-surface transition-colors inline-flex items-center gap-1.5 disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-tertiary focus-visible:ring-offset-2 focus-visible:ring-offset-surface-container-low"
+                disabled={isLoadingDemoProof || works.length === 0}
+                className="px-3 py-1.5 rounded-lg bg-surface-container border border-outline-interactive hover:border-tertiary text-xs font-medium text-on-surface transition-colors inline-flex items-center gap-1.5 disabled:opacity-50 disabled:cursor-not-allowed focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-tertiary focus-visible:ring-offset-2 focus-visible:ring-offset-surface-container-low"
               >
                 {isLoadingDemoProof ? (
                   <>

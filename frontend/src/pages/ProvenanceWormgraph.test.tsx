@@ -86,6 +86,9 @@ describe('ProvenanceWormgraph AKG-MMR-v2 file upload, Demo Offline proof, and re
     const user = userEvent.setup();
     const { container } = renderWormgraph('/wormgraph');
 
+    // Demo sample button is hidden outside Demo Offline mode
+    expect(screen.queryByRole('button', { name: /Carregar prova de exemplo/i })).toBeNull();
+
     const hashInput = screen.getByLabelText(/Resumo BLAKE3 da Obra/i);
     await user.clear(hashInput);
     await user.type(hashInput, leaves[0]);
@@ -118,7 +121,58 @@ describe('ProvenanceWormgraph AKG-MMR-v2 file upload, Demo Offline proof, and re
     await user.click(screen.getByRole('button', { name: /Verificar Inclusão/i }));
 
     await waitFor(() => {
-      expect(screen.getByText(/verificada localmente via WASM/i)).toBeTruthy();
+      const status = screen.getByRole('status');
+      expect(status.textContent).toContain(AKG_MMR_PROFILE_ID);
+      expect(status.textContent).toContain('verificada localmente via WASM');
+    });
+  });
+
+  it('loads AKG-MMR-v2 proof from file picker and verifies locally', async () => {
+    const { works } = setupWorkspace('live');
+    const leaves = works.map((work) => work.recordHashHex);
+    const generated = await generateAkgMmrV2RootAndProof(leaves, 0);
+    const proofJson = JSON.stringify(
+      {
+        profile: generated.profile,
+        leaf_index: generated.leaf_index,
+        total_leaves: generated.total_leaves,
+        hashes: generated.inclusion_proof_hashes,
+        directions: generated.inclusion_proof_directions,
+      },
+      null,
+      2,
+    );
+
+    const user = userEvent.setup();
+    renderWormgraph('/wormgraph');
+
+    const hashInput = screen.getByLabelText(/Resumo BLAKE3 da Obra/i) as HTMLInputElement;
+    const rootInput = screen.getByLabelText(/Raiz MMR Esperada/i) as HTMLInputElement;
+    const proofTextarea = screen.getByLabelText(/Prova de Inclusão/i) as HTMLTextAreaElement;
+
+    await user.clear(hashInput);
+    await user.type(hashInput, leaves[0]);
+    await user.clear(rootInput);
+    await user.type(rootInput, generated.root_hash_hex);
+
+    const fileInput = document.getElementById('verify-proof-file') as HTMLInputElement;
+    expect(fileInput).toBeTruthy();
+    expect(fileInput.type).toBe('file');
+    expect(fileInput.accept).toBe('.json,application/json');
+
+    const proofFile = new File([proofJson], 'proof.json', { type: 'application/json' });
+    await user.upload(fileInput, proofFile);
+
+    await waitFor(() => {
+      expect(proofTextarea.value).toBe(proofJson);
+    });
+
+    await user.click(screen.getByRole('button', { name: /Verificar Inclusão/i }));
+
+    await waitFor(() => {
+      const status = screen.getByRole('status');
+      expect(status.textContent).toContain(AKG_MMR_PROFILE_ID);
+      expect(status.textContent).toContain('verificada localmente via WASM');
     });
   });
 
@@ -131,20 +185,24 @@ describe('ProvenanceWormgraph AKG-MMR-v2 file upload, Demo Offline proof, and re
     await user.click(screen.getByRole('button', { name: /Carregar prova de exemplo/i }));
 
     const hashInput = screen.getByLabelText(/Resumo BLAKE3 da Obra/i) as HTMLInputElement;
+    const rootInput = screen.getByLabelText(/Raiz MMR Esperada/i) as HTMLInputElement;
     const proofTextarea = screen.getByLabelText(
       /Prova de Inclusão \(JSON obrigatório\)/i,
     ) as HTMLTextAreaElement;
 
     await waitFor(() => {
       expect(hashInput.value).toBe(works[0].recordHashHex);
-      expect(proofTextarea.value).toContain(AKG_MMR_PROFILE_ID);
+      expect(rootInput.value).toMatch(/^[0-9a-f]{64}$/);
+      expect(proofTextarea.value).toContain(`"profile": "${AKG_MMR_PROFILE_ID}"`);
     });
 
     // Click 2: Verificar Inclusão
     await user.click(screen.getByRole('button', { name: /Verificar Inclusão/i }));
 
     await waitFor(() => {
-      expect(screen.getByText(/verificada localmente via WASM/i)).toBeTruthy();
+      const status = screen.getByRole('status');
+      expect(status.textContent).toContain(AKG_MMR_PROFILE_ID);
+      expect(status.textContent).toContain('verificada localmente via WASM');
     });
   });
 
@@ -200,5 +258,22 @@ describe('ProvenanceWormgraph AKG-MMR-v2 file upload, Demo Offline proof, and re
       const downloadedReceipt = JSON.parse(await capturedBlob.text()) as VerificationReceipt;
       expect(downloadedReceipt).toEqual(copiedReceipt);
     }
+  });
+
+  it('shows pt-BR error banner when reading selected proof file fails', async () => {
+    renderWormgraph('/wormgraph?mode=demo');
+
+    const fileInput = document.getElementById('verify-proof-file') as HTMLInputElement;
+    const brokenFile = new File(['{}'], 'broken.json', { type: 'application/json' });
+    vi.spyOn(brokenFile, 'text').mockRejectedValue(new Error('disk read failure'));
+
+    fireEvent.change(fileInput, { target: { files: [brokenFile] } });
+
+    await waitFor(() => {
+      const alert = screen.getByRole('alert');
+      expect(alert.textContent).toContain(
+        'Não foi possível ler o arquivo de prova .json selecionado.',
+      );
+    });
   });
 });

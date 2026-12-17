@@ -37,14 +37,8 @@ let wasmReadyPromise: Promise<void> | null = null;
 function isNodeRuntime(): boolean {
   const g = globalThis as {
     process?: { versions?: { node?: string } };
-    window?: unknown;
-    navigator?: { userAgent?: string };
   };
-  return (
-    typeof g.process?.versions?.node === 'string' &&
-    (typeof g.window === 'undefined' ||
-      (typeof g.navigator?.userAgent === 'string' && g.navigator.userAgent.includes('jsdom')))
-  );
+  return typeof g.process?.versions?.node === 'string';
 }
 
 /**
