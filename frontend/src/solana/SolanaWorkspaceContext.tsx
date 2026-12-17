@@ -27,6 +27,7 @@ import {
 import {
   getArkheProgramId,
   getNetworkOptions,
+  getSolanaExplorerUrl,
   type NetworkOption,
   type SolanaNetworkId,
 } from './config';
@@ -46,6 +47,7 @@ import {
   type WorkspaceWorkRecord,
   writeSessionWorkspaceMode,
 } from './demoWorkspace';
+import type { ExplorerRecordRef } from './demoWorkspaceAdapter';
 
 export type { WorkspaceMode, WorkspaceWorkRecord } from './demoWorkspace';
 
@@ -91,6 +93,8 @@ export interface SolanaWorkspaceContextValue {
     signature: string;
     slot: number;
   };
+  getDemoProofForWork: (recordHashHexOrSignature: string) => string | null;
+  getRecordExplorerUrl: (record: ExplorerRecordRef) => string | null;
   network: SolanaNetworkId;
   networkOption: NetworkOption;
   setNetwork: (network: SolanaNetworkId) => void;
@@ -521,6 +525,20 @@ function SolanaWorkspaceProviderInner({
     setLiveActivities([]);
   }, [mode]);
 
+  const getDemoProofForWork = useCallback((_recordHashHexOrSignature: string): string | null => {
+    return null;
+  }, []);
+
+  const getRecordExplorerUrl = useCallback(
+    (record: ExplorerRecordRef): string | null => {
+      if (mode === 'demo' || record.isDemo || !record.signature.trim()) {
+        return null;
+      }
+      return getSolanaExplorerUrl('tx', record.signature, network);
+    },
+    [mode, network],
+  );
+
   const demoWorks = useMemo(() => toWorkspaceWorkRecords(demoState.works), [demoState.works]);
 
   const demoMmrCheckpoint = useMemo(() => toDemoMmrCheckpoint(demoState), [demoState]);
@@ -532,6 +550,8 @@ function SolanaWorkspaceProviderInner({
       resetDemoWorkspace,
       registerDemoWork,
       settleDemoRoyalty,
+      getDemoProofForWork,
+      getRecordExplorerUrl,
       network,
       networkOption,
       setNetwork,
@@ -556,6 +576,8 @@ function SolanaWorkspaceProviderInner({
       resetDemoWorkspace,
       registerDemoWork,
       settleDemoRoyalty,
+      getDemoProofForWork,
+      getRecordExplorerUrl,
       network,
       networkOption,
       setNetwork,
