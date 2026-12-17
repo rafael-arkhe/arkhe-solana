@@ -9,6 +9,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { DEFAULT_ARKHE_PROGRAM_ID, SPL_MEMO_PROGRAM_ID } from '../solana/config';
 import {
   ARKHE_MEMO_VERSION,
+  assertSolanaTxPacketSize,
   buildAnchorRecordTx,
   buildPostMmrRootTx,
   buildSettleRoyaltyTx,
@@ -24,6 +25,7 @@ import {
   fetchAnchoredMemoRecords,
   formatSolanaError,
   MAX_METADATA_URI_BYTES,
+  MAX_MMR_SINGLE_TX_HASHES,
   MAX_SPL_MEMO_BYTES,
   MMR_ROOT_CHECKPOINT_SIZE,
   parseArkheMemoPayload,
@@ -306,6 +308,43 @@ describe('arkhe_verify SPL Memo & Anchor client', () => {
         programId: TEST_PROGRAM_ID,
       }),
     ).rejects.toThrow(/excede o limite de pacote Solana/);
+  });
+
+  it('enforces the 1232-byte Solana packet guard via assertSolanaTxPacketSize', async () => {
+    const payer = Keypair.generate().publicKey;
+    const recipient = Keypair.generate().publicKey;
+    const recordHash = new Uint8Array(32).fill(0x55);
+    const settlementId = new Uint8Array(32).fill(0x88);
+
+    expect(MAX_MMR_SINGLE_TX_HASHES).toBe(30);
+
+    const { transaction, serializedTxBytes } = await buildSettleRoyaltyTx({
+      recordHash,
+      payer,
+      recipient,
+      amountLamports: 250_000_000n,
+      settlementId,
+      inclusionProof: new Uint8Array(128).fill(0x11),
+      programId: TEST_PROGRAM_ID,
+    });
+    const measuredBytes = assertSolanaTxPacketSize(transaction, {
+      context: 'settleRoyalty',
+      fallbackFeePayer: payer,
+    });
+    expect(measuredBytes).toBe(serializedTxBytes);
+    expect(measuredBytes).toBeLessThanOrEqual(SOLANA_TX_PACKET_LIMIT_BYTES);
+
+    await expect(
+      buildSettleRoyaltyTx({
+        recordHash,
+        payer,
+        recipient,
+        amountLamports: 250_000_000n,
+        settlementId,
+        inclusionProof: new Uint8Array(950).fill(0x11),
+        programId: TEST_PROGRAM_ID,
+      }),
+    ).rejects.toThrow(/1232 bytes/);
   });
 
   it('formats user rejection and RPC timeout errors clearly in pt-BR', () => {

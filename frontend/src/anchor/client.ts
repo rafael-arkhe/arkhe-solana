@@ -17,7 +17,8 @@ export const MAX_METADATA_URI_BYTES = 512;
 export const MAX_SPL_MEMO_BYTES = 800;
 export const SOLANA_TX_PACKET_LIMIT_BYTES = 1232;
 export const MMR_ROOT_HISTORY_LEN = 16;
-export const MMR_ROOT_CHECKPOINT_SIZE = 635;
+export const MMR_ROOT_CHECKPOINT_SIZE = 667;
+export const MAX_MMR_SINGLE_TX_HASHES = 30;
 
 export interface SerializedInclusionProof {
   expectedRoot: Uint8Array;
@@ -57,6 +58,8 @@ export interface MmrRootCheckpointAccount {
   rootHistoryHex: string[];
   rootHistoryIndex: number;
   rootHistoryLen: number;
+  slhDsaRootCommitment: Uint8Array;
+  slhDsaRootCommitmentHex: string;
   bump: number;
 }
 
@@ -64,9 +67,74 @@ export type AnchorInstructionName = 'anchorMemo' | 'postMmrRoot' | 'settleRoyalt
 
 const MMR_ROOT_SEED = new TextEncoder().encode('mmr_root');
 const RECEIPT_SEED = new TextEncoder().encode('receipt');
-const PLACEHOLDER_BLOCKHASH = '11111111111111111111111111111111';
+const REFERENCE_TX_FEE_PAYER = new PublicKey(new Uint8Array(32).fill(0xff));
+const REFERENCE_TX_FALLBACK_FEE_PAYER = new PublicKey(new Uint8Array(32).fill(0xfe));
+const REFERENCE_TX_BLOCKHASH = '11111111111111111111111111111111';
 const textEncoder = new TextEncoder();
 const textDecoder = new TextDecoder('utf-8', { fatal: true });
+
+function compactU16ByteLength(value: number): number {
+  if (value < 0x80) return 1;
+  if (value < 0x4000) return 2;
+  return 3;
+}
+
+function selectReferenceFeePayer(transaction: Transaction): PublicKey {
+  const collides = transaction.instructions.some(
+    (ix) =>
+      ix.programId.equals(REFERENCE_TX_FEE_PAYER) ||
+      ix.keys.some((key) => key.pubkey.equals(REFERENCE_TX_FEE_PAYER)),
+  );
+  return collides ? REFERENCE_TX_FALLBACK_FEE_PAYER : REFERENCE_TX_FEE_PAYER;
+}
+
+/**
+ * Computes the exact serialized wire byte length of a legacy Solana transaction,
+ * applying deterministic reference `feePayer` and `recentBlockhash` when unset,
+ * and throws a pt-BR error if it exceeds `SOLANA_TX_PACKET_LIMIT_BYTES` (1232 bytes).
+ */
+export function assertSolanaTxPacketSize(
+  transaction: Transaction,
+  options: {
+    context: string;
+    fallbackFeePayer?: PublicKey;
+    splitGuidance?: string;
+  },
+): number {
+  const probeTx = new Transaction({
+    feePayer:
+      transaction.feePayer ?? options.fallbackFeePayer ?? selectReferenceFeePayer(transaction),
+    recentBlockhash: transaction.recentBlockhash ?? REFERENCE_TX_BLOCKHASH,
+  });
+  probeTx.add(...transaction.instructions);
+
+  const message = probeTx.compileMessage();
+  const sigCount = message.header.numRequiredSignatures;
+  let serializedBytes = compactU16ByteLength(sigCount) + sigCount * 64;
+  serializedBytes += 3; // Message header
+  serializedBytes +=
+    compactU16ByteLength(message.accountKeys.length) + message.accountKeys.length * 32;
+  serializedBytes += 32; // recentBlockhash
+  serializedBytes += compactU16ByteLength(message.instructions.length);
+
+  for (let i = 0; i < message.instructions.length; i++) {
+    const compiledIx = message.instructions[i];
+    const rawDataLen = probeTx.instructions[i]?.data.length ?? 0;
+    serializedBytes += 1; // programIdIndex
+    serializedBytes +=
+      compactU16ByteLength(compiledIx.accounts.length) + compiledIx.accounts.length;
+    serializedBytes += compactU16ByteLength(rawDataLen) + rawDataLen;
+  }
+
+  if (serializedBytes > SOLANA_TX_PACKET_LIMIT_BYTES) {
+    const guidance = options.splitGuidance ? ` ${options.splitGuidance}` : '';
+    throw new Error(
+      `A transação ${options.context} serializada tem ${serializedBytes} bytes e excede o limite de pacote Solana de ${SOLANA_TX_PACKET_LIMIT_BYTES} bytes.${guidance}`,
+    );
+  }
+
+  return serializedBytes;
+}
 
 /**
  * Converts camelCase IDL instruction names (e.g. `settleRoyalty`) to Anchor's
@@ -455,7 +523,7 @@ export function encodeSerializedInclusionProof(proof: SerializedInclusionProof):
 }
 
 /**
- * Decodes an on-chain Anchor `MmrRootCheckpoint` account buffer (635 bytes):
+ * Decodes an on-chain Anchor `MmrRootCheckpoint` account buffer (667 bytes):
  * - [0..8]: 8-byte Anchor account discriminator
  * - [8..40]: authority (Pubkey, 32 bytes)
  * - [40..72]: pending_authority (Pubkey, 32 bytes)
@@ -465,7 +533,8 @@ export function encodeSerializedInclusionProof(proof: SerializedInclusionProof):
  * - [120..632]: root_history ([[u8; 32]; 16], 512 bytes)
  * - [632]: root_history_index (u8)
  * - [633]: root_history_len (u8)
- * - [634]: bump (u8)
+ * - [634..666]: slh_dsa_root_commitment ([u8; 32], 32 bytes)
+ * - [666]: bump (u8)
  */
 export function decodeMmrRootCheckpointData(
   pda: PublicKey,
@@ -482,7 +551,8 @@ export function decodeMmrRootCheckpointData(
   const updatedAtSlot = view.getBigUint64(112, true);
   const rootHistoryIndex = raw[632];
   const rootHistoryLen = Math.min(raw[633], MMR_ROOT_HISTORY_LEN);
-  const bump = raw[634];
+  const slhDsaRootCommitment = raw.slice(634, 666);
+  const bump = raw[666];
 
   const rootHistory: Uint8Array[] = [];
   const rootHistoryHex: string[] = [];
@@ -505,6 +575,8 @@ export function decodeMmrRootCheckpointData(
     rootHistoryHex,
     rootHistoryIndex,
     rootHistoryLen,
+    slhDsaRootCommitment,
+    slhDsaRootCommitmentHex: bytesToHex(slhDsaRootCommitment),
     bump,
   };
 }
@@ -521,6 +593,7 @@ export async function encodeMmrRootCheckpointData(checkpoint: {
   rootHistory?: Uint8Array[];
   rootHistoryIndex?: number;
   rootHistoryLen?: number;
+  slhDsaRootCommitment?: Uint8Array;
   bump: number;
 }): Promise<Uint8Array> {
   assertValid32ByteHash(checkpoint.root, 'Raiz MMR');
@@ -530,6 +603,10 @@ export async function encodeMmrRootCheckpointData(checkpoint: {
   const historyLen =
     checkpoint.rootHistoryLen ?? Math.min(historyInput.length, MMR_ROOT_HISTORY_LEN);
   const historyIndex = checkpoint.rootHistoryIndex ?? historyLen % MMR_ROOT_HISTORY_LEN;
+  const slhCommitment = checkpoint.slhDsaRootCommitment ?? new Uint8Array(32);
+  if (slhCommitment.length !== 32) {
+    throw new Error('Compromisso SLH-DSA deve ter exatamente 32 bytes.');
+  }
 
   const historyBuf = new Uint8Array(MMR_ROOT_HISTORY_LEN * 32);
   for (let i = 0; i < Math.min(historyInput.length, MMR_ROOT_HISTORY_LEN); i++) {
@@ -547,7 +624,9 @@ export async function encodeMmrRootCheckpointData(checkpoint: {
     encodeU64LE(checkpoint.leafCount),
     encodeU64LE(checkpoint.updatedAtSlot),
     historyBuf,
-    new Uint8Array([historyIndex & 0xff, historyLen & 0xff, checkpoint.bump & 0xff]),
+    new Uint8Array([historyIndex & 0xff, historyLen & 0xff]),
+    slhCommitment,
+    new Uint8Array([checkpoint.bump & 0xff]),
   ]);
 }
 
@@ -697,21 +776,10 @@ export async function buildSettleRoyaltyTx(params: {
   });
 
   const transaction = new Transaction().add(instruction);
-
-  // Measure serialized Solana packet size against the 1,232-byte UDP MTU limit.
-  const sizingTx = new Transaction({
-    feePayer: params.payer,
-    recentBlockhash: PLACEHOLDER_BLOCKHASH,
-  }).add(instruction);
-  const messageBytes = sizingTx.serializeMessage();
-  // Wire format: compact-u16 signature count (1 byte for 1 signer) + 64-byte Ed25519 signature + message
-  const serializedTxBytes = 1 + 64 + messageBytes.length;
-
-  if (serializedTxBytes > SOLANA_TX_PACKET_LIMIT_BYTES) {
-    throw new Error(
-      `Transação settleRoyalty excede o limite de pacote Solana de ${SOLANA_TX_PACKET_LIMIT_BYTES} bytes (${serializedTxBytes} bytes).`,
-    );
-  }
+  const serializedTxBytes = assertSolanaTxPacketSize(transaction, {
+    context: 'settleRoyalty',
+    fallbackFeePayer: params.payer,
+  });
 
   return {
     transaction,

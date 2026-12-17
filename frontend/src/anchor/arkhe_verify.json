@@ -101,6 +101,39 @@
       ]
     },
     {
+      "name": "setSlhDsaCommitment",
+      "accounts": [
+        {
+          "name": "checkpoint",
+          "isMut": true,
+          "isSigner": false
+        },
+        {
+          "name": "signer",
+          "isMut": false,
+          "isSigner": true
+        },
+        {
+          "name": "program",
+          "isMut": false,
+          "isSigner": false
+        },
+        {
+          "name": "programData",
+          "isMut": false,
+          "isSigner": false
+        }
+      ],
+      "args": [
+        {
+          "name": "commitment",
+          "type": {
+            "array": ["u8", 32]
+          }
+        }
+      ]
+    },
+    {
       "name": "settleRoyalty",
       "accounts": [
         {
@@ -199,6 +232,12 @@
           {
             "name": "rootHistoryLen",
             "type": "u8"
+          },
+          {
+            "name": "slhDsaRootCommitment",
+            "type": {
+              "array": ["u8", 32]
+            }
           },
           {
             "name": "bump",
@@ -382,6 +421,35 @@
           "index": false
         }
       ]
+    },
+    {
+      "name": "SlhDsaCommitmentUpdatedEvent",
+      "fields": [
+        {
+          "name": "signer",
+          "type": "publicKey",
+          "index": false
+        },
+        {
+          "name": "previousCommitment",
+          "type": {
+            "array": ["u8", 32]
+          },
+          "index": false
+        },
+        {
+          "name": "newCommitment",
+          "type": {
+            "array": ["u8", 32]
+          },
+          "index": false
+        },
+        {
+          "name": "slot",
+          "type": "u64",
+          "index": false
+        }
+      ]
     }
   ],
   "errors": [
@@ -474,6 +542,16 @@
       "code": 6017,
       "name": "UnknownOrStaleMmrRoot",
       "msg": "Raiz MMR desconhecida ou expirada fora do buffer circular do checkpoint."
+    },
+    {
+      "code": 6018,
+      "name": "InvalidSlhDsaCommitment",
+      "msg": "Compromisso SLH-DSA inválido: o resumo BLAKE3 de 32 bytes não pode ser nulo."
+    },
+    {
+      "code": 6019,
+      "name": "UnauthorizedSlhDsaCommitmentAuthority",
+      "msg": "Apenas a autoridade atual do checkpoint ou a upgrade_authority pode atualizar o compromisso SLH-DSA."
     }
   ]
 }
