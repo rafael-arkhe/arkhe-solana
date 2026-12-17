@@ -379,6 +379,75 @@ describe('Accessible shared primitives', () => {
     expect(buttonIdx).toBeGreaterThan(labelEndIdx);
   });
 
+  it('FileDropzone exposes drag-over feedback and invokes onFileSelect on drop', async () => {
+    const { JSDOM } = await import('jsdom');
+    const dom = new JSDOM('<!doctype html><html><body></body></html>');
+    const prevGlobals = {
+      window: globalThis.window,
+      document: globalThis.document,
+      HTMLElement: globalThis.HTMLElement,
+      Node: globalThis.Node,
+      Event: globalThis.Event,
+      File: globalThis.File,
+    };
+
+    Object.assign(globalThis, {
+      window: dom.window,
+      document: dom.window.document,
+      HTMLElement: dom.window.HTMLElement,
+      Node: dom.window.Node,
+      Event: dom.window.Event,
+      File: dom.window.File,
+    });
+
+    try {
+      const { cleanup, createEvent, fireEvent, render } = await import('@testing-library/react');
+      const onFileSelect = vi.fn();
+      const { container } = render(
+        <FileDropzone
+          id="drop-feedback-input"
+          onFileSelect={onFileSelect}
+          title="Arraste um arquivo"
+          description="Teste de arrastar e soltar"
+        />,
+      );
+
+      const label = container.querySelector('label[for="drop-feedback-input"]');
+      expect(label).not.toBeNull();
+      if (!label) return;
+
+      const dragOverEvent = createEvent.dragOver(label);
+      fireEvent(label, dragOverEvent);
+      expect(dragOverEvent.defaultPrevented).toBe(true);
+      expect(label.className).toContain('border-tertiary');
+      expect(label.className).toContain('bg-tertiary/10');
+
+      fireEvent.dragLeave(label);
+      expect(label.className).not.toContain('bg-tertiary/10');
+
+      const droppedFile = new dom.window.File(['conteudo-teste'], 'prova.json', {
+        type: 'application/json',
+      });
+      fireEvent.dragOver(label);
+      const dropEvent = createEvent.drop(label, {
+        dataTransfer: {
+          files: [droppedFile],
+        },
+      });
+      fireEvent(label, dropEvent);
+
+      expect(dropEvent.defaultPrevented).toBe(true);
+      expect(label.className).not.toContain('bg-tertiary/10');
+      expect(onFileSelect).toHaveBeenCalledTimes(1);
+      expect(onFileSelect).toHaveBeenCalledWith(droppedFile);
+
+      cleanup();
+    } finally {
+      Object.assign(globalThis, prevGlobals);
+      dom.window.close();
+    }
+  });
+
   it('FormField enforces explicit label htmlFor association and high-contrast control styles', () => {
     const html = renderToStaticMarkup(
       <FormField id="sample-field" label="Campo de teste">

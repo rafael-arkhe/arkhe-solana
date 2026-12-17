@@ -1,5 +1,11 @@
 import { Upload } from 'lucide-react';
-import type { ChangeEventHandler, ClipboardEventHandler, DragEventHandler, ReactNode } from 'react';
+import {
+  type ChangeEventHandler,
+  type ClipboardEventHandler,
+  type DragEventHandler,
+  type ReactNode,
+  useState,
+} from 'react';
 
 export interface FileDropzoneProps {
   id: string;
@@ -24,6 +30,7 @@ export interface FileDropzoneProps {
 export function FileDropzone({
   id,
   onChange,
+  onFileSelect,
   title,
   description,
   accept,
@@ -39,6 +46,44 @@ export function FileDropzone({
   actions,
   ariaLabel,
 }: FileDropzoneProps) {
+  const [isDraggingInternal, setIsDraggingInternal] = useState(false);
+  const activeDragging = isDragging || isDraggingInternal;
+
+  const handleInputChange: ChangeEventHandler<HTMLInputElement> = (event) => {
+    onChange?.(event);
+    if (!disabled) {
+      const file = event.target.files?.[0];
+      if (file) {
+        onFileSelect?.(file);
+      }
+    }
+  };
+
+  const handleDragOver: DragEventHandler<HTMLElement> = (event) => {
+    event.preventDefault();
+    if (!disabled) {
+      setIsDraggingInternal(true);
+    }
+    onDragOver?.(event);
+  };
+
+  const handleDragLeave: DragEventHandler<HTMLElement> = (event) => {
+    setIsDraggingInternal(false);
+    onDragLeave?.(event);
+  };
+
+  const handleDrop: DragEventHandler<HTMLElement> = (event) => {
+    event.preventDefault();
+    setIsDraggingInternal(false);
+    if (!disabled) {
+      const file = event.dataTransfer?.files?.[0];
+      if (file) {
+        onFileSelect?.(file);
+      }
+    }
+    onDrop?.(event);
+  };
+
   const renderedIcon =
     icon !== undefined ? (
       icon
@@ -47,15 +92,15 @@ export function FileDropzone({
     );
 
   const labelClassName =
-    `block border border-dashed ${isDragging ? 'border-tertiary bg-tertiary/10' : 'border-outline-interactive hover:border-tertiary bg-surface-container/60'} focus-within:border-tertiary focus-within:ring-2 focus-within:ring-tertiary focus-within:ring-offset-2 focus-within:ring-offset-surface-container-low rounded-xl p-6 text-center cursor-pointer transition-colors ${disabled ? 'opacity-60 cursor-not-allowed' : ''} ${className}`.trim();
+    `block border border-dashed ${activeDragging ? 'border-tertiary bg-tertiary/10' : 'border-outline-interactive hover:border-tertiary bg-surface-container/60'} focus-within:border-tertiary focus-within:ring-2 focus-within:ring-tertiary focus-within:ring-offset-2 focus-within:ring-offset-surface-container-low rounded-xl p-6 text-center cursor-pointer transition-colors ${disabled ? 'opacity-60 cursor-not-allowed' : ''} ${className}`.trim();
 
   const labelElement = (
     <label
       htmlFor={id}
       data-testid={actions ? undefined : dataTestId}
-      onDragOver={actions ? undefined : onDragOver}
-      onDragLeave={actions ? undefined : onDragLeave}
-      onDrop={actions ? undefined : onDrop}
+      onDragOver={actions ? undefined : handleDragOver}
+      onDragLeave={actions ? undefined : handleDragLeave}
+      onDrop={actions ? undefined : handleDrop}
       onPaste={actions ? undefined : onPaste}
       className={labelClassName}
     >
@@ -64,7 +109,7 @@ export function FileDropzone({
         type="file"
         accept={accept}
         disabled={disabled}
-        onChange={onChange}
+        onChange={handleInputChange}
         className="sr-only"
       />
       {renderedIcon}
@@ -81,9 +126,9 @@ export function FileDropzone({
     <section
       aria-label={ariaLabel}
       data-testid={dataTestId}
-      onDragOver={onDragOver}
-      onDragLeave={onDragLeave}
-      onDrop={onDrop}
+      onDragOver={handleDragOver}
+      onDragLeave={handleDragLeave}
+      onDrop={handleDrop}
       onPaste={onPaste}
       className="space-y-3"
     >
