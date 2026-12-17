@@ -32,7 +32,7 @@ import {
   SPL_MEMO_PROGRAM_ID,
   truncateAddress,
 } from '../solana/config';
-import { DEMO_AUTHORITY_ADDRESS } from '../solana/demoWorkspace';
+import { DEMO_AUTHORITY_ADDRESS, isLiveExplorerRecord } from '../solana/demoWorkspace';
 import { useSolanaWorkspace } from '../solana/SolanaWorkspaceContext';
 
 export default function WorkRegistrationC2Pa() {
@@ -379,7 +379,7 @@ export default function WorkRegistrationC2Pa() {
             <StatusBanner
               variant="success"
               action={
-                !isDemo ? (
+                isLiveExplorerRecord(isDemo) ? (
                   <a
                     href={getSolanaExplorerUrl('tx', lastSignature, network)}
                     target="_blank"
@@ -443,15 +443,21 @@ export default function WorkRegistrationC2Pa() {
                       {truncateAddress(item.signature, 6, 6)}
                     </p>
                   </div>
-                  <a
-                    href={getSolanaExplorerUrl('tx', item.signature, network)}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="inline-flex items-center gap-1 text-xs text-tertiary hover:underline shrink-0"
-                  >
-                    <span>Explorer</span>
-                    <ExternalLink className="w-3.5 h-3.5" />
-                  </a>
+                  {isLiveExplorerRecord(isDemo, item) ? (
+                    <a
+                      href={getSolanaExplorerUrl('tx', item.signature, network)}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-1 text-xs text-tertiary hover:underline shrink-0"
+                    >
+                      <span>Explorer</span>
+                      <ExternalLink className="w-3.5 h-3.5" />
+                    </a>
+                  ) : (
+                    <span className="inline-flex items-center px-2 py-0.5 rounded-md bg-surface-container border border-outline-variant text-[11px] font-medium text-on-surface-variant shrink-0">
+                      {t('registration.localSimulationBadge')}
+                    </span>
+                  )}
                 </div>
               ))}
             </div>
