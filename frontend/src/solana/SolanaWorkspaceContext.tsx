@@ -35,6 +35,7 @@ import {
   appendDemoWork,
   buildUrlWithWorkspaceMode,
   clearDemoWorkspaceState,
+  computeDemoMmrRootHex,
   loadDemoWorkspaceState,
   type PersistedDemoWorkspaceState,
   parseExplicitWorkspaceModeFromSearch,
@@ -179,6 +180,36 @@ function SolanaWorkspaceProviderInner({
   const [demoState, setDemoState] = useState<PersistedDemoWorkspaceState>(() =>
     loadDemoWorkspaceState(),
   );
+  const demoStateRef = useRef<PersistedDemoWorkspaceState>(demoState);
+
+  useEffect(() => {
+    demoStateRef.current = demoState;
+  }, [demoState]);
+
+  // Keep the local Demo MMR checkpoint root synchronized with the real AKG-MMR-v2 root of demo works.
+  useEffect(() => {
+    if (mode !== 'demo' || demoState.works.length === 0) return;
+    let cancelled = false;
+    void computeDemoMmrRootHex(demoState.works)
+      .then((computedRootHex) => {
+        if (cancelled || !computedRootHex) return;
+        const current = demoStateRef.current;
+        if (current.mmrRootHex === computedRootHex) return;
+        const nextState: PersistedDemoWorkspaceState = {
+          ...current,
+          mmrRootHex: computedRootHex,
+        };
+        demoStateRef.current = nextState;
+        saveDemoWorkspaceState(nextState);
+        setDemoState(nextState);
+      })
+      .catch(() => {
+        // Keep existing root if WASM initialization is unavailable in the current environment
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [mode, demoState.works]);
 
   const setMode = useCallback(
     (nextMode: WorkspaceMode) => {
@@ -361,6 +392,7 @@ function SolanaWorkspaceProviderInner({
 
   const resetDemoWorkspace = useCallback(() => {
     const fresh = clearDemoWorkspaceState();
+    demoStateRef.current = fresh;
     setDemoState(fresh);
   }, []);
 
@@ -371,28 +403,22 @@ function SolanaWorkspaceProviderInner({
       title?: string;
       royaltyPercent?: number;
     }) => {
-      let result = { signature: '', slot: 0 };
-      setDemoState((prev) => {
-        const appended = appendDemoWork(prev, params);
-        result = { signature: appended.signature, slot: appended.slot };
-        saveDemoWorkspaceState(appended.nextState);
-        return appended.nextState;
-      });
-      return result;
+      const appended = appendDemoWork(demoStateRef.current, params);
+      demoStateRef.current = appended.nextState;
+      saveDemoWorkspaceState(appended.nextState);
+      setDemoState(appended.nextState);
+      return { signature: appended.signature, slot: appended.slot };
     },
     [],
   );
 
   const settleDemoRoyalty = useCallback(
     (params: { summary: string; recordHashHex?: string; amountLamports?: string }) => {
-      let result = { signature: '', slot: 0 };
-      setDemoState((prev) => {
-        const appended = appendDemoRoyaltyActivity(prev, params);
-        result = { signature: appended.signature, slot: appended.slot };
-        saveDemoWorkspaceState(appended.nextState);
-        return appended.nextState;
-      });
-      return result;
+      const appended = appendDemoRoyaltyActivity(demoStateRef.current, params);
+      demoStateRef.current = appended.nextState;
+      saveDemoWorkspaceState(appended.nextState);
+      setDemoState(appended.nextState);
+      return { signature: appended.signature, slot: appended.slot };
     },
     [],
   );
@@ -511,11 +537,10 @@ function SolanaWorkspaceProviderInner({
 
   const clearActivities = useCallback(() => {
     if (mode === 'demo') {
-      setDemoState((prev) => {
-        const next = { ...prev, activities: [] };
-        saveDemoWorkspaceState(next);
-        return next;
-      });
+      const next: PersistedDemoWorkspaceState = { ...demoStateRef.current, activities: [] };
+      demoStateRef.current = next;
+      saveDemoWorkspaceState(next);
+      setDemoState(next);
       return;
     }
     setLiveActivities([]);

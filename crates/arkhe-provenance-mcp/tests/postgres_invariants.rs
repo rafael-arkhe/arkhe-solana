@@ -10,6 +10,7 @@ use circle_gateway::{
     AttestationProvider, CctpBurnEvent, CctpError, CctpRelayer, CircleAttestation, RoyaltySplit,
     SolanaSettlementPort as CctpSolanaPort,
 };
+use k256::ecdsa::SigningKey as GuardianSigningKey;
 use postgresql_embedded::{PostgreSQL, SettingsBuilder, VersionReq};
 use rust_decimal::Decimal;
 use sqlx::{PgPool, Row};
@@ -18,8 +19,9 @@ use std::sync::Arc;
 use std::time::Duration;
 use uuid::Uuid;
 use wormhole_ntt::{
-    encode_vaa, NttMode, NttRoyaltyPayload, SolanaNttPort, VaaEnvelopeParams, VerifiedVaa,
-    WormholeNttError, WormholeNttRelayer,
+    ethereum_address_from_verifying_key, sign_vaa, GuardianSet, NttMode, NttRoyaltyPayload,
+    SolanaNttPort, StaticGuardianSetProvider, VaaEnvelopeParams, VerifiedVaa, WormholeNttError,
+    WormholeNttRelayer,
 };
 
 async fn temporary_postgres() -> anyhow::Result<(PostgreSQL, PgPool)> {
@@ -49,6 +51,12 @@ async fn temporary_postgres() -> anyhow::Result<(PostgreSQL, PgPool)> {
 
     sqlx::raw_sql(include_str!(
         "../../../database/migrations/005_durable_bridge_settlement.sql"
+    ))
+    .execute(&pool)
+    .await?;
+
+    sqlx::raw_sql(include_str!(
+        "../../../database/migrations/009_usage_events_evidence_indexes.sql"
     ))
     .execute(&pool)
     .await?;
@@ -135,9 +143,28 @@ impl SolanaNttPort for StubNttSolanaPort {
     }
 }
 
+fn deterministic_guardian_set(
+    guardian_set_index: u32,
+    count: usize,
+) -> (Vec<GuardianSigningKey>, GuardianSet) {
+    let mut keys = Vec::with_capacity(count);
+    let mut addresses = Vec::with_capacity(count);
+    for i in 0..count {
+        let mut seed = [0u8; 32];
+        seed[0] = (i as u8).wrapping_add(1);
+        seed[31] = (i as u8).wrapping_add(0xA5);
+        let sk = GuardianSigningKey::from_bytes(&seed.into()).expect("valid secp256k1 key");
+        let addr = ethereum_address_from_verifying_key(sk.verifying_key());
+        keys.push(sk);
+        addresses.push(addr);
+    }
+    (keys, GuardianSet::new(guardian_set_index, addresses))
+}
+
 fn build_durable_dispatcher(
     pool: &PgPool,
     trusted_emitters: HashMap<u16, String>,
+    guardian_set: GuardianSet,
 ) -> DurableBridgeSettlementDispatcher {
     let cctp_relayer = CctpRelayer::new(
         Arc::new(StubIrisAttestationProvider),
@@ -147,10 +174,11 @@ fn build_durable_dispatcher(
     let ntt_relayer = WormholeNttRelayer::new(
         Arc::new(StubNttSolanaPort),
         Arc::new(PgVaaReplayStore::new(pool.clone())),
-        Arc::new(wormhole_ntt::StaticGuardianSetProvider::default()),
+        Arc::new(StaticGuardianSetProvider::new([guardian_set])),
         trusted_emitters,
         2,
-    );
+    )
+    .with_settlement_enabled(true);
     DurableBridgeSettlementDispatcher::from_parts(
         None,
         Some(cctp_relayer),
@@ -448,9 +476,11 @@ async fn durable_cctp_and_wormhole_receipts_prevent_replay_and_reconcile_after_r
     let emitter_bytes = [0x44u8; 32];
     let mut trusted_emitters = HashMap::new();
     trusted_emitters.insert(2u16, hex::encode(emitter_bytes));
+    let (guardian_keys, guardian_set) = deterministic_guardian_set(3, 3);
 
     // Instance #1 dispatches one CCTP settlement and one Wormhole NTT settlement.
-    let instance_1 = build_durable_dispatcher(&pool, trusted_emitters.clone());
+    let instance_1 =
+        build_durable_dispatcher(&pool, trusted_emitters.clone(), guardian_set.clone());
 
     let cctp_input = AnchorSettlementInput {
         work_id: work_uuid.to_string(),
@@ -481,20 +511,31 @@ async fn durable_cctp_and_wormhole_receipts_prevent_replay_and_reconcile_after_r
         }),
     };
 
-    // In non-custodial mode, server-side cross-chain bridge dispatch fails closed.
-    let cctp_err = instance_1
-        .anchor_and_dispatch(cctp_input.clone())
-        .await
-        .unwrap_err();
-    assert!(
-        matches!(cctp_err, SettlementError::BridgeDispatchUnsupported(_)),
-        "expected BridgeDispatchUnsupported for CCTP in non-custodial mode, got {cctp_err:?}"
+    // Configured Circle CCTP relayer dispatches, reserves deterministic nonce, and persists receipt.
+    let cctp_outcome = instance_1.anchor_and_dispatch(cctp_input.clone()).await?;
+    assert!(cctp_outcome.onchain_write);
+    assert_eq!(cctp_outcome.solana_tx_count, 1);
+    assert_eq!(
+        cctp_outcome.solana_tx_signatures,
+        vec!["5eykt4UsFv8P8NJdTREpY1vzqKqZKvdpKuc147dw2N9d".to_owned()]
     );
+    assert_eq!(
+        cctp_outcome.bridge_protocol,
+        Some(SettlementProtocol::CircleCctp)
+    );
+    assert_eq!(cctp_outcome.bridge_tx_count, 1);
+    assert!(cctp_outcome.bridge_receipt_id.is_some());
 
-    let vaa_bytes = encode_vaa(
+    let guardian_signers: Vec<(u8, &GuardianSigningKey)> = guardian_keys
+        .iter()
+        .take(3)
+        .enumerate()
+        .map(|(idx, sk)| (idx as u8, sk))
+        .collect();
+    let vaa_bytes = sign_vaa(
         &VaaEnvelopeParams {
             guardian_set_index: 3,
-            signature_count: 2,
+            signature_count: 3,
             timestamp: 1_700_000_000,
             nonce: 7,
             emitter_chain: 2,
@@ -509,6 +550,7 @@ async fn durable_cctp_and_wormhole_receipts_prevent_replay_and_reconcile_after_r
             recipient: "So11111111111111111111111111111111111111112".into(),
             mode: NttMode::Burning,
         },
+        &guardian_signers,
     )?;
 
     let ntt_input = AnchorSettlementInput {
@@ -535,57 +577,35 @@ async fn durable_cctp_and_wormhole_receipts_prevent_replay_and_reconcile_after_r
         }),
     };
 
-    let ntt_err = instance_1
-        .anchor_and_dispatch(ntt_input.clone())
-        .await
-        .unwrap_err();
-    assert!(
-        matches!(ntt_err, SettlementError::BridgeDispatchUnsupported(_)),
-        "expected BridgeDispatchUnsupported for Wormhole NTT in non-custodial mode, got {ntt_err:?}"
+    // Configured Wormhole NTT relayer verifies VAA, reserves VAA digest, and persists receipt.
+    let ntt_outcome = instance_1.anchor_and_dispatch(ntt_input.clone()).await?;
+    assert!(ntt_outcome.onchain_write);
+    assert_eq!(ntt_outcome.solana_tx_count, 1);
+    assert_eq!(
+        ntt_outcome.solana_tx_signatures,
+        vec!["4vJ9JU1bJJE96FWSJKvHsmmFADCg4gpZQff4P3bkLKi".to_owned()]
     );
+    assert_eq!(
+        ntt_outcome.bridge_protocol,
+        Some(SettlementProtocol::WormholeNtt)
+    );
+    assert_eq!(ntt_outcome.bridge_tx_count, 1);
+    assert!(ntt_outcome.bridge_receipt_id.is_some());
 
-    // Durable PgCrossChainReceiptStore records externally verified CCTP & Wormhole receipts
-    // and rejects duplicate replay across process restarts.
-    let receipt_store_1 = PgCrossChainReceiptStore::new(pool.clone());
-    let cctp_receipt = arkhe_provenance_mcp::settlement::CrossChainReceipt {
-        receipt_id: "cctp-durable-1".into(),
-        work_id: work_uuid.to_string(),
-        protocol: SettlementProtocol::CircleCctp,
-        status: "settled".into(),
-        amount_minor_units: 2_500_000,
-        currency: "USDC".into(),
-        solana_tx_signature: "5eykt4UsFv8P8NJdTREpY1vzqKqZKvdpKuc147dw2N9d".into(),
-        source_tx_hash: Some("0xaaaabbbb".into()),
-        recorded_at: chrono::Utc::now(),
-    };
-    let ntt_receipt = arkhe_provenance_mcp::settlement::CrossChainReceipt {
-        receipt_id: "ntt-durable-1".into(),
-        work_id: work_uuid.to_string(),
-        protocol: SettlementProtocol::WormholeNtt,
-        status: "settled".into(),
-        amount_minor_units: 750_000,
-        currency: "ARKHE".into(),
-        solana_tx_signature: "4vJ9JU1bJJE96FWSJKvHsmmFADCg4gpZQff4P3bkLKi".into(),
-        source_tx_hash: None,
-        recorded_at: chrono::Utc::now(),
-    };
-    receipt_store_1.insert_receipt(&cctp_receipt).await?;
-    receipt_store_1.insert_receipt(&ntt_receipt).await?;
-
-    // Simulate full process restart: drop instance #1 and create fresh stores + RoyaltyStore.
+    // Simulate full process restart: drop instance #1 and create fresh instance #2 + RoyaltyStore.
     drop(instance_1);
-    drop(receipt_store_1);
+    let instance_2 = build_durable_dispatcher(&pool, trusted_emitters, guardian_set);
     let receipt_store_2 = PgCrossChainReceiptStore::new(pool.clone());
 
-    // Replaying the same CCTP receipt on instance #2 must be rejected.
-    let cctp_replay = receipt_store_2.insert_receipt(&cctp_receipt).await;
+    // Replaying the same CCTP burn event on instance #2 must be rejected via cctp_settlement_nonces.
+    let cctp_replay = instance_2.anchor_and_dispatch(cctp_input).await;
     assert!(
         matches!(cctp_replay, Err(SettlementError::DuplicateReceipt(_))),
         "expected DuplicateReceipt on CCTP replay, got {cctp_replay:?}"
     );
 
-    // Replaying the same Wormhole receipt on instance #2 must be rejected.
-    let ntt_replay = receipt_store_2.insert_receipt(&ntt_receipt).await;
+    // Replaying the same Wormhole VAA on instance #2 must be rejected via wormhole_consumed_vaas.
+    let ntt_replay = instance_2.anchor_and_dispatch(ntt_input).await;
     assert!(
         matches!(ntt_replay, Err(SettlementError::DuplicateReceipt(_))),
         "expected DuplicateReceipt on Wormhole VAA replay, got {ntt_replay:?}"
@@ -637,6 +657,266 @@ async fn durable_cctp_and_wormhole_receipts_prevent_replay_and_reconcile_after_r
         .await
         .unwrap_err();
     assert!(matches!(err, SettlementError::BridgeDispatchUnsupported(_)));
+
+    pool.close().await;
+    postgres.stop().await?;
+    Ok(())
+}
+
+fn collect_plan_nodes(
+    node: &serde_json::Value,
+    node_types: &mut Vec<String>,
+    index_names: &mut Vec<String>,
+) {
+    if let Some(node_type) = node.get("Node Type").and_then(serde_json::Value::as_str) {
+        node_types.push(node_type.to_owned());
+    }
+    if let Some(index_name) = node.get("Index Name").and_then(serde_json::Value::as_str) {
+        index_names.push(index_name.to_owned());
+    }
+    if let Some(plans) = node.get("Plans").and_then(serde_json::Value::as_array) {
+        for child in plans {
+            collect_plan_nodes(child, node_types, index_names);
+        }
+    }
+}
+
+#[tokio::test]
+async fn usage_events_evidence_lookups_use_partial_indexes_without_seq_scan() -> anyhow::Result<()>
+{
+    use arkhe_provenance_mcp::metering::{
+        UsageLedger, FIND_BY_EVIDENCE_HASH_QUERY, TENANT_OWNS_EVIDENCE_QUERY,
+    };
+
+    let (postgres, pool) = temporary_postgres().await?;
+
+    // Seed 5,000 rows for tenant-a (mix of evidence_hash rows, metadata-only digest rows,
+    // and NULL evidence_hash rows such as royalty lookups) plus 500 rows for tenant-b.
+    sqlx::raw_sql(
+        r#"
+        INSERT INTO usage_events (
+            request_id, idempotency_key, request_digest, tenant_id,
+            tool, tool_version, price_book_version, pricing_rule_id,
+            started_at, duration_ms, bytes_in, bytes_out,
+            execution_status, domain_outcome, verification_level,
+            estimated_cost_usd, billable_units, billable_amount_usd,
+            evidence_hash, metadata
+        )
+        SELECT
+            md5('req-a-' || g::text)::uuid,
+            'idem-a-' || g::text,
+            repeat('a', 64),
+            'tenant-a',
+            CASE WHEN g % 3 = 0 THEN 'get_royalty_status' ELSE 'verify_provenance' END,
+            '0.2.1',
+            'phase-a-free-v1',
+            'phase-a-free-verify',
+            NOW() - ((5000 - g) || ' seconds')::interval,
+            5,
+            100,
+            200,
+            'completed',
+            'PASS',
+            'release',
+            NULL,
+            1,
+            0,
+            CASE
+                WHEN g % 3 = 1 THEN lpad(to_hex(g), 64, '0')
+                ELSE NULL
+            END,
+            CASE
+                WHEN g % 3 = 2 THEN jsonb_build_object('runtime_evidence_digest', lpad(to_hex(g), 64, '0'))
+                ELSE '{}'::jsonb
+            END
+        FROM generate_series(1, 5000) AS g;
+
+        INSERT INTO usage_events (
+            request_id, idempotency_key, request_digest, tenant_id,
+            tool, tool_version, price_book_version, pricing_rule_id,
+            started_at, duration_ms, bytes_in, bytes_out,
+            execution_status, domain_outcome, verification_level,
+            estimated_cost_usd, billable_units, billable_amount_usd,
+            evidence_hash, metadata
+        )
+        SELECT
+            md5('req-b-' || g::text)::uuid,
+            'idem-b-' || g::text,
+            repeat('b', 64),
+            'tenant-b',
+            'verify_provenance',
+            '0.2.1',
+            'phase-a-free-v1',
+            'phase-a-free-verify',
+            NOW() - ((500 - g) || ' seconds')::interval,
+            5,
+            100,
+            200,
+            'completed',
+            'PASS',
+            'release',
+            NULL,
+            1,
+            0,
+            lpad(to_hex(100000 + g), 64, '0'),
+            '{}'::jsonb
+        FROM generate_series(1, 500) AS g;
+
+        ANALYZE usage_events;
+        "#,
+    )
+    .execute(&pool)
+    .await?;
+
+    // Target digests:
+    // - g = 4000 (4000 % 3 == 1): stored in evidence_hash for tenant-a
+    // - g = 4001 (4001 % 3 == 2): stored only in metadata->>'runtime_evidence_digest' for tenant-a
+    // - g = 100250: stored in evidence_hash for tenant-b
+    // - missing: not present in usage_events
+    let direct_digest = format!("{:064x}", 4000);
+    let metadata_digest = format!("{:064x}", 4001);
+    let tenant_b_digest = format!("{:064x}", 100250);
+    let missing_digest = "f".repeat(64);
+
+    // Insert a newer row with the same evidence_hash to verify ORDER BY started_at DESC LIMIT 1.
+    let latest_request_id = Uuid::new_v4();
+    sqlx::query(
+        r#"
+        INSERT INTO usage_events (
+            request_id, idempotency_key, request_digest, tenant_id,
+            tool, tool_version, price_book_version, pricing_rule_id,
+            started_at, duration_ms, bytes_in, bytes_out,
+            execution_status, domain_outcome, verification_level,
+            estimated_cost_usd, billable_units, billable_amount_usd,
+            evidence_hash, metadata
+        ) VALUES (
+            $1, 'idem-a-latest-direct', $2, 'tenant-a',
+            'verify_provenance', '0.2.1', 'phase-a-free-v1', 'phase-a-free-verify',
+            NOW() + interval '10 seconds', 5, 100, 200,
+            'completed', 'PASS_LATEST', 'release',
+            NULL, 1, 0,
+            $3, '{}'::jsonb
+        )
+        "#,
+    )
+    .bind(latest_request_id)
+    .bind("a".repeat(64))
+    .bind(&direct_digest)
+    .execute(&pool)
+    .await?;
+
+    sqlx::raw_sql("VACUUM ANALYZE usage_events;")
+        .execute(&pool)
+        .await?;
+
+    // 1. Functional assertions on UsageLedger methods.
+    let ledger = UsageLedger::new(pool.clone());
+    assert!(
+        ledger
+            .tenant_owns_evidence("tenant-a", &direct_digest)
+            .await?
+    );
+    assert!(
+        ledger
+            .tenant_owns_evidence("tenant-a", &metadata_digest)
+            .await?
+    );
+    assert!(
+        !ledger
+            .tenant_owns_evidence("tenant-a", &tenant_b_digest)
+            .await?
+    );
+    assert!(
+        !ledger
+            .tenant_owns_evidence("tenant-a", &missing_digest)
+            .await?
+    );
+    assert!(
+        ledger
+            .tenant_owns_evidence("tenant-b", &tenant_b_digest)
+            .await?
+    );
+
+    let found_latest = ledger
+        .find_by_evidence_hash(&direct_digest)
+        .await?
+        .expect("expected latest usage event for direct_digest");
+    assert_eq!(found_latest.request_id, latest_request_id);
+    assert_eq!(found_latest.domain_outcome, "PASS_LATEST");
+    assert!(ledger
+        .find_by_evidence_hash(&missing_digest)
+        .await?
+        .is_none());
+
+    // 2. EXPLAIN (FORMAT JSON) assertions for tenant_owns_evidence (positive direct, positive metadata, negative).
+    let explain_owns_sql = format!("EXPLAIN (FORMAT JSON) {TENANT_OWNS_EVIDENCE_QUERY}");
+    for (label, digest) in [
+        ("positive_direct", &direct_digest),
+        ("positive_metadata", &metadata_digest),
+        ("negative", &missing_digest),
+    ] {
+        let plan_json: serde_json::Value = sqlx::query_scalar(&explain_owns_sql)
+            .bind("tenant-a")
+            .bind(digest)
+            .fetch_one(&pool)
+            .await?;
+        let plan_root = &plan_json[0]["Plan"];
+        let mut node_types = Vec::new();
+        let mut index_names = Vec::new();
+        collect_plan_nodes(plan_root, &mut node_types, &mut index_names);
+
+        assert!(
+            !node_types.iter().any(|t| t == "Seq Scan"),
+            "tenant_owns_evidence ({label}) unexpectedly used Seq Scan:\n{}",
+            serde_json::to_string_pretty(&plan_json)?
+        );
+        assert!(
+            index_names.iter().any(|idx| {
+                idx == "usage_events_tenant_evidence_hash_idx"
+                    || idx == "usage_events_evidence_hash_started_at_idx"
+            }),
+            "tenant_owns_evidence ({label}) did not use a partial evidence_hash index:\n{}",
+            serde_json::to_string_pretty(&plan_json)?
+        );
+        assert!(
+            index_names
+                .iter()
+                .any(|idx| idx == "usage_events_tenant_runtime_evidence_digest_idx"),
+            "tenant_owns_evidence ({label}) did not use usage_events_tenant_runtime_evidence_digest_idx:\n{}",
+            serde_json::to_string_pretty(&plan_json)?
+        );
+    }
+
+    // 3. EXPLAIN (FORMAT JSON) assertions for find_by_evidence_hash (positive and negative).
+    let explain_find_sql = format!("EXPLAIN (FORMAT JSON) {FIND_BY_EVIDENCE_HASH_QUERY}");
+    for (label, digest) in [("positive", &direct_digest), ("negative", &missing_digest)] {
+        let plan_json: serde_json::Value = sqlx::query_scalar(&explain_find_sql)
+            .bind(digest)
+            .fetch_one(&pool)
+            .await?;
+        let plan_root = &plan_json[0]["Plan"];
+        let mut node_types = Vec::new();
+        let mut index_names = Vec::new();
+        collect_plan_nodes(plan_root, &mut node_types, &mut index_names);
+
+        assert!(
+            !node_types.iter().any(|t| t == "Seq Scan"),
+            "find_by_evidence_hash ({label}) unexpectedly used Seq Scan:\n{}",
+            serde_json::to_string_pretty(&plan_json)?
+        );
+        assert!(
+            !node_types.iter().any(|t| t == "Sort"),
+            "find_by_evidence_hash ({label}) unexpectedly performed a Sort:\n{}",
+            serde_json::to_string_pretty(&plan_json)?
+        );
+        assert!(
+            index_names
+                .iter()
+                .any(|idx| idx == "usage_events_evidence_hash_started_at_idx"),
+            "find_by_evidence_hash ({label}) did not use usage_events_evidence_hash_started_at_idx:\n{}",
+            serde_json::to_string_pretty(&plan_json)?
+        );
+    }
 
     pool.close().await;
     postgres.stop().await?;

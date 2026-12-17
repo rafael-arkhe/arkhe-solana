@@ -149,6 +149,11 @@ async fn temporary_postgres() -> anyhow::Result<(Option<PostgreSQL>, PgPool)> {
     ))
     .execute(&pool)
     .await?;
+    sqlx::raw_sql(include_str!(
+        "../../../database/migrations/009_usage_events_evidence_indexes.sql"
+    ))
+    .execute(&pool)
+    .await?;
 
     Ok((postgres, pool))
 }
@@ -675,5 +680,362 @@ async fn mcp_enforces_jwt_auth_tenant_isolation_and_runtime_evidence_scope() -> 
     if let Some(postgres) = postgres {
         postgres.stop().await?;
     }
+    Ok(())
+}
+
+struct Ed25519JwkMaterial {
+    priv_pem: String,
+    kid: String,
+    jwk: Value,
+}
+
+fn generate_ed25519_jwk(kid: &str) -> Ed25519JwkMaterial {
+    let rng = ring::rand::SystemRandom::new();
+    let pkcs8 = Ed25519KeyPair::generate_pkcs8(&rng).unwrap();
+    let keypair = Ed25519KeyPair::from_pkcs8(pkcs8.as_ref()).unwrap();
+    let priv_pem = encode_pem("PRIVATE KEY", pkcs8.as_ref());
+    let x = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(keypair.public_key().as_ref());
+    let jwk = json!({
+        "kty": "OKP",
+        "crv": "Ed25519",
+        "kid": kid,
+        "alg": "EdDSA",
+        "use": "sig",
+        "x": x,
+    });
+    Ed25519JwkMaterial {
+        priv_pem,
+        kid: kid.to_owned(),
+        jwk,
+    }
+}
+
+fn sign_token_with_kid(
+    priv_pem: &str,
+    kid: &str,
+    tenant_id: &str,
+    issuer: &str,
+    audience: &str,
+    exp: usize,
+) -> String {
+    let mut header = Header::new(Algorithm::EdDSA);
+    header.kid = Some(kid.to_owned());
+    encode(
+        &header,
+        &TestJwtClaims {
+            sub: format!("user-{tenant_id}"),
+            iss: issuer.to_owned(),
+            aud: audience.to_owned(),
+            exp,
+            tenant_id: tenant_id.to_owned(),
+            scope: None,
+        },
+        &EncodingKey::from_ed_pem(priv_pem.as_bytes()).unwrap(),
+    )
+    .unwrap()
+}
+
+fn mismatched_alg_token(kid: &str, tenant_id: &str) -> String {
+    let header = base64::engine::general_purpose::URL_SAFE_NO_PAD
+        .encode(json!({ "alg": "RS256", "typ": "JWT", "kid": kid }).to_string());
+    let payload = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(
+        json!({
+            "sub": format!("user-{tenant_id}"),
+            "iss": TEST_ISSUER,
+            "aud": TEST_AUDIENCE,
+            "exp": now_secs() + 300,
+            "tenant_id": tenant_id,
+        })
+        .to_string(),
+    );
+    let sig = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(b"fake-rsa-signature");
+    format!("{header}.{payload}.{sig}")
+}
+
+fn mcp_initialize_payload() -> Value {
+    json!({
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "initialize",
+        "params": {
+            "protocolVersion": "2025-03-26",
+            "capabilities": {},
+            "clientInfo": { "name": "jwks-coalesce-test", "version": "0.1.0" }
+        }
+    })
+}
+
+async fn start_mock_jwks_server(
+    initial_jwks: Value,
+    delay: Duration,
+) -> (
+    String,
+    Arc<AtomicUsize>,
+    Arc<tokio::sync::RwLock<Value>>,
+    tokio::task::JoinHandle<()>,
+) {
+    let hits = Arc::new(AtomicUsize::new(0));
+    let jwks_state = Arc::new(tokio::sync::RwLock::new(initial_jwks));
+    let hits_clone = Arc::clone(&hits);
+    let jwks_clone = Arc::clone(&jwks_state);
+
+    let app = Router::new().route(
+        "/.well-known/jwks.json",
+        get(move || {
+            let hits = Arc::clone(&hits_clone);
+            let jwks_state = Arc::clone(&jwks_clone);
+            async move {
+                hits.fetch_add(1, Ordering::SeqCst);
+                if !delay.is_zero() {
+                    tokio::time::sleep(delay).await;
+                }
+                let doc = jwks_state.read().await.clone();
+                (StatusCode::OK, Json(doc))
+            }
+        }),
+    );
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let handle = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+
+    (
+        format!("http://{addr}/.well-known/jwks.json"),
+        hits,
+        jwks_state,
+        handle,
+    )
+}
+
+#[tokio::test]
+async fn mcp_remote_jwks_coalesces_concurrent_unknown_kid_and_rotation_refreshes(
+) -> anyhow::Result<()> {
+    let key1 = generate_ed25519_jwk("key-1");
+    let key2 = generate_ed25519_jwk("key-2");
+    let unknown_key_1 = generate_ed25519_jwk("unknown-kid-1");
+    let unknown_key_2 = generate_ed25519_jwk("unknown-kid-2");
+
+    let (jwks_url, jwks_hits, jwks_doc, jwks_handle) = start_mock_jwks_server(
+        json!({ "keys": [key1.jwk.clone()] }),
+        Duration::from_millis(100),
+    )
+    .await;
+
+    let pool = PgPool::connect_lazy("postgres://postgres:postgres@127.0.0.1:1/unused")?;
+    let mcp = ArkheMcp::new(
+        pool,
+        "http://127.0.0.1:1",
+        "phase-a-free-v1",
+        ArkheMcpConfig::default(),
+    )?;
+
+    let cooldown = Duration::from_millis(250);
+    let authenticator = Arc::new(
+        JwtAuthenticator::from_config_async(JwtAuthConfig {
+            issuer: TEST_ISSUER.into(),
+            audience: TEST_AUDIENCE.into(),
+            key_source: JwtKeySource::JwksUrl(jwks_url),
+            leeway_secs: 0,
+        })
+        .await?
+        .with_jwks_refresh_cooldown(cooldown),
+    );
+    assert_eq!(
+        jwks_hits.load(Ordering::SeqCst),
+        1,
+        "startup should fetch JWKS exactly once"
+    );
+
+    let cancel = CancellationToken::new();
+    let app = build_router(mcp, authenticator, cancel.child_token());
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let addr = listener.local_addr()?;
+    let server_handle = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+
+    let mcp_url = format!("http://{addr}/mcp");
+    let client = Client::new();
+    let exp = now_secs() + 300;
+    let valid_token_k1 = sign_token_with_kid(
+        &key1.priv_pem,
+        &key1.kid,
+        "tenant-a",
+        TEST_ISSUER,
+        TEST_AUDIENCE,
+        exp,
+    );
+    let unknown_token_1 = sign_token_with_kid(
+        &unknown_key_1.priv_pem,
+        &unknown_key_1.kid,
+        "tenant-a",
+        TEST_ISSUER,
+        TEST_AUDIENCE,
+        exp,
+    );
+    let unknown_token_2 = sign_token_with_kid(
+        &unknown_key_2.priv_pem,
+        &unknown_key_2.kid,
+        "tenant-a",
+        TEST_ISSUER,
+        TEST_AUDIENCE,
+        exp,
+    );
+
+    // Scenario 1: 32 concurrent unknown-kid requests coalesce to at most 1 JWKS refresh and return 401,
+    // while parallel valid-token requests continue succeeding without write-lock starvation.
+    let hits_before_burst1 = jwks_hits.load(Ordering::SeqCst);
+    let mut unknown_tasks = Vec::with_capacity(32);
+    for _ in 0..32 {
+        let client = client.clone();
+        let url = mcp_url.clone();
+        let token = unknown_token_1.clone();
+        unknown_tasks.push(tokio::spawn(async move {
+            client
+                .post(&url)
+                .bearer_auth(&token)
+                .header("accept", "application/json, text/event-stream")
+                .json(&mcp_initialize_payload())
+                .send()
+                .await
+                .unwrap()
+                .status()
+        }));
+    }
+    let mut valid_tasks = Vec::with_capacity(16);
+    for _ in 0..16 {
+        let client = client.clone();
+        let url = mcp_url.clone();
+        let token = valid_token_k1.clone();
+        valid_tasks.push(tokio::spawn(async move {
+            let started = std::time::Instant::now();
+            let status = client
+                .post(&url)
+                .bearer_auth(&token)
+                .header("accept", "application/json, text/event-stream")
+                .json(&mcp_initialize_payload())
+                .send()
+                .await
+                .unwrap()
+                .status();
+            (status, started.elapsed())
+        }));
+    }
+
+    for task in unknown_tasks {
+        assert_eq!(task.await?, reqwest::StatusCode::UNAUTHORIZED);
+    }
+    let mut valid_latencies_ms = Vec::with_capacity(16);
+    for task in valid_tasks {
+        let (status, elapsed) = task.await?;
+        assert_eq!(status, reqwest::StatusCode::OK);
+        valid_latencies_ms.push(elapsed.as_secs_f64() * 1000.0);
+    }
+    valid_latencies_ms.sort_by(|a, b| a.total_cmp(b));
+    let p95_idx = ((valid_latencies_ms.len() as f64) * 0.95).ceil() as usize - 1;
+    let p95_ms = valid_latencies_ms[p95_idx.min(valid_latencies_ms.len() - 1)];
+    let burst1_refreshes = jwks_hits.load(Ordering::SeqCst) - hits_before_burst1;
+    eprintln!(
+        "[JWKS_BENCH] burst1_unknown_kid_refreshes={burst1_refreshes} valid_p95_ms={p95_ms:.2}"
+    );
+    assert_eq!(
+        burst1_refreshes, 1,
+        "32 concurrent unknown-kid requests should trigger exactly 1 JWKS refresh, got {burst1_refreshes}"
+    );
+
+    // Scenario 2: A second burst inside the cooldown triggers 0 refreshes and returns 401.
+    let hits_before_burst2 = jwks_hits.load(Ordering::SeqCst);
+    let mut burst2_tasks = Vec::with_capacity(16);
+    for i in 0..16 {
+        let client = client.clone();
+        let url = mcp_url.clone();
+        let token = if i % 2 == 0 {
+            unknown_token_1.clone()
+        } else {
+            unknown_token_2.clone()
+        };
+        burst2_tasks.push(tokio::spawn(async move {
+            client
+                .post(&url)
+                .bearer_auth(&token)
+                .header("accept", "application/json, text/event-stream")
+                .json(&mcp_initialize_payload())
+                .send()
+                .await
+                .unwrap()
+                .status()
+        }));
+    }
+    for task in burst2_tasks {
+        assert_eq!(task.await?, reqwest::StatusCode::UNAUTHORIZED);
+    }
+    let burst2_refreshes = jwks_hits.load(Ordering::SeqCst) - hits_before_burst2;
+    assert_eq!(
+        burst2_refreshes, 0,
+        "second burst inside cooldown window should trigger 0 JWKS refreshes, got {burst2_refreshes}"
+    );
+
+    // Scenario 3: After cooldown expiry and key rotation, 32 concurrent requests trigger 1 refresh and all return 200.
+    tokio::time::sleep(cooldown + Duration::from_millis(50)).await;
+    *jwks_doc.write().await = json!({ "keys": [key1.jwk.clone(), key2.jwk.clone()] });
+
+    let valid_token_k2 = sign_token_with_kid(
+        &key2.priv_pem,
+        &key2.kid,
+        "tenant-a",
+        TEST_ISSUER,
+        TEST_AUDIENCE,
+        exp,
+    );
+    let hits_before_rotation = jwks_hits.load(Ordering::SeqCst);
+    let mut rotation_tasks = Vec::with_capacity(32);
+    for _ in 0..32 {
+        let client = client.clone();
+        let url = mcp_url.clone();
+        let token = valid_token_k2.clone();
+        rotation_tasks.push(tokio::spawn(async move {
+            client
+                .post(&url)
+                .bearer_auth(&token)
+                .header("accept", "application/json, text/event-stream")
+                .json(&mcp_initialize_payload())
+                .send()
+                .await
+                .unwrap()
+                .status()
+        }));
+    }
+    for task in rotation_tasks {
+        assert_eq!(task.await?, reqwest::StatusCode::OK);
+    }
+    let rotation_refreshes = jwks_hits.load(Ordering::SeqCst) - hits_before_rotation;
+    assert_eq!(
+        rotation_refreshes, 1,
+        "32 concurrent requests after key rotation should trigger exactly 1 JWKS refresh, got {rotation_refreshes}"
+    );
+
+    // Scenario 4: Algorithm-family mismatch returns 401 with 0 refreshes even after cooldown expires.
+    tokio::time::sleep(cooldown + Duration::from_millis(50)).await;
+    let hits_before_mismatch = jwks_hits.load(Ordering::SeqCst);
+    let mismatch_token = mismatched_alg_token(&key2.kid, "tenant-a");
+    let mismatch_resp = client
+        .post(&mcp_url)
+        .bearer_auth(&mismatch_token)
+        .header("accept", "application/json, text/event-stream")
+        .json(&mcp_initialize_payload())
+        .send()
+        .await?;
+    assert_eq!(mismatch_resp.status(), reqwest::StatusCode::UNAUTHORIZED);
+    let mismatch_refreshes = jwks_hits.load(Ordering::SeqCst) - hits_before_mismatch;
+    assert_eq!(
+        mismatch_refreshes, 0,
+        "algorithm-family mismatch must not trigger any JWKS refresh, got {mismatch_refreshes}"
+    );
+
+    cancel.cancel();
+    server_handle.abort();
+    jwks_handle.abort();
     Ok(())
 }

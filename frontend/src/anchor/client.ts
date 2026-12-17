@@ -21,6 +21,9 @@ export const MAX_METADATA_URI_BYTES = 512;
 export const MAX_WORK_METADATA_URI_BYTES = 200;
 export const MAX_SPL_MEMO_BYTES = 800;
 export const SOLANA_TX_PACKET_LIMIT_BYTES = 1232;
+export const MAX_MMR_PROOF_DEPTH = 32;
+export const MAX_MMR_PEAKS = 32;
+export const MAX_MMR_SINGLE_TX_HASHES = 30;
 
 export interface ArkheMemoPayload {
   v: typeof ARKHE_MEMO_VERSION;
@@ -68,6 +71,14 @@ export interface SignedSettlementVoucher {
   signature: Uint8Array;
 }
 
+export interface MmrInclusionProofArgs {
+  leafIndex: bigint;
+  totalLeaves: bigint;
+  siblings: Uint8Array[];
+  leftPeaks: Uint8Array[];
+  rightPeaks: Uint8Array[];
+}
+
 export type AnchorInstructionName =
   | 'anchorMemo'
   | 'anchorRecord'
@@ -75,15 +86,83 @@ export type AnchorInstructionName =
   | 'proposeAuthority'
   | 'acceptAuthority'
   | 'postMmrRoot'
-  | 'settleRoyalty';
+  | 'verifyMmrInclusion'
+  | 'settleRoyalty'
+  | 'settleRoyaltyWithMmrProof';
 
 const MMR_ROOT_SEED = new TextEncoder().encode('mmr_root');
 const WORK_SEED = new TextEncoder().encode('work');
 const RECEIPT_SEED = new TextEncoder().encode('receipt');
 const ROYALTY_VOUCHER_DOMAIN_BYTES = new TextEncoder().encode(ROYALTY_VOUCHER_DOMAIN);
 const MMR_ROOT_CHECKPOINT_BYTE_LEN = 121;
+const REFERENCE_TX_FEE_PAYER = new PublicKey(new Uint8Array(32).fill(0xff));
+const REFERENCE_TX_FALLBACK_FEE_PAYER = new PublicKey(new Uint8Array(32).fill(0xfe));
+const REFERENCE_TX_BLOCKHASH = '11111111111111111111111111111111';
 const textEncoder = new TextEncoder();
 const textDecoder = new TextDecoder('utf-8', { fatal: true });
+
+function compactU16ByteLength(value: number): number {
+  if (value < 0x80) return 1;
+  if (value < 0x4000) return 2;
+  return 3;
+}
+
+function selectReferenceFeePayer(transaction: Transaction): PublicKey {
+  const collides = transaction.instructions.some(
+    (ix) =>
+      ix.programId.equals(REFERENCE_TX_FEE_PAYER) ||
+      ix.keys.some((key) => key.pubkey.equals(REFERENCE_TX_FEE_PAYER)),
+  );
+  return collides ? REFERENCE_TX_FALLBACK_FEE_PAYER : REFERENCE_TX_FEE_PAYER;
+}
+
+/**
+ * Computes the exact serialized wire byte length of a legacy Solana transaction,
+ * applying deterministic reference `feePayer` and `recentBlockhash` when unset,
+ * and throws a pt-BR error if it exceeds `SOLANA_TX_PACKET_LIMIT_BYTES` (1232 bytes).
+ */
+export function assertSolanaTxPacketSize(
+  transaction: Transaction,
+  options: {
+    context: string;
+    fallbackFeePayer?: PublicKey;
+    splitGuidance?: string;
+  },
+): number {
+  const probeTx = new Transaction({
+    feePayer:
+      transaction.feePayer ?? options.fallbackFeePayer ?? selectReferenceFeePayer(transaction),
+    recentBlockhash: transaction.recentBlockhash ?? REFERENCE_TX_BLOCKHASH,
+  });
+  probeTx.add(...transaction.instructions);
+
+  const message = probeTx.compileMessage();
+  const sigCount = message.header.numRequiredSignatures;
+  let serializedBytes = compactU16ByteLength(sigCount) + sigCount * 64;
+  serializedBytes += 3; // Message header
+  serializedBytes +=
+    compactU16ByteLength(message.accountKeys.length) + message.accountKeys.length * 32;
+  serializedBytes += 32; // recentBlockhash
+  serializedBytes += compactU16ByteLength(message.instructions.length);
+
+  for (let i = 0; i < message.instructions.length; i++) {
+    const compiledIx = message.instructions[i];
+    const rawDataLen = probeTx.instructions[i]?.data.length ?? 0;
+    serializedBytes += 1; // programIdIndex
+    serializedBytes +=
+      compactU16ByteLength(compiledIx.accounts.length) + compiledIx.accounts.length;
+    serializedBytes += compactU16ByteLength(rawDataLen) + rawDataLen;
+  }
+
+  if (serializedBytes > SOLANA_TX_PACKET_LIMIT_BYTES) {
+    const guidance = options.splitGuidance ? ` ${options.splitGuidance}` : '';
+    throw new Error(
+      `A transação ${options.context} serializada tem ${serializedBytes} bytes e excede o limite de pacote Solana de ${SOLANA_TX_PACKET_LIMIT_BYTES} bytes.${guidance}`,
+    );
+  }
+
+  return serializedBytes;
+}
 
 /**
  * Converts camelCase IDL instruction names (e.g. `settleRoyalty`) to Anchor's
@@ -123,6 +202,53 @@ function encodeU64LE(value: bigint): Uint8Array {
   const buf = new Uint8Array(8);
   new DataView(buf.buffer).setBigUint64(0, value, true);
   return buf;
+}
+
+function encodeHashVec(hashes: Uint8Array[], label: string): Uint8Array {
+  const parts: Uint8Array[] = [encodeU32LE(hashes.length)];
+  for (let i = 0; i < hashes.length; i++) {
+    if (hashes[i].length !== 32) {
+      throw new Error(`${label}[${i}] deve ter exatamente 32 bytes.`);
+    }
+    parts.push(hashes[i]);
+  }
+  return concatBytes(parts);
+}
+
+/**
+ * Validates and Borsh-encodes `MmrInclusionProofArgs` matching `programs/arkhe-verify/src/lib.rs`.
+ */
+export function encodeMmrInclusionProofArgs(proof: MmrInclusionProofArgs): Uint8Array {
+  if (proof.totalLeaves <= 0n) {
+    throw new Error('A contagem total de folhas MMR deve ser maior que zero.');
+  }
+  if (proof.leafIndex < 0n || proof.leafIndex >= proof.totalLeaves) {
+    throw new Error('O índice de folha MMR está fora dos limites do checkpoint.');
+  }
+  if (proof.siblings.length > MAX_MMR_PROOF_DEPTH) {
+    throw new Error(
+      `Profundidade da prova MMR excede o limite on-chain de ${MAX_MMR_PROOF_DEPTH} níveis.`,
+    );
+  }
+  if (proof.leftPeaks.length + proof.rightPeaks.length > MAX_MMR_PEAKS) {
+    throw new Error(
+      `Número de picos auxiliares da prova MMR excede o limite on-chain de ${MAX_MMR_PEAKS}.`,
+    );
+  }
+  const totalHashes = proof.siblings.length + proof.leftPeaks.length + proof.rightPeaks.length;
+  if (totalHashes > MAX_MMR_SINGLE_TX_HASHES) {
+    throw new Error(
+      `A prova MMR possui ${totalHashes} hashes, excedendo o limite combinado de ${MAX_MMR_SINGLE_TX_HASHES} hashes por transação Solana (${SOLANA_TX_PACKET_LIMIT_BYTES} bytes).`,
+    );
+  }
+
+  return concatBytes([
+    encodeU64LE(proof.leafIndex),
+    encodeU64LE(proof.totalLeaves),
+    encodeHashVec(proof.siblings, 'siblings'),
+    encodeHashVec(proof.leftPeaks, 'leftPeaks'),
+    encodeHashVec(proof.rightPeaks, 'rightPeaks'),
+  ]);
 }
 
 function isAllZero(bytes: Uint8Array): boolean {
@@ -638,8 +764,10 @@ function getIdlInstruction(
     | 'proposeAuthority'
     | 'acceptAuthority'
     | 'postMmrRoot'
+    | 'verifyMmrInclusion'
     | 'anchorRecord'
-    | 'settleRoyalty',
+    | 'settleRoyalty'
+    | 'settleRoyaltyWithMmrProof',
 ) {
   const ix = IDL.instructions.find((item) => item.name === name);
   if (!ix) {
@@ -775,6 +903,148 @@ export async function buildSettleRoyaltyTx(params: {
   });
 
   const transaction = new Transaction().add(ed25519Ix, settleIx);
+  return {
+    transaction,
+    checkpointPda,
+    workPda,
+    receiptPda,
+    receiptBump,
+    voucherMessage,
+  };
+}
+
+/**
+ * Builds an unsigned `verifyMmrInclusion` transaction for `arkhe_verify`, verifying an
+ * `AKG-MMR-v2` inclusion proof against the on-chain `MmrRootCheckpoint` PDA.
+ */
+export async function buildVerifyMmrInclusionTx(params: {
+  leaf: Uint8Array;
+  proof: MmrInclusionProofArgs;
+  programId?: PublicKey;
+}): Promise<{
+  transaction: Transaction;
+  checkpointPda: PublicKey;
+  bump: number;
+}> {
+  assertValid32ByteHash(params.leaf, 'Folha BLAKE3 MMR');
+  const encodedProof = encodeMmrInclusionProofArgs(params.proof);
+
+  const programId = params.programId ?? getArkheProgramId();
+  const idlIx = getIdlInstruction('verifyMmrInclusion');
+  const discriminator = await computeAnchorDiscriminator('global', toSnakeCase(idlIx.name));
+  const [checkpointPda, bump] = deriveMmrRootPda(programId);
+
+  const data = concatBytes([discriminator, params.leaf, encodedProof]);
+
+  const instruction = new TransactionInstruction({
+    programId,
+    keys: [{ pubkey: checkpointPda, isSigner: false, isWritable: false }],
+    data: Buffer.from(data),
+  });
+
+  const transaction = new Transaction().add(instruction);
+  assertSolanaTxPacketSize(transaction, {
+    context: 'verifyMmrInclusion',
+  });
+  return { transaction, checkpointPda, bump };
+}
+
+/**
+ * Builds an unsigned two-instruction `settleRoyaltyWithMmrProof` transaction for `arkhe_verify`:
+ * 1. Native Solana `Ed25519SigVerify` precompile instruction verifying the voucher signed by
+ *    `checkpoint.authority`.
+ * 2. `arkhe_verify::settle_royalty_with_mmr_proof` instruction verifying the `AKG-MMR-v2`
+ *    inclusion proof against `checkpoint.root` and atomically settling SOL royalties.
+ */
+export async function buildSettleRoyaltyWithMmrProofTx(params: {
+  recordHash: Uint8Array;
+  payer: PublicKey;
+  recipient: PublicKey;
+  amountLamports: bigint;
+  voucher: SignedSettlementVoucher;
+  proof: MmrInclusionProofArgs;
+  programId?: PublicKey;
+}): Promise<{
+  transaction: Transaction;
+  checkpointPda: PublicKey;
+  workPda: PublicKey;
+  receiptPda: PublicKey;
+  receiptBump: number;
+  voucherMessage: Uint8Array;
+}> {
+  assertValid32ByteHash(params.recordHash, 'Resumo BLAKE3 da obra');
+  if (params.amountLamports <= 0n) {
+    throw new Error('O valor do royalty deve ser maior que zero lamports.');
+  }
+  assertValid32ByteHash(params.voucher.settlementId, 'Identificador de liquidação');
+  if (params.voucher.signature.length !== 64) {
+    throw new Error('A assinatura Ed25519 do voucher deve ter exatamente 64 bytes.');
+  }
+  if (params.voucher.expirySlot < 0n) {
+    throw new Error('O slot de expiração do voucher não pode ser negativo.');
+  }
+  const encodedProof = encodeMmrInclusionProofArgs(params.proof);
+
+  const programId = params.programId ?? getArkheProgramId();
+  const idlIx = getIdlInstruction('settleRoyaltyWithMmrProof');
+  const discriminator = await computeAnchorDiscriminator('global', toSnakeCase(idlIx.name));
+  const [checkpointPda] = deriveMmrRootPda(programId);
+  const [workPda] = deriveWorkPda(params.recordHash, programId);
+  const [receiptPda, receiptBump] = deriveRoyaltyReceiptPda(params.voucher.settlementId, programId);
+
+  const voucherMessage = buildSettlementVoucherMessage({
+    programId,
+    recordHash: params.recordHash,
+    recipient: params.recipient,
+    amountLamports: params.amountLamports,
+    settlementId: params.voucher.settlementId,
+    expirySlot: params.voucher.expirySlot,
+  });
+
+  const ed25519Ix = Ed25519Program.createInstructionWithPublicKey({
+    publicKey: params.voucher.authority.toBytes(),
+    message: voucherMessage,
+    signature: params.voucher.signature,
+  });
+
+  const data = concatBytes([
+    discriminator,
+    params.recordHash,
+    encodeU64LE(params.amountLamports),
+    params.voucher.settlementId,
+    encodeU64LE(params.voucher.expirySlot),
+    encodedProof,
+  ]);
+
+  const settleIx = new TransactionInstruction({
+    programId,
+    keys: [
+      { pubkey: checkpointPda, isSigner: false, isWritable: false },
+      { pubkey: workPda, isSigner: false, isWritable: false },
+      { pubkey: receiptPda, isSigner: false, isWritable: true },
+      { pubkey: params.payer, isSigner: true, isWritable: true },
+      { pubkey: params.recipient, isSigner: false, isWritable: true },
+      {
+        pubkey: SYSVAR_INSTRUCTIONS_PUBKEY,
+        isSigner: false,
+        isWritable: false,
+      },
+      {
+        pubkey: SystemProgram.programId,
+        isSigner: false,
+        isWritable: false,
+      },
+    ],
+    data: Buffer.from(data),
+  });
+
+  const transaction = new Transaction().add(ed25519Ix, settleIx);
+  assertSolanaTxPacketSize(transaction, {
+    context: 'settleRoyaltyWithMmrProof',
+    fallbackFeePayer: params.payer,
+    splitGuidance:
+      'Divida a operação em 2 transações separadas: execute verifyMmrInclusion primeiro e settleRoyalty em seguida.',
+  });
   return {
     transaction,
     checkpointPda,
