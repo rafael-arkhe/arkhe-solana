@@ -32,12 +32,19 @@ pub const ROYALTY_VOUCHER_MESSAGE_LEN: usize = 160;
 /// Minimum length of an Ed25519SigVerify precompile instruction header (2-byte header + 14-byte offsets).
 const ED25519_HEADER_LEN: usize = 16;
 
+/// Limite de pacote de transação legacy da Solana (IPv6 MTU 1280 - 48 bytes de cabeçalho).
+pub const SOLANA_TX_PACKET_LIMIT_BYTES: usize = 1232;
+
 /// Profundidade máxima permitida de prova de inclusão `AKG-MMR-v2` on-chain
 /// (limita o orçamento de computação Solana e suporta até 2^32 folhas).
 pub const MAX_MMR_PROOF_DEPTH: usize = 32;
 
 /// Número máximo de picos auxiliares permitidos na verificação `AKG-MMR-v2` on-chain.
 pub const MAX_MMR_PEAKS: usize = 32;
+
+/// Teto combinado de hashes (`siblings + left_peaks + right_peaks`) de uma prova `AKG-MMR-v2`
+/// que cabe em uma única transação legacy Solana de 1232 bytes (`verify_mmr_inclusion`).
+pub const MAX_MMR_SINGLE_TX_HASHES: usize = 30;
 
 /// Número máximo de hashes aceitos em uma prova de inclusão `AKG-MMR-v2` (limite O(log N) para u64).
 pub const MAX_MMR_PROOF_HASHES: usize = 128;

@@ -60,11 +60,18 @@ pub const ROYALTY_VOUCHER_MESSAGE_LEN: usize = 160;
 /// Maximum UTF-8 byte length for a `Work.metadata_uri` string (mirrors `arkhe-verify`).
 pub const MAX_METADATA_URI_LEN: usize = 200;
 
+/// Maximum Solana legacy transaction packet size (IPv6 MTU 1280 - 48 bytes header).
+pub const SOLANA_TX_PACKET_LIMIT_BYTES: usize = 1232;
+
 /// Maximum `AKG-MMR-v2` proof depth accepted on-chain by `arkhe-verify`.
 pub const MAX_MMR_PROOF_DEPTH: usize = 32;
 
 /// Maximum auxiliary peaks accepted on-chain by `arkhe-verify`.
 pub const MAX_MMR_PEAKS: usize = 32;
+
+/// Maximum combined `AKG-MMR-v2` proof hashes (`siblings + left_peaks + right_peaks`)
+/// that fit within a single 1232-byte Solana legacy transaction (`verify_mmr_inclusion`).
+pub const MAX_MMR_SINGLE_TX_HASHES: usize = 30;
 
 /// `AKG-MMR-v2` inclusion proof arguments matching `programs/arkhe-verify/src/lib.rs`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, BorshSerialize, BorshDeserialize)]
@@ -294,6 +301,28 @@ pub fn serialize_unsigned_legacy_transaction(message: &Message) -> Vec<u8> {
     out.resize(out.len() + num_sigs * 64, 0u8);
     out.extend_from_slice(&message_bytes);
     out
+}
+
+/// Validates that a compiled legacy Solana transaction fits within
+/// [`SOLANA_TX_PACKET_LIMIT_BYTES`] (1232 bytes), returning its serialized byte length.
+pub fn validate_solana_tx_packet_size(
+    instructions: &[Instruction],
+    payer: &Pubkey,
+    context: &str,
+    split_guidance: Option<&str>,
+) -> Result<usize, SettlementError> {
+    let message = Message::new(instructions, Some(payer));
+    let serialized = serialize_unsigned_legacy_transaction(&message);
+    let tx_len = serialized.len();
+    if tx_len > SOLANA_TX_PACKET_LIMIT_BYTES {
+        let guidance = split_guidance
+            .map(|hint| format!(" {hint}"))
+            .unwrap_or_default();
+        return Err(SettlementError::InvalidBridgeSpec(format!(
+            "{context} serialized transaction size ({tx_len} bytes) exceeds Solana packet limit of {SOLANA_TX_PACKET_LIMIT_BYTES} bytes.{guidance}"
+        )));
+    }
+    Ok(tx_len)
 }
 
 /// Deserializes a canonical Solana legacy transaction wire buffer into
