@@ -1,16 +1,239 @@
 use crate::error::WormholeNttError;
-use crate::types::{NttRoyaltyPayload, VerifiedVaa};
+use crate::types::{NttMode, NttRoyaltyPayload, VerifiedVaa};
 use async_trait::async_trait;
 use k256::ecdsa::{RecoveryId, Signature, SigningKey, VerifyingKey};
 use serde::{Deserialize, Serialize};
 use sha3::{Digest, Keccak256};
 use std::collections::{HashMap, HashSet};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 /// Size of a single Wormhole guardian signature entry (1-byte guardian index + 65-byte secp256k1 sig).
 const GUARDIAN_SIGNATURE_LEN: usize = 66;
 /// Fixed length of the VAA body header before payload bytes:
 /// timestamp(4) + nonce(4) + emitter_chain(2) + emitter_address(32) + sequence(8) + consistency_level(1) = 51.
 const VAA_BODY_HEADER_LEN: usize = 51;
+
+/// Exact byte length of the canonical ABI-encoded `ARKHE_NTT_PAYLOAD_V1` binary payload (7 x 32-byte words).
+/// Layout matches `arkhe-chain/contracts/bridges/src/wormhole-ntt/ArkheRoyaltyGateway.sol`:
+/// - `[0..32]`: `keccak256("ARKHE_NTT_PAYLOAD_V1")`
+/// - `[32..64]`: `workId` (`bytes32`)
+/// - `[64..96]`: `provenanceHash` (`bytes32`)
+/// - `[96..128]`: `amount` (`uint256`, big-endian; upper 24 bytes zero for `u64`)
+/// - `[128..160]`: `recipient` (`bytes32`: 32-byte Solana Pubkey or left-padded 20-byte EVM address)
+/// - `[160..192]`: `mode` (`uint8` ABI-padded: 0 = Locking, 1 = Burning)
+/// - `[192..224]`: `clientNonce` (`bytes32`)
+pub const ARKHE_NTT_PAYLOAD_V1_LEN: usize = 224;
+
+/// Computes `keccak256("ARKHE_NTT_PAYLOAD_V1")` matching `ArkheRoyaltyGateway.ARKHE_NTT_PAYLOAD_V1_TAG`.
+pub fn arkhe_ntt_payload_v1_tag() -> [u8; 32] {
+    let digest = Keccak256::digest(b"ARKHE_NTT_PAYLOAD_V1");
+    let mut out = [0u8; 32];
+    out.copy_from_slice(&digest);
+    out
+}
+
+/// Normalizes a work ID or provenance hash string into a canonical 32-byte identifier:
+/// - If `value` is 64 hex chars (with optional `0x` prefix), decodes those exact 32 bytes.
+/// - Otherwise computes `keccak256(value.as_bytes())` (matching Solidity `keccak256("...")`).
+pub fn normalize_bytes32_id(value: &str) -> Result<[u8; 32], WormholeNttError> {
+    let trimmed = value.trim();
+    if trimmed.is_empty() {
+        return Err(WormholeNttError::InvalidRequest(
+            "bytes32 identifier must not be empty".into(),
+        ));
+    }
+    let hex_candidate = trimmed
+        .strip_prefix("0x")
+        .or_else(|| trimmed.strip_prefix("0X"))
+        .unwrap_or(trimmed);
+    if hex_candidate.len() == 64 && hex_candidate.bytes().all(|b| b.is_ascii_hexdigit()) {
+        let decoded = hex::decode(hex_candidate).map_err(|e| {
+            WormholeNttError::InvalidRequest(format!("invalid hex bytes32 identifier: {e}"))
+        })?;
+        let arr: [u8; 32] = decoded.try_into().map_err(|_| {
+            WormholeNttError::InvalidRequest("expected 32-byte hex identifier".into())
+        })?;
+        return Ok(arr);
+    }
+    let digest = Keccak256::digest(trimmed.as_bytes());
+    let mut out = [0u8; 32];
+    out.copy_from_slice(&digest);
+    Ok(out)
+}
+
+fn encode_recipient_bytes32(recipient: &str) -> Result<[u8; 32], WormholeNttError> {
+    let trimmed = recipient.trim();
+    if trimmed.is_empty() {
+        return Err(WormholeNttError::InvalidRequest(
+            "recipient must not be empty".into(),
+        ));
+    }
+    if let Some(hex_str) = trimmed
+        .strip_prefix("0x")
+        .or_else(|| trimmed.strip_prefix("0X"))
+    {
+        let decoded = hex::decode(hex_str).map_err(|e| {
+            WormholeNttError::InvalidRequest(format!("invalid hex recipient '{recipient}': {e}"))
+        })?;
+        if decoded.len() == 32 {
+            let mut out = [0u8; 32];
+            out.copy_from_slice(&decoded);
+            return Ok(out);
+        }
+        if decoded.len() == 20 {
+            let mut out = [0u8; 32];
+            out[12..32].copy_from_slice(&decoded);
+            return Ok(out);
+        }
+        return Err(WormholeNttError::InvalidRequest(format!(
+            "hex recipient must be 20 or 32 bytes, got {}",
+            decoded.len()
+        )));
+    }
+    let decoded = bs58::decode(trimmed).into_vec().map_err(|e| {
+        WormholeNttError::InvalidRequest(format!("invalid base58 recipient '{recipient}': {e}"))
+    })?;
+    decoded.try_into().map_err(|v: Vec<u8>| {
+        WormholeNttError::InvalidRequest(format!(
+            "base58 recipient must be 32 bytes, got {}",
+            v.len()
+        ))
+    })
+}
+
+/// Encodes `NttRoyaltyPayload` into the canonical 224-byte Solidity ABI `ARKHE_NTT_PAYLOAD_V1` format
+/// with an explicit 32-byte `client_nonce`.
+pub fn encode_arkhe_ntt_payload_v1_with_nonce(
+    payload: &NttRoyaltyPayload,
+    client_nonce: [u8; 32],
+) -> Result<Vec<u8>, WormholeNttError> {
+    if payload.amount_minor_units == 0 {
+        return Err(WormholeNttError::InvalidRequest(
+            "payload amount_minor_units must be positive".into(),
+        ));
+    }
+    let work_id = normalize_bytes32_id(&payload.work_id)?;
+    let provenance_hash = normalize_bytes32_id(&payload.provenance_hash)?;
+    if work_id == [0u8; 32] || provenance_hash == [0u8; 32] {
+        return Err(WormholeNttError::InvalidRequest(
+            "work_id and provenance_hash must be non-zero".into(),
+        ));
+    }
+    let recipient = encode_recipient_bytes32(&payload.recipient)?;
+    if recipient == [0u8; 32] {
+        return Err(WormholeNttError::InvalidRequest(
+            "recipient must be non-zero".into(),
+        ));
+    }
+
+    let mut out = Vec::with_capacity(ARKHE_NTT_PAYLOAD_V1_LEN);
+    out.extend_from_slice(&arkhe_ntt_payload_v1_tag());
+    out.extend_from_slice(&work_id);
+    out.extend_from_slice(&provenance_hash);
+    out.extend_from_slice(&[0u8; 24]);
+    out.extend_from_slice(&payload.amount_minor_units.to_be_bytes());
+    out.extend_from_slice(&recipient);
+    out.extend_from_slice(&[0u8; 31]);
+    out.push(match payload.mode {
+        NttMode::Locking => 0u8,
+        NttMode::Burning => 1u8,
+    });
+    out.extend_from_slice(&client_nonce);
+    debug_assert_eq!(out.len(), ARKHE_NTT_PAYLOAD_V1_LEN);
+    Ok(out)
+}
+
+/// Encodes `NttRoyaltyPayload` into the canonical 224-byte `ARKHE_NTT_PAYLOAD_V1` format (zero `client_nonce`).
+pub fn encode_arkhe_ntt_payload_v1(
+    payload: &NttRoyaltyPayload,
+) -> Result<Vec<u8>, WormholeNttError> {
+    encode_arkhe_ntt_payload_v1_with_nonce(payload, [0u8; 32])
+}
+
+/// Decodes and validates a canonical 224-byte Solidity ABI `ARKHE_NTT_PAYLOAD_V1` binary payload,
+/// returning both `NttRoyaltyPayload` and the 32-byte `client_nonce`. Fails closed on any length,
+/// tag, padding, zero-field, or mode violation.
+pub fn decode_arkhe_ntt_payload_v1_raw(
+    bytes: &[u8],
+) -> Result<(NttRoyaltyPayload, [u8; 32]), WormholeNttError> {
+    if bytes.len() != ARKHE_NTT_PAYLOAD_V1_LEN {
+        return Err(WormholeNttError::MalformedVaa(format!(
+            "invalid ARKHE_NTT_PAYLOAD_V1 length: expected {ARKHE_NTT_PAYLOAD_V1_LEN}, got {}",
+            bytes.len()
+        )));
+    }
+    let expected_tag = arkhe_ntt_payload_v1_tag();
+    if bytes[0..32] != expected_tag {
+        return Err(WormholeNttError::MalformedVaa(
+            "invalid ARKHE_NTT_PAYLOAD_V1 tag".into(),
+        ));
+    }
+
+    let work_id_bytes = &bytes[32..64];
+    let prov_bytes = &bytes[64..96];
+    if work_id_bytes.iter().all(|&b| b == 0) || prov_bytes.iter().all(|&b| b == 0) {
+        return Err(WormholeNttError::MalformedVaa(
+            "ARKHE_NTT_PAYLOAD_V1 missing non-zero work_id or provenance_hash".into(),
+        ));
+    }
+
+    // uint256 amount must fit in u64 (upper 24 bytes must be zero) and be positive.
+    if bytes[96..120].iter().any(|&b| b != 0) {
+        return Err(WormholeNttError::MalformedVaa(
+            "ARKHE_NTT_PAYLOAD_V1 amount overflows u64".into(),
+        ));
+    }
+    let amount_minor_units = u64::from_be_bytes([
+        bytes[120], bytes[121], bytes[122], bytes[123], bytes[124], bytes[125], bytes[126],
+        bytes[127],
+    ]);
+    if amount_minor_units == 0 {
+        return Err(WormholeNttError::MalformedVaa(
+            "ARKHE_NTT_PAYLOAD_V1 amount_minor_units must be positive".into(),
+        ));
+    }
+
+    let recipient_bytes = &bytes[128..160];
+    if recipient_bytes.iter().all(|&b| b == 0) {
+        return Err(WormholeNttError::MalformedVaa(
+            "ARKHE_NTT_PAYLOAD_V1 recipient must be non-zero".into(),
+        ));
+    }
+    let recipient = bs58::encode(recipient_bytes).into_string();
+
+    // uint8 mode ABI-padded to 32 bytes: upper 31 bytes must be zero.
+    if bytes[160..191].iter().any(|&b| b != 0) {
+        return Err(WormholeNttError::MalformedVaa(
+            "ARKHE_NTT_PAYLOAD_V1 invalid mode word padding".into(),
+        ));
+    }
+    let mode = match bytes[191] {
+        0 => NttMode::Locking,
+        1 => NttMode::Burning,
+        other => {
+            return Err(WormholeNttError::MalformedVaa(format!(
+                "ARKHE_NTT_PAYLOAD_V1 invalid NTT mode {other}"
+            )));
+        }
+    };
+
+    let mut client_nonce = [0u8; 32];
+    client_nonce.copy_from_slice(&bytes[192..224]);
+
+    let payload = NttRoyaltyPayload {
+        work_id: hex::encode(work_id_bytes),
+        provenance_hash: hex::encode(prov_bytes),
+        amount_minor_units,
+        recipient,
+        mode,
+    };
+    Ok((payload, client_nonce))
+}
+
+/// Decodes and validates a canonical 224-byte `ARKHE_NTT_PAYLOAD_V1` binary payload.
+pub fn decode_arkhe_ntt_payload_v1(bytes: &[u8]) -> Result<NttRoyaltyPayload, WormholeNttError> {
+    decode_arkhe_ntt_payload_v1_raw(bytes).map(|(payload, _)| payload)
+}
 
 /// 20-byte Ethereum-style address representing a Wormhole guardian secp256k1 public key.
 pub type GuardianAddress = [u8; 20];
@@ -41,6 +264,29 @@ impl GuardianSet {
             (self.keys.len() * 2) / 3 + 1
         }
     }
+
+    /// Checks whether this guardian set is expired at `now_unix` (fail-closed).
+    /// Wormhole convention: `expiration_time == 0` or `None` means currently active / no expiry set;
+    /// any `expiration_time > 0` with `now_unix >= expiration_time` is expired.
+    pub fn check_not_expired(&self, now_unix: u64) -> Result<(), WormholeNttError> {
+        if let Some(expiration_time) = self.expiration_time {
+            if expiration_time > 0 && now_unix >= u64::from(expiration_time) {
+                return Err(WormholeNttError::ExpiredGuardianSet {
+                    guardian_set_index: self.index,
+                    expiration_time,
+                    now_unix,
+                });
+            }
+        }
+        Ok(())
+    }
+}
+
+fn current_unix_timestamp() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(u64::MAX)
 }
 
 /// Provider resolving Wormhole guardian sets by `guardian_set_index`.
@@ -136,57 +382,117 @@ pub fn parse_and_verify_vaa(
     trusted_emitters: &HashMap<u16, String>,
     guardian_sets: &StaticGuardianSetProvider,
 ) -> Result<VerifiedVaa, WormholeNttError> {
+    parse_and_verify_vaa_at(
+        raw_vaa,
+        min_guardian_quorum,
+        trusted_emitters,
+        guardian_sets,
+        current_unix_timestamp(),
+    )
+}
+
+/// Parses a binary Wormhole VAA (version 1) synchronously at an explicit Unix timestamp.
+pub fn parse_and_verify_vaa_at(
+    raw_vaa: &[u8],
+    min_guardian_quorum: usize,
+    trusted_emitters: &HashMap<u16, String>,
+    guardian_sets: &StaticGuardianSetProvider,
+    now_unix: u64,
+) -> Result<VerifiedVaa, WormholeNttError> {
     let guardian_set_index = peek_guardian_set_index(raw_vaa)?;
     let guardian_set = guardian_sets.get_sync(guardian_set_index)?;
-    parse_and_verify_vaa_with_guardian_set(
+    parse_and_verify_vaa_with_guardian_set_at(
         raw_vaa,
         min_guardian_quorum,
         trusted_emitters,
         &guardian_set,
+        now_unix,
     )
 }
 
 /// Parses and verifies a binary Wormhole VAA asynchronously, fetching guardian sets via
-/// `GuardianSetProvider` and refreshing once on rotation if signature verification fails.
+/// `GuardianSetProvider` and refreshing at most once if signature verification fails or
+/// a cached guardian set is expired.
 pub async fn parse_and_verify_vaa_async(
     raw_vaa: &[u8],
     min_guardian_quorum: usize,
     trusted_emitters: &HashMap<u16, String>,
     guardian_sets: &dyn GuardianSetProvider,
 ) -> Result<VerifiedVaa, WormholeNttError> {
+    parse_and_verify_vaa_async_at(
+        raw_vaa,
+        min_guardian_quorum,
+        trusted_emitters,
+        guardian_sets,
+        current_unix_timestamp(),
+    )
+    .await
+}
+
+/// Parses and verifies a binary Wormhole VAA asynchronously at an explicit Unix timestamp.
+pub async fn parse_and_verify_vaa_async_at(
+    raw_vaa: &[u8],
+    min_guardian_quorum: usize,
+    trusted_emitters: &HashMap<u16, String>,
+    guardian_sets: &dyn GuardianSetProvider,
+    now_unix: u64,
+) -> Result<VerifiedVaa, WormholeNttError> {
     let guardian_set_index = peek_guardian_set_index(raw_vaa)?;
     let guardian_set = guardian_sets.get_guardian_set(guardian_set_index).await?;
-    match parse_and_verify_vaa_with_guardian_set(
+    match parse_and_verify_vaa_with_guardian_set_at(
         raw_vaa,
         min_guardian_quorum,
         trusted_emitters,
         &guardian_set,
+        now_unix,
     ) {
         Ok(verified) => Ok(verified),
-        Err(WormholeNttError::InvalidSignature { .. }) => {
+        Err(
+            WormholeNttError::InvalidSignature { .. }
+            | WormholeNttError::ExpiredGuardianSet { .. },
+        ) => {
             let refreshed = guardian_sets
                 .refresh_guardian_set(guardian_set_index)
                 .await?;
-            parse_and_verify_vaa_with_guardian_set(
+            parse_and_verify_vaa_with_guardian_set_at(
                 raw_vaa,
                 min_guardian_quorum,
                 trusted_emitters,
                 &refreshed,
+                now_unix,
             )
         }
         Err(err) => Err(err),
     }
 }
 
-/// Parses a binary Wormhole VAA (version 1), computes the canonical double-Keccak-256 digest,
-/// recovers and verifies every guardian secp256k1 signature against `guardian_set`, validates
-/// quorum & guardian uniqueness, verifies the emitter against `trusted_emitters`, and decodes
-/// the Arkhe royalty payload.
+/// Parses a binary Wormhole VAA (version 1) against `guardian_set` using the system clock.
 pub fn parse_and_verify_vaa_with_guardian_set(
     raw_vaa: &[u8],
     min_guardian_quorum: usize,
     trusted_emitters: &HashMap<u16, String>,
     guardian_set: &GuardianSet,
+) -> Result<VerifiedVaa, WormholeNttError> {
+    parse_and_verify_vaa_with_guardian_set_at(
+        raw_vaa,
+        min_guardian_quorum,
+        trusted_emitters,
+        guardian_set,
+        current_unix_timestamp(),
+    )
+}
+
+/// Parses a binary Wormhole VAA (version 1), validates `guardian_set.expiration_time` fail-closed
+/// against `now_unix`, computes the canonical double-Keccak-256 digest, recovers and verifies
+/// every guardian secp256k1 signature against `guardian_set`, validates quorum & guardian
+/// uniqueness, verifies the emitter against `trusted_emitters`, and decodes the canonical
+/// 224-byte `ARKHE_NTT_PAYLOAD_V1` binary payload.
+pub fn parse_and_verify_vaa_with_guardian_set_at(
+    raw_vaa: &[u8],
+    min_guardian_quorum: usize,
+    trusted_emitters: &HashMap<u16, String>,
+    guardian_set: &GuardianSet,
+    now_unix: u64,
 ) -> Result<VerifiedVaa, WormholeNttError> {
     let guardian_set_index = peek_guardian_set_index(raw_vaa)?;
     let version = raw_vaa[0];
@@ -202,6 +508,9 @@ pub fn parse_and_verify_vaa_with_guardian_set(
             "guardian set {guardian_set_index} has no keys"
         )));
     }
+
+    // Fail-closed check: reject expired guardian sets before accepting any signature.
+    guardian_set.check_not_expired(now_unix)?;
 
     let required_quorum = std::cmp::max(min_guardian_quorum, guardian_set.quorum());
     if signature_count < required_quorum {
@@ -329,21 +638,7 @@ pub fn parse_and_verify_vaa_with_guardian_set(
         });
     }
 
-    let payload: NttRoyaltyPayload = serde_json::from_slice(payload_bytes).map_err(|e| {
-        WormholeNttError::MalformedVaa(format!("invalid Arkhe royalty payload JSON: {e}"))
-    })?;
-
-    if payload.work_id.trim().is_empty() || payload.provenance_hash.trim().is_empty() {
-        return Err(WormholeNttError::MalformedVaa(
-            "payload missing work_id or provenance_hash".into(),
-        ));
-    }
-    if payload.amount_minor_units == 0 {
-        return Err(WormholeNttError::MalformedVaa(
-            "payload amount_minor_units must be positive".into(),
-        ));
-    }
-
+    let payload = decode_arkhe_ntt_payload_v1(payload_bytes)?;
     let vaa_hash = hex::encode(digest);
 
     Ok(VerifiedVaa {
@@ -374,12 +669,10 @@ pub struct VaaEnvelopeParams {
     pub consistency_level: u8,
 }
 
-fn encode_vaa_body(
+fn encode_vaa_body_from_bytes(
     params: &VaaEnvelopeParams,
-    payload: &NttRoyaltyPayload,
-) -> Result<Vec<u8>, WormholeNttError> {
-    let payload_bytes =
-        serde_json::to_vec(payload).map_err(|e| WormholeNttError::InvalidRequest(e.to_string()))?;
+    payload_bytes: &[u8],
+) -> Vec<u8> {
     let mut body = Vec::with_capacity(VAA_BODY_HEADER_LEN + payload_bytes.len());
     body.extend_from_slice(&params.timestamp.to_be_bytes());
     body.extend_from_slice(&params.nonce.to_be_bytes());
@@ -387,20 +680,29 @@ fn encode_vaa_body(
     body.extend_from_slice(&params.emitter_address_32);
     body.extend_from_slice(&params.sequence.to_be_bytes());
     body.push(params.consistency_level);
-    body.extend_from_slice(&payload_bytes);
-    Ok(body)
+    body.extend_from_slice(payload_bytes);
+    body
 }
 
-/// Encodes a cryptographically signed binary Wormhole VAA using real secp256k1 guardian keys.
-pub fn sign_vaa(
+fn encode_vaa_body(
     params: &VaaEnvelopeParams,
     payload: &NttRoyaltyPayload,
+) -> Result<Vec<u8>, WormholeNttError> {
+    let payload_bytes = encode_arkhe_ntt_payload_v1(payload)?;
+    Ok(encode_vaa_body_from_bytes(params, &payload_bytes))
+}
+
+/// Encodes a cryptographically signed binary Wormhole VAA using raw pre-encoded payload bytes
+/// (e.g., an EVM-emitted `ARKHE_NTT_PAYLOAD_V1` golden vector).
+pub fn sign_vaa_raw_payload(
+    params: &VaaEnvelopeParams,
+    payload_bytes: &[u8],
     guardian_signers: &[(u8, &SigningKey)],
 ) -> Result<Vec<u8>, WormholeNttError> {
     let sig_count = u8::try_from(guardian_signers.len()).map_err(|_| {
         WormholeNttError::InvalidRequest("too many guardian signatures for u8 header".into())
     })?;
-    let body = encode_vaa_body(params, payload)?;
+    let body = encode_vaa_body_from_bytes(params, payload_bytes);
     let digest = compute_vaa_digest(&body);
 
     let mut out =
@@ -418,6 +720,17 @@ pub fn sign_vaa(
 
     out.extend_from_slice(&body);
     Ok(out)
+}
+
+/// Encodes a cryptographically signed binary Wormhole VAA using real secp256k1 guardian keys
+/// and canonical `ARKHE_NTT_PAYLOAD_V1` binary encoding.
+pub fn sign_vaa(
+    params: &VaaEnvelopeParams,
+    payload: &NttRoyaltyPayload,
+    guardian_signers: &[(u8, &SigningKey)],
+) -> Result<Vec<u8>, WormholeNttError> {
+    let payload_bytes = encode_arkhe_ntt_payload_v1(payload)?;
+    sign_vaa_raw_payload(params, &payload_bytes, guardian_signers)
 }
 
 /// Encodes an unsigned/synthetic binary Wormhole VAA for negative tests (forged signatures).
@@ -449,7 +762,7 @@ pub fn encode_vaa(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::types::{NttMode, WormholeChainId};
+    use crate::types::WormholeChainId;
 
     fn test_guardian_keys(count: usize) -> (Vec<SigningKey>, StaticGuardianSetProvider) {
         let mut signing_keys = Vec::with_capacity(count);
@@ -512,6 +825,60 @@ mod tests {
         assert_eq!(verified.vaa_hash, expected_hash);
         assert_eq!(verified.sequence, 101);
         assert_eq!(verified.signature_count, 3);
+        assert_eq!(verified.payload.amount_minor_units, 1_000_000);
+        assert_eq!(verified.payload.mode, NttMode::Burning);
+    }
+
+    #[test]
+    fn rejects_expired_guardian_set_fail_closed() {
+        let (keys, mut provider) = test_guardian_keys(3);
+        let mut expired_set = provider.get_sync(4).unwrap();
+        expired_set.expiration_time = Some(1_700_000_100);
+        provider.insert(expired_set);
+
+        let signers: Vec<(u8, &SigningKey)> =
+            keys.iter().enumerate().map(|(i, k)| (i as u8, k)).collect();
+        let raw_vaa = sign_vaa(&test_params(3), &test_payload(), &signers).unwrap();
+
+        // At now_unix < expiration_time, verification succeeds
+        parse_and_verify_vaa_at(
+            &raw_vaa,
+            2,
+            &trusted_emitters(),
+            &provider,
+            1_700_000_099,
+        )
+        .expect("non-expired guardian set must succeed");
+
+        // At now_unix >= expiration_time, verification fails closed with ExpiredGuardianSet
+        let err = parse_and_verify_vaa_at(
+            &raw_vaa,
+            2,
+            &trusted_emitters(),
+            &provider,
+            1_700_000_100,
+        )
+        .unwrap_err();
+        assert!(matches!(
+            err,
+            WormholeNttError::ExpiredGuardianSet {
+                guardian_set_index: 4,
+                expiration_time: 1_700_000_100,
+                now_unix: 1_700_000_100,
+            }
+        ));
+    }
+
+    #[test]
+    fn rejects_legacy_json_payload_in_vaa() {
+        let (keys, provider) = test_guardian_keys(3);
+        let signers: Vec<(u8, &SigningKey)> =
+            keys.iter().enumerate().map(|(i, k)| (i as u8, k)).collect();
+        let json_bytes = serde_json::to_vec(&test_payload()).unwrap();
+        let raw_vaa = sign_vaa_raw_payload(&test_params(3), &json_bytes, &signers).unwrap();
+
+        let err = parse_and_verify_vaa(&raw_vaa, 2, &trusted_emitters(), &provider).unwrap_err();
+        assert!(matches!(err, WormholeNttError::MalformedVaa(_)));
     }
 
     #[test]
