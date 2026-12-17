@@ -1,14 +1,27 @@
 // @vitest-environment jsdom
 
-import { cleanup, render, screen, waitFor } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter, useNavigate } from 'react-router-dom';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AnchoredMemoRecord } from '../anchor/client';
+import {
+  AKG_MMR_PROFILE_ID,
+  ensureArkheMmrWasm,
+  generateAkgMmrV2RootAndProof,
+} from '../mmr/verifier';
+import {
+  createInitialDemoState,
+  toDemoMmrCheckpoint,
+  toWorkspaceWorkRecords,
+} from '../solana/demoWorkspace';
 import ProvenanceWormgraph from './ProvenanceWormgraph';
 
 const mockFetchAnchoredMemoBySignature = vi.fn();
-const mockVerifyAkgMmrV2InclusionProof = vi.fn();
+
+const INITIAL_DEMO_STATE = createInitialDemoState(1_765_464_000_000);
+const DEMO_WORKS = toWorkspaceWorkRecords(INITIAL_DEMO_STATE.works);
+const DEMO_CHECKPOINT = toDemoMmrCheckpoint(INITIAL_DEMO_STATE);
 
 const WORK_1: AnchoredMemoRecord = {
   signature: 'sig-work-alpha-11111111111111111111',
@@ -32,21 +45,11 @@ const WORK_2: AnchoredMemoRecord = {
   metadataUri: 'ipfs://obra-beta',
 };
 
-const CHECKPOINT_ROOT = 'cc'.repeat(32);
-
 const mockWorkspaceState = {
-  mode: 'live' as 'live' | 'demo',
-  works: [WORK_1, WORK_2],
+  mode: 'demo' as 'live' | 'demo',
+  works: DEMO_WORKS as AnchoredMemoRecord[],
   network: 'devnet' as const,
-  mmrCheckpoint: {
-    pda: 'CheckpointPDA1111111111111111111111111111111',
-    authority: 'Auth111111111111111111111111111111111111111',
-    root: new Uint8Array(32).fill(0xcc),
-    rootHex: CHECKPOINT_ROOT,
-    leafCount: 2n,
-    updatedAtSlot: 500_005n,
-    bump: 255,
-  },
+  mmrCheckpoint: DEMO_CHECKPOINT as ReturnType<typeof toDemoMmrCheckpoint> | null,
   isLoadingCheckpoint: false,
   refreshMmrCheckpoint: vi.fn(),
 };
@@ -65,14 +68,22 @@ vi.mock('../solana/SolanaWorkspaceContext', () => ({
   useSolanaWorkspace: () => mockWorkspaceState,
 }));
 
-vi.mock('../anchor/client', () => ({
-  fetchAnchoredMemoBySignature: (...args: unknown[]) => mockFetchAnchoredMemoBySignature(...args),
-  formatSolanaError: (err: unknown) => (err instanceof Error ? err.message : String(err)),
-}));
+vi.mock('../anchor/client', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../anchor/client')>();
+  return {
+    ...actual,
+    fetchAnchoredMemoBySignature: (...args: unknown[]) => mockFetchAnchoredMemoBySignature(...args),
+    formatSolanaError: (err: unknown) => (err instanceof Error ? err.message : String(err)),
+  };
+});
 
-vi.mock('../mmr/verifier', () => ({
-  verifyAkgMmrV2InclusionProof: (...args: unknown[]) => mockVerifyAkgMmrV2InclusionProof(...args),
-}));
+function renderWormgraph(initialEntry = '/wormgraph?mode=demo') {
+  return render(
+    <MemoryRouter initialEntries={[initialEntry]}>
+      <ProvenanceWormgraph />
+    </MemoryRouter>,
+  );
+}
 
 function DeepLinkHarness({ nextSig }: { nextSig: string }) {
   const navigate = useNavigate();
@@ -86,37 +97,167 @@ function DeepLinkHarness({ nextSig }: { nextSig: string }) {
   );
 }
 
-describe('ProvenanceWormgraph input-bound verification and deep-link lookup', () => {
+describe('ProvenanceWormgraph', () => {
+  beforeAll(async () => {
+    // Initialize @arkhe/mmr-wasm via Node fs inside jsdom so tests exercise the real WASM binary.
+    const originalWindow = globalThis.window;
+    Object.defineProperty(globalThis, 'window', {
+      value: undefined,
+      writable: true,
+      configurable: true,
+    });
+    try {
+      await ensureArkheMmrWasm();
+    } finally {
+      Object.defineProperty(globalThis, 'window', {
+        value: originalWindow,
+        writable: true,
+        configurable: true,
+      });
+    }
+  });
+
   beforeEach(() => {
-    mockWorkspaceState.mode = 'live';
-    mockWorkspaceState.works = [WORK_1, WORK_2];
+    mockWorkspaceState.mode = 'demo';
+    mockWorkspaceState.works = DEMO_WORKS;
+    mockWorkspaceState.mmrCheckpoint = DEMO_CHECKPOINT;
+    mockWorkspaceState.isLoadingCheckpoint = false;
+    mockWorkspaceState.refreshMmrCheckpoint.mockReset();
     mockFetchAnchoredMemoBySignature.mockReset();
-    mockVerifyAkgMmrV2InclusionProof.mockReset();
   });
 
   afterEach(() => {
     cleanup();
+    vi.restoreAllMocks();
+  });
+
+  it('loads AKG-MMR-v2 proof from file picker and verifies locally', async () => {
+    mockWorkspaceState.mode = 'live';
+    const leaves = DEMO_WORKS.map((w) => w.recordHashHex);
+    const generated = await generateAkgMmrV2RootAndProof(leaves, 0);
+    const proofJson = JSON.stringify(
+      {
+        profile: generated.profile,
+        leaf_index: generated.leaf_index,
+        total_leaves: generated.total_leaves,
+        hashes: generated.inclusion_proof_hashes,
+        directions: generated.inclusion_proof_directions,
+      },
+      null,
+      2,
+    );
+
+    const user = userEvent.setup();
+    renderWormgraph('/wormgraph');
+
+    // Demo sample button is hidden outside Demo Offline mode
+    expect(screen.queryByRole('button', { name: /Carregar prova de exemplo/i })).toBeNull();
+
+    const hashInput = screen.getByLabelText(/Resumo BLAKE3 da Obra/i) as HTMLInputElement;
+    const rootInput = screen.getByLabelText(/Raiz MMR Esperada/i) as HTMLInputElement;
+    const proofTextarea = screen.getByLabelText(/Prova de Inclusão/i) as HTMLTextAreaElement;
+
+    await user.clear(hashInput);
+    await user.type(hashInput, leaves[0]);
+    await user.clear(rootInput);
+    await user.type(rootInput, generated.root_hash_hex);
+
+    const loadFileButton = screen.getByRole('button', { name: /Carregar arquivo \.json/i });
+    expect(loadFileButton).toBeTruthy();
+
+    const fileInput = document.getElementById('verify-proof-file') as HTMLInputElement;
+    expect(fileInput).toBeTruthy();
+    expect(fileInput.type).toBe('file');
+    expect(fileInput.accept).toBe('.json,application/json');
+
+    const proofFile = new File([proofJson], 'proof.json', { type: 'application/json' });
+    await user.upload(fileInput, proofFile);
+
+    await waitFor(() => {
+      expect(proofTextarea.value).toBe(proofJson);
+    });
+
+    await user.click(screen.getByRole('button', { name: /Verificar Inclusão/i }));
+
+    await waitFor(() => {
+      const status = screen.getByRole('status');
+      expect(status.textContent).toContain(AKG_MMR_PROFILE_ID);
+      expect(status.textContent).toContain('verificada localmente via WASM');
+    });
+  });
+
+  it('generates and verifies Demo Offline sample proof', async () => {
+    const user = userEvent.setup();
+    renderWormgraph('/wormgraph?mode=demo');
+
+    const sampleButton = screen.getByRole('button', { name: /Carregar prova de exemplo/i });
+    await user.click(sampleButton);
+
+    const hashInput = screen.getByLabelText(/Resumo BLAKE3 da Obra/i) as HTMLInputElement;
+    const rootInput = screen.getByLabelText(/Raiz MMR Esperada/i) as HTMLInputElement;
+    const proofTextarea = screen.getByLabelText(/Prova de Inclusão/i) as HTMLTextAreaElement;
+
+    await waitFor(() => {
+      expect(hashInput.value).toBe(DEMO_WORKS[0].recordHashHex);
+      expect(rootInput.value).toMatch(/^[0-9a-f]{64}$/);
+      expect(proofTextarea.value).toContain(`"profile": "${AKG_MMR_PROFILE_ID}"`);
+    });
+
+    await user.click(screen.getByRole('button', { name: /Verificar Inclusão/i }));
+
+    await waitFor(() => {
+      const status = screen.getByRole('status');
+      expect(status.textContent).toContain(AKG_MMR_PROFILE_ID);
+      expect(status.textContent).toContain('verificada localmente via WASM');
+    });
+  });
+
+  it('shows pt-BR error banner when reading selected proof file fails', async () => {
+    renderWormgraph('/wormgraph?mode=demo');
+
+    const fileInput = document.getElementById('verify-proof-file') as HTMLInputElement;
+    const brokenFile = new File(['{}'], 'broken.json', { type: 'application/json' });
+    vi.spyOn(brokenFile, 'text').mockRejectedValue(new Error('disk read failure'));
+
+    fireEvent.change(fileInput, { target: { files: [brokenFile] } });
+
+    await waitFor(() => {
+      const alert = screen.getByRole('alert');
+      expect(alert.textContent).toContain(
+        'Não foi possível ler o arquivo de prova .json selecionado.',
+      );
+    });
   });
 
   it('hides the verification success banner immediately when hash, root, proof, or selected work changes', async () => {
-    mockVerifyAkgMmrV2InclusionProof.mockResolvedValue({
-      valid: true,
-      profile: 'AKG-MMR-v2',
-      expectedRootHex: CHECKPOINT_ROOT,
-      computedRootHex: CHECKPOINT_ROOT,
+    mockWorkspaceState.mode = 'live';
+    mockWorkspaceState.works = [WORK_1, WORK_2];
+    const leaves = [WORK_1.recordHashHex, WORK_2.recordHashHex];
+    const generated = await generateAkgMmrV2RootAndProof(leaves, 0);
+    const proofJson = JSON.stringify({
+      profile: generated.profile,
+      leaf_index: generated.leaf_index,
+      total_leaves: generated.total_leaves,
+      hashes: generated.inclusion_proof_hashes,
+      directions: generated.inclusion_proof_directions,
     });
+    mockWorkspaceState.mmrCheckpoint = {
+      pda: 'CheckpointPDA1111111111111111111111111111111',
+      authority: WORK_1.authority,
+      root: new Uint8Array(32).fill(0xcc),
+      rootHex: generated.root_hash_hex,
+      leafCount: 2n,
+      updatedAtSlot: 500_005n,
+      bump: 255,
+    };
 
     const user = userEvent.setup();
-    render(
-      <MemoryRouter initialEntries={['/wormgraph']}>
-        <ProvenanceWormgraph />
-      </MemoryRouter>,
-    );
+    renderWormgraph('/wormgraph');
 
     // Select first work chip and submit a valid proof
     await user.click(screen.getByRole('button', { name: /sig-wo.*1111/i }));
-    const proofField = screen.getByLabelText(/Prova de Inclusão/i);
-    await user.type(proofField, '{{"profile":"AKG-MMR-v2"}}');
+    const proofField = screen.getByLabelText(/Prova de Inclusão/i) as HTMLTextAreaElement;
+    fireEvent.change(proofField, { target: { value: proofJson } });
     await user.click(screen.getByRole('button', { name: /Verificar Inclusão/i }));
 
     await waitFor(() => {
@@ -124,20 +265,22 @@ describe('ProvenanceWormgraph input-bound verification and deep-link lookup', ()
     });
 
     // Editing recordHashHex invalidates the stale green banner
-    const hashField = screen.getByLabelText(/Resumo BLAKE3 da Obra/i);
+    const hashField = screen.getByLabelText(/Resumo BLAKE3 da Obra/i) as HTMLInputElement;
     await user.type(hashField, '1');
     expect(screen.queryByText(/verificada localmente via WASM/i)).toBeNull();
 
-    // Re-verify, then edit expectedRootHex -> banner hides
+    // Restore valid hash, re-verify, then edit expectedRootHex -> banner hides
+    fireEvent.change(hashField, { target: { value: WORK_1.recordHashHex } });
     await user.click(screen.getByRole('button', { name: /Verificar Inclusão/i }));
     await waitFor(() => {
       expect(screen.getByText(/verificada localmente via WASM/i)).toBeTruthy();
     });
-    const rootField = screen.getByLabelText(/Raiz MMR Esperada/i);
+    const rootField = screen.getByLabelText(/Raiz MMR Esperada/i) as HTMLInputElement;
     await user.type(rootField, 'f');
     expect(screen.queryByText(/verificada localmente via WASM/i)).toBeNull();
 
-    // Re-verify, then edit proofInput -> banner hides
+    // Restore valid root, re-verify, then edit proofInput -> banner hides
+    fireEvent.change(rootField, { target: { value: generated.root_hash_hex } });
     await user.click(screen.getByRole('button', { name: /Verificar Inclusão/i }));
     await waitFor(() => {
       expect(screen.getByText(/verificada localmente via WASM/i)).toBeTruthy();
@@ -145,7 +288,7 @@ describe('ProvenanceWormgraph input-bound verification and deep-link lookup', ()
     await user.type(proofField, ' ');
     expect(screen.queryByText(/verificada localmente via WASM/i)).toBeNull();
 
-    // Re-verify, then switch work chip -> banner hides
+    // Re-verify (trailing space is trimmed), then switch work chip -> banner hides
     await user.click(screen.getByRole('button', { name: /Verificar Inclusão/i }));
     await waitFor(() => {
       expect(screen.getByText(/verificada localmente via WASM/i)).toBeTruthy();
@@ -155,6 +298,9 @@ describe('ProvenanceWormgraph input-bound verification and deep-link lookup', ()
   });
 
   it('syncs lookupInput with searchParams and toggles isSearching while deep-linked RPC fetch is pending', async () => {
+    mockWorkspaceState.mode = 'live';
+    mockWorkspaceState.works = [WORK_1, WORK_2];
+
     let resolveFirstFetch!: (value: AnchoredMemoRecord | null) => void;
     let resolveSecondFetch!: (value: AnchoredMemoRecord | null) => void;
 

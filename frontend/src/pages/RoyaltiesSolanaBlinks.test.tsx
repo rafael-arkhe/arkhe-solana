@@ -401,4 +401,40 @@ describe('RoyaltiesSolanaBlinks guided 3-step settlement stepper', () => {
 
     expect(screen.queryByText('settled-sig-123456')).toBeNull();
   });
+
+  it('renders opaque high-contrast step badges', async () => {
+    const user = userEvent.setup();
+    render(<RoyaltiesSolanaBlinks />);
+
+    // Step 1 active badge uses opaque primary classes
+    const step1Button = screen.getByRole('button', { name: /1\. Obra e Valor/i });
+    const step1Badge = step1Button.querySelector('span');
+    expect(step1Badge).not.toBeNull();
+    expect(step1Badge?.className).toContain('bg-primary');
+    expect(step1Badge?.className).toContain('border-primary');
+    expect(step1Badge?.className).toContain('text-on-primary');
+    expect(step1Badge?.className).not.toContain('bg-[#7c3aed]/20');
+    expect(step1Badge?.className).not.toContain('border-[#7c3aed]');
+
+    // Advance to Step 2 so Step 1 is completed and Step 2 is active
+    await user.click(screen.getByRole('button', { name: 'Sinfonia Criptográfica #014' }));
+    await user.click(screen.getByRole('button', { name: 'Continuar para Voucher' }));
+
+    const completedStep1Badge = screen
+      .getByRole('button', { name: /1\. Obra e Valor/i })
+      .querySelector('span');
+    expect(completedStep1Badge?.className).toContain('bg-secondary-container');
+    expect(completedStep1Badge?.className).toContain('border-secondary-fixed');
+    expect(completedStep1Badge?.className).toContain('text-on-secondary-container');
+    expect(completedStep1Badge?.className).not.toContain('bg-secondary-fixed/15');
+    expect(completedStep1Badge?.className).not.toContain('border-secondary-fixed/40');
+
+    const activeStep2Badge = screen
+      .getByRole('button', { name: /2\. Voucher/i })
+      .querySelector('span');
+    expect(activeStep2Badge?.className).toContain('bg-primary');
+    expect(activeStep2Badge?.className).toContain('border-primary');
+    expect(activeStep2Badge?.className).toContain('text-on-primary');
+    expect(activeStep2Badge?.className).not.toContain('bg-[#7c3aed]/20');
+  });
 });

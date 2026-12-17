@@ -1,93 +1,78 @@
 use crate::error::BridgeRelayerError;
 use crate::solana::{SolanaAccountMeta, SolanaInstruction, SolanaPubkey, SolanaTxSubmitter};
 use async_trait::async_trait;
-use circle_gateway::{CctpBurnEvent, CctpError, SolanaSettlementPort};
-use sha2::{Digest, Sha256};
+use circle_gateway::{
+    encode_receive_message_instruction, CctpBurnEvent, CctpError, SolanaSettlementPort,
+};
 use std::sync::Arc;
 
-/// Configuration for isolated Circle CCTP Solana instruction building.
+/// Configuration for canonical Circle CCTP V2 Solana `MessageTransmitter::receive_message` building.
 #[derive(Debug, Clone)]
 pub struct CctpSolanaConfig {
     pub message_transmitter_program_id: SolanaPubkey,
-    pub token_messenger_minter_program_id: SolanaPubkey,
-    pub settlement_vault_pubkey: SolanaPubkey,
+    /// Full ordered account list required by Circle's Solana `MessageTransmitter::receive_message`
+    /// (payer, caller, authority_pda, message_transmitter, used_nonces, receiver, system_program,
+    /// event_authority, program, and remaining accounts).
+    pub receive_message_accounts: Vec<SolanaAccountMeta>,
 }
 
-/// Isolated Circle CCTP instruction builder (no dependency on Wormhole state or APIs).
+/// Isolated Circle CCTP V2 instruction builder delegating to the canonical `receive_message` encoder.
 #[derive(Debug, Clone)]
 pub struct CctpInstructionBuilder {
     config: CctpSolanaConfig,
 }
 
 impl CctpInstructionBuilder {
-    pub fn new(config: CctpSolanaConfig) -> Self {
-        Self { config }
+    pub fn new(config: CctpSolanaConfig) -> Result<Self, BridgeRelayerError> {
+        if config.receive_message_accounts.is_empty() {
+            return Err(BridgeRelayerError::InvalidConfig(
+                "CctpSolanaConfig.receive_message_accounts must not be empty".into(),
+            ));
+        }
+        Ok(Self { config })
     }
 
-    /// Builds the Solana CCTP `receive_message` + Arkhe settlement instruction payload.
+    /// Builds the canonical Circle CCTP Solana `global:receive_message` instruction
+    /// (Borsh `ReceiveMessageParams { message, attestation }`, with NO custom `nonce_32` suffix).
     pub fn build_mint_and_settle_instruction(
         &self,
         payer: SolanaPubkey,
         event: &CctpBurnEvent,
         attestation_hex: &str,
-        deterministic_nonce: &str,
+        _deterministic_nonce: &str,
     ) -> Result<SolanaInstruction, CctpError> {
-        let recipient_pubkey = SolanaPubkey::from_base58(&event.mint_recipient).map_err(|e| {
-            CctpError::InvalidRequest(format!("invalid Solana mint_recipient pubkey: {e}"))
-        })?;
-        let attestation_bytes = hex::decode(attestation_hex.trim_start_matches("0x"))
+        if event.message_bytes.is_empty() {
+            return Err(CctpError::InvalidRequest(
+                "CCTP burn event message_bytes must not be empty".into(),
+            ));
+        }
+        let attestation_bytes = hex::decode(attestation_hex.trim().trim_start_matches("0x"))
             .map_err(|e| CctpError::AttestationFailed(format!("invalid attestation hex: {e}")))?;
+        if attestation_bytes.is_empty() {
+            return Err(CctpError::AttestationFailed(
+                "attestation bytes must not be empty".into(),
+            ));
+        }
 
-        // Anchor-style 8-byte discriminator: sha256("global:receive_cctp_royalty")[..8]
-        let disc = Sha256::digest(b"global:receive_cctp_royalty");
-        let nonce_bytes = deterministic_nonce.as_bytes();
-        let work_bytes = event.work_id.as_bytes();
-        let prov_bytes = event.provenance_hash.as_bytes();
+        let data = encode_receive_message_instruction(&event.message_bytes, &attestation_bytes)?;
 
-        let mut data = Vec::with_capacity(
-            8 + 4
-                + 8
-                + 8
-                + 4
-                + nonce_bytes.len()
-                + 4
-                + work_bytes.len()
-                + 4
-                + prov_bytes.len()
-                + 4
-                + event.message_bytes.len()
-                + 4
-                + attestation_bytes.len(),
-        );
-        data.extend_from_slice(&disc[..8]);
-        data.extend_from_slice(&event.source_domain.to_le_bytes());
-        data.extend_from_slice(&event.cctp_nonce.to_le_bytes());
-        data.extend_from_slice(&event.amount_minor_units.to_le_bytes());
-        append_len_prefixed(&mut data, nonce_bytes)?;
-        append_len_prefixed(&mut data, work_bytes)?;
-        append_len_prefixed(&mut data, prov_bytes)?;
-        append_len_prefixed(&mut data, &event.message_bytes)?;
-        append_len_prefixed(&mut data, &attestation_bytes)?;
+        let mut accounts = Vec::with_capacity(self.config.receive_message_accounts.len() + 1);
+        let has_payer = self
+            .config
+            .receive_message_accounts
+            .iter()
+            .any(|meta| meta.pubkey == payer);
+        if !has_payer {
+            accounts.push(SolanaAccountMeta::writable(payer, true));
+        }
+        accounts.extend(self.config.receive_message_accounts.iter().cloned());
 
         Ok(SolanaInstruction {
             program_id: self.config.message_transmitter_program_id,
-            accounts: vec![
-                SolanaAccountMeta::writable(payer, true),
-                SolanaAccountMeta::writable(self.config.settlement_vault_pubkey, false),
-                SolanaAccountMeta::writable(recipient_pubkey, false),
-                SolanaAccountMeta::readonly(self.config.token_messenger_minter_program_id, false),
-            ],
+            accounts,
             data,
         })
     }
-}
-
-fn append_len_prefixed(out: &mut Vec<u8>, bytes: &[u8]) -> Result<(), CctpError> {
-    let len = u32::try_from(bytes.len())
-        .map_err(|_| CctpError::InvalidRequest("instruction payload exceeds u32::MAX".into()))?;
-    out.extend_from_slice(&len.to_le_bytes());
-    out.extend_from_slice(bytes);
-    Ok(())
 }
 
 /// Production `circle_gateway::SolanaSettlementPort` backed by the shared `SolanaTxSubmitter`.
@@ -104,7 +89,7 @@ impl SolanaCctpAdapter {
     ) -> Result<Self, BridgeRelayerError> {
         Ok(Self {
             submitter,
-            builder: CctpInstructionBuilder::new(config),
+            builder: CctpInstructionBuilder::new(config)?,
         })
     }
 }

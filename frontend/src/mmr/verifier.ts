@@ -29,9 +29,8 @@ let wasmReadyPromise: Promise<void> | null = null;
 function isNodeRuntime(): boolean {
   const g = globalThis as {
     process?: { versions?: { node?: string } };
-    window?: unknown;
   };
-  return typeof g.process?.versions?.node === 'string' && typeof g.window === 'undefined';
+  return typeof g.process?.versions?.node === 'string';
 }
 
 /**
