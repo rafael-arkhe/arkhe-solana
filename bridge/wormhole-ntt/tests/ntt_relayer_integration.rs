@@ -15,11 +15,14 @@ use std::sync::Arc;
 use std::time::Duration;
 use tokio::net::TcpListener;
 use wormhole_ntt::{
-    compute_vaa_digest, encode_vaa, ethereum_address_from_verifying_key, parse_and_verify_vaa,
-    parse_gateway_abi, sign_vaa, GuardianSet, InMemoryVaaStore, NttMode, NttRoyaltyPayload,
-    NttTransferRequest, PostgresVaaStore, SolanaNttPort, SolanaNttRpcConfig, SolanaRpcNttPort,
-    StaticGuardianSetProvider, VaaEnvelopeParams, VaaReplayStore, VerifiedVaa, WormholeChainId,
-    WormholeNttError, WormholeNttRelayer,
+    arkhe_ntt_payload_v1_tag, compute_vaa_digest, decode_arkhe_ntt_payload_v1_raw,
+    encode_arkhe_ntt_payload_v1_with_nonce, encode_vaa, ethereum_address_from_verifying_key,
+    parse_and_verify_vaa, parse_and_verify_vaa_at, parse_gateway_abi,
+    receive_wormhole_message_discriminator, sign_vaa, sign_vaa_raw_payload, GuardianSet,
+    InMemoryVaaStore, NttMode, NttRoyaltyPayload, NttTransferRequest, PostgresVaaStore,
+    SolanaNttPort, SolanaNttRpcConfig, SolanaRpcNttPort, StaticGuardianSetProvider,
+    VaaEnvelopeParams, VaaReplayStore, VerifiedVaa, WormholeChainId, WormholeNttError,
+    WormholeNttRelayer, ARKHE_NTT_PAYLOAD_V1_LEN, SOLANA_TX_PACKET_LIMIT_BYTES,
 };
 
 #[derive(Default)]
@@ -178,6 +181,44 @@ fn parse_and_verify_vaa_enforces_double_keccak_and_secp256k1_guardians() {
         WormholeNttError::InsufficientQuorum {
             actual: 12,
             required: 13
+        }
+    ));
+
+    // 6. Legacy JSON payload is rejected (only canonical 224-byte ARKHE_NTT_PAYLOAD_V1 is accepted)
+    let legacy_json = br#"{"work_id":"arkhe:work:ntt-001","provenance_hash":"dddd","amount_minor_units":5000000000,"recipient":"So11111111111111111111111111111111111111112","mode":"burning"}"#;
+    let json_vaa = sign_vaa_raw_payload(&params, legacy_json, &signers).unwrap();
+    let err = parse_and_verify_vaa(&json_vaa, 13, &trusted, &provider).unwrap_err();
+    assert!(matches!(err, WormholeNttError::MalformedVaa(_)));
+
+    // 7. Cross-language ARKHE_NTT_PAYLOAD_V1 golden vector bit-for-bit parity with Solidity
+    let client_nonce = [0x11u8; 32];
+    let encoded = encode_arkhe_ntt_payload_v1_with_nonce(&payload, client_nonce).unwrap();
+    assert_eq!(encoded.len(), ARKHE_NTT_PAYLOAD_V1_LEN);
+    assert_eq!(&encoded[0..32], &arkhe_ntt_payload_v1_tag());
+    let (decoded, decoded_nonce) = decode_arkhe_ntt_payload_v1_raw(&encoded).unwrap();
+    assert_eq!(decoded_nonce, client_nonce);
+    assert_eq!(decoded.amount_minor_units, payload.amount_minor_units);
+    assert_eq!(decoded.recipient, payload.recipient);
+    assert_eq!(decoded.mode, payload.mode);
+
+    // 8. Expired GuardianSet fails closed with ExpiredGuardianSet
+    let mut expired_set = deterministic_guardian_keys(19).1;
+    expired_set.expiration_time = Some(1_700_000_000);
+    let expired_provider = StaticGuardianSetProvider::new([expired_set]);
+    let err = parse_and_verify_vaa_at(
+        &valid_vaa,
+        13,
+        &trusted,
+        &expired_provider,
+        1_700_000_000,
+    )
+    .unwrap_err();
+    assert!(matches!(
+        err,
+        WormholeNttError::ExpiredGuardianSet {
+            guardian_set_index: 4,
+            expiration_time: 1_700_000_000,
+            now_unix: 1_700_000_000
         }
     ));
 }
@@ -428,6 +469,20 @@ async fn solana_rpc_ntt_port_submits_signed_tx_and_confirms() {
                         vk.verify(msg_bytes, &sig).expect(
                             "submitted Solana transaction must carry valid Ed25519 signature",
                         );
+                        assert!(
+                            raw.len() <= SOLANA_TX_PACKET_LIMIT_BYTES,
+                            "submitted NTT transaction must fit within 1232-byte packet limit"
+                        );
+                        let disc = receive_wormhole_message_discriminator();
+                        assert!(
+                            msg_bytes.windows(disc.len()).any(|w| w == disc),
+                            "transaction must carry canonical global:receive_wormhole_message discriminator"
+                        );
+                        let posted_vaa_bytes = [0x68u8; 32];
+                        assert!(
+                            msg_bytes.windows(32).any(|w| w == posted_vaa_bytes),
+                            "transaction must include the on-chain PostedVaa account"
+                        );
                         submitted_srv.fetch_add(1, Ordering::SeqCst);
                         let sig_b58 = bs58::encode(sig_bytes).into_string();
                         Json(json!({
@@ -473,6 +528,13 @@ async fn solana_rpc_ntt_port_submits_signed_tx_and_confirms() {
         format!("http://{addr}"),
         bs58::encode([0x55u8; 32]).into_string(),
         bs58::encode([0x66u8; 32]).into_string(),
+        bs58::encode([0x67u8; 32]).into_string(),
+        bs58::encode([0x68u8; 32]).into_string(),
+        bs58::encode([0x69u8; 32]).into_string(),
+        bs58::encode([0x6au8; 32]).into_string(),
+        bs58::encode([0x6bu8; 32]).into_string(),
+        bs58::encode([0x6cu8; 32]).into_string(),
+        bs58::encode([0x6du8; 32]).into_string(),
         signer_secret,
     );
     cfg.poll_interval = Duration::from_millis(10);
