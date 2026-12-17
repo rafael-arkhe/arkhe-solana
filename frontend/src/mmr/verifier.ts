@@ -15,6 +15,14 @@ export interface MmrVerificationResult {
   reason?: string;
 }
 
+export interface VerificationReceipt {
+  profile: string;
+  valid: boolean;
+  leafHex: string;
+  expectedRootHex: string;
+  verifiedAt: string;
+}
+
 export interface GeneratedMmrProof {
   profile: string;
   root_hash_hex: string;
@@ -189,5 +197,21 @@ export async function generateAkgMmrV2RootAndProof(
     total_leaves: normalized.length,
     inclusion_proof_hashes: parsed.inclusion_proof_hashes,
     inclusion_proof_directions: parsed.inclusion_proof_directions,
+  };
+}
+
+/**
+ * Builds a structured JSON verification receipt from a completed `AKG-MMR-v2` verification result.
+ */
+export function buildVerificationReceipt(
+  result: MmrVerificationResult,
+  verifiedAt: string = new Date().toISOString(),
+): VerificationReceipt {
+  return {
+    profile: result.profile,
+    valid: result.valid,
+    leafHex: result.leafHex,
+    expectedRootHex: result.expectedRootHex,
+    verifiedAt,
   };
 }

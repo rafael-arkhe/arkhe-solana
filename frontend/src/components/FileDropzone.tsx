@@ -3,7 +3,8 @@ import type { ChangeEventHandler, ClipboardEventHandler, DragEventHandler, React
 
 export interface FileDropzoneProps {
   id: string;
-  onChange: ChangeEventHandler<HTMLInputElement>;
+  onChange?: ChangeEventHandler<HTMLInputElement>;
+  onFileSelect?: (file: File) => void;
   title: ReactNode;
   description?: ReactNode;
   accept?: string;
