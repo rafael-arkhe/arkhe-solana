@@ -235,6 +235,12 @@ export function encodeMmrInclusionProofArgs(proof: MmrInclusionProofArgs): Uint8
       `Número de picos auxiliares da prova MMR excede o limite on-chain de ${MAX_MMR_PEAKS}.`,
     );
   }
+  const totalHashes = proof.siblings.length + proof.leftPeaks.length + proof.rightPeaks.length;
+  if (totalHashes > MAX_MMR_SINGLE_TX_HASHES) {
+    throw new Error(
+      `A prova MMR possui ${totalHashes} hashes, excedendo o limite combinado de ${MAX_MMR_SINGLE_TX_HASHES} hashes por transação Solana (${SOLANA_TX_PACKET_LIMIT_BYTES} bytes).`,
+    );
+  }
 
   return concatBytes([
     encodeU64LE(proof.leafIndex),
@@ -937,6 +943,9 @@ export async function buildVerifyMmrInclusionTx(params: {
   });
 
   const transaction = new Transaction().add(instruction);
+  assertSolanaTxPacketSize(transaction, {
+    context: 'verifyMmrInclusion',
+  });
   return { transaction, checkpointPda, bump };
 }
 
@@ -1030,6 +1039,12 @@ export async function buildSettleRoyaltyWithMmrProofTx(params: {
   });
 
   const transaction = new Transaction().add(ed25519Ix, settleIx);
+  assertSolanaTxPacketSize(transaction, {
+    context: 'settleRoyaltyWithMmrProof',
+    fallbackFeePayer: params.payer,
+    splitGuidance:
+      'Divida a operação em 2 transações separadas: execute verifyMmrInclusion primeiro e settleRoyalty em seguida.',
+  });
   return {
     transaction,
     checkpointPda,

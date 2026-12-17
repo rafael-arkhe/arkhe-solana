@@ -101,9 +101,16 @@ impl MmrInclusionProofArgs {
                 self.siblings.len()
             )));
         }
-        if self.left_peaks.len().saturating_add(self.right_peaks.len()) > MAX_MMR_PEAKS {
+        let aux_peaks = self.left_peaks.len().saturating_add(self.right_peaks.len());
+        if aux_peaks > MAX_MMR_PEAKS {
             return Err(SettlementError::InvalidBridgeSpec(format!(
                 "MMR auxiliary peaks exceed MAX_MMR_PEAKS ({MAX_MMR_PEAKS})"
+            )));
+        }
+        let total_hashes = self.siblings.len().saturating_add(aux_peaks);
+        if total_hashes > MAX_MMR_SINGLE_TX_HASHES {
+            return Err(SettlementError::InvalidBridgeSpec(format!(
+                "MMR proof contains {total_hashes} hashes, exceeding MAX_MMR_SINGLE_TX_HASHES ({MAX_MMR_SINGLE_TX_HASHES}) for a single {SOLANA_TX_PACKET_LIMIT_BYTES}-byte Solana transaction"
             )));
         }
         Ok(())
@@ -819,11 +826,27 @@ pub fn build_verify_mmr_inclusion_instruction(
     data.extend_from_slice(&leaf);
     data.extend_from_slice(&proof_bytes);
 
-    Ok(Instruction {
+    let ix = Instruction {
         program_id: *program_id,
         accounts: vec![AccountMeta::new_readonly(checkpoint_pda, false)],
         data,
-    })
+    };
+
+    let primary_ref_payer = Pubkey::new_from_array([0xffu8; 32]);
+    let reference_payer = if *program_id != primary_ref_payer && checkpoint_pda != primary_ref_payer
+    {
+        primary_ref_payer
+    } else {
+        Pubkey::new_from_array([0xfeu8; 32])
+    };
+    validate_solana_tx_packet_size(
+        std::slice::from_ref(&ix),
+        &reference_payer,
+        "verify_mmr_inclusion",
+        None,
+    )?;
+
+    Ok(ix)
 }
 
 /// Builds an `arkhe_verify::settle_royalty_with_mmr_proof` Anchor instruction.
@@ -871,7 +894,7 @@ pub fn build_settle_royalty_with_mmr_proof_instruction(
     data.extend_from_slice(&expiry_slot.to_le_bytes());
     data.extend_from_slice(&proof_bytes);
 
-    Ok(Instruction {
+    let settle_ix = Instruction {
         program_id: *program_id,
         accounts: vec![
             AccountMeta::new_readonly(checkpoint_pda, false),
@@ -883,7 +906,22 @@ pub fn build_settle_royalty_with_mmr_proof_instruction(
             AccountMeta::new_readonly(SYSTEM_PROGRAM_ID, false),
         ],
         data,
-    })
+    };
+
+    let reference_ed25519_ix = build_ed25519_voucher_instruction(
+        &Pubkey::new_from_array([0xeeu8; 32]),
+        &[0u8; 64],
+        &[0u8; ROYALTY_VOUCHER_MESSAGE_LEN],
+    )?;
+    debug_assert_eq!(reference_ed25519_ix.data.len(), 272);
+    validate_solana_tx_packet_size(
+        &[reference_ed25519_ix, settle_ix.clone()],
+        payer,
+        "settle_royalty_with_mmr_proof",
+        Some("Split into 2 transactions: submit verify_mmr_inclusion first, then settle_royalty."),
+    )?;
+
+    Ok(settle_ix)
 }
 
 /// Strictly verifies an 8-byte Anchor account discriminator and Borsh-deserializes the account data.
@@ -1007,6 +1045,13 @@ pub fn sign_and_serialize_legacy_transaction(
     tx_bytes.push(1u8);
     tx_bytes.extend_from_slice(&sig_bytes);
     tx_bytes.extend_from_slice(&message_bytes);
+
+    if tx_bytes.len() > SOLANA_TX_PACKET_LIMIT_BYTES {
+        return Err(SettlementError::InvalidBridgeSpec(format!(
+            "serialized Solana legacy transaction ({} bytes) exceeds SOLANA_TX_PACKET_LIMIT_BYTES ({SOLANA_TX_PACKET_LIMIT_BYTES} bytes)",
+            tx_bytes.len()
+        )));
+    }
 
     let sig_base58 = bs58::encode(&sig_bytes).into_string();
     Ok((sig_base58, tx_bytes))
@@ -3119,11 +3164,172 @@ mod tests {
         // Bounds check: depth > MAX_MMR_PROOF_DEPTH rejected
         let oversized = MmrInclusionProofArgs {
             siblings: vec![[0x11u8; 32]; MAX_MMR_PROOF_DEPTH + 1],
-            ..proof
+            ..proof.clone()
         };
         assert!(matches!(
             build_verify_mmr_inclusion_instruction(&program_id, record_hash, &oversized),
             Err(SettlementError::InvalidBridgeSpec(_))
+        ));
+
+        // Bounds check: combined hashes > MAX_MMR_SINGLE_TX_HASHES rejected
+        let combined_oversized = MmrInclusionProofArgs {
+            siblings: vec![[0x11u8; 32]; 16],
+            left_peaks: vec![[0x22u8; 32]; MAX_MMR_SINGLE_TX_HASHES - 15],
+            right_peaks: vec![],
+            ..proof
+        };
+        assert!(matches!(
+            build_verify_mmr_inclusion_instruction(&program_id, record_hash, &combined_oversized),
+            Err(SettlementError::InvalidBridgeSpec(_))
+        ));
+    }
+
+    #[test]
+    fn mmr_builders_and_legacy_serializer_enforce_1232_byte_packet_limit() {
+        let program_id = Pubkey::from_str(DEFAULT_SOLANA_PROGRAM_ID).unwrap();
+        let payer = Pubkey::new_from_array([1u8; 32]);
+        let recipient = Pubkey::new_from_array([2u8; 32]);
+        let record_hash = [0x55u8; 32];
+        let settlement_id = [0x88u8; 32];
+        let amount = 250_000_000u64;
+        let expiry_slot = 750_000u64;
+
+        let make_proof = |hash_count: usize| MmrInclusionProofArgs {
+            leaf_index: 0,
+            total_leaves: 1u64 << 31,
+            siblings: vec![[0x11u8; 32]; hash_count],
+            left_peaks: vec![],
+            right_peaks: vec![],
+        };
+
+        // verify_mmr_inclusion: 30 hashes fits in 1231 bytes (<= 1232); 31 hashes is rejected.
+        let verify_30 =
+            build_verify_mmr_inclusion_instruction(&program_id, record_hash, &make_proof(30))
+                .expect("30-hash verify_mmr_inclusion must fit within 1232 bytes");
+        let verify_30_len = validate_solana_tx_packet_size(
+            std::slice::from_ref(&verify_30),
+            &payer,
+            "verify_mmr_inclusion",
+            None,
+        )
+        .unwrap();
+        assert_eq!(verify_30_len, 1231);
+        assert!(verify_30_len <= SOLANA_TX_PACKET_LIMIT_BYTES);
+
+        let verify_31_err =
+            build_verify_mmr_inclusion_instruction(&program_id, record_hash, &make_proof(31))
+                .expect_err("31-hash verify_mmr_inclusion must be rejected");
+        assert!(matches!(
+            verify_31_err,
+            SettlementError::InvalidBridgeSpec(_)
+        ));
+
+        // settle_royalty_with_mmr_proof (distinct payer & recipient = 9 accounts):
+        // 13 hashes fits in 1209 bytes (<= 1232); 14 hashes (1241 bytes) and 15 hashes (1273 bytes)
+        // must fail closed with the serialized size and 2-transaction split guidance.
+        let settle_13 = build_settle_royalty_with_mmr_proof_instruction(
+            &program_id,
+            &payer,
+            &recipient,
+            record_hash,
+            amount,
+            settlement_id,
+            expiry_slot,
+            &make_proof(13),
+        )
+        .expect("13-hash settle_royalty_with_mmr_proof must fit within 1232 bytes");
+        let ed25519_ix = build_ed25519_voucher_instruction(
+            &Pubkey::new_from_array([0xeeu8; 32]),
+            &[0u8; 64],
+            &[0u8; ROYALTY_VOUCHER_MESSAGE_LEN],
+        )
+        .unwrap();
+        let settle_13_len = validate_solana_tx_packet_size(
+            &[ed25519_ix.clone(), settle_13],
+            &payer,
+            "settle_royalty_with_mmr_proof",
+            None,
+        )
+        .unwrap();
+        assert_eq!(settle_13_len, 1209);
+
+        for (hashes, expected_bytes) in [(14usize, "1241 bytes"), (15usize, "1273 bytes")] {
+            let err = build_settle_royalty_with_mmr_proof_instruction(
+                &program_id,
+                &payer,
+                &recipient,
+                record_hash,
+                amount,
+                settlement_id,
+                expiry_slot,
+                &make_proof(hashes),
+            )
+            .expect_err("oversized settle_royalty_with_mmr_proof must be rejected");
+            match err {
+                SettlementError::InvalidBridgeSpec(msg) => {
+                    assert!(
+                        msg.contains(expected_bytes),
+                        "expected serialized size {expected_bytes} in error: {msg}"
+                    );
+                    assert!(msg.contains("1232"), "expected 1232 limit in error: {msg}");
+                    assert!(
+                        msg.contains("verify_mmr_inclusion") && msg.contains("settle_royalty"),
+                        "expected 2-transaction split guidance in error: {msg}"
+                    );
+                }
+                other => panic!("expected InvalidBridgeSpec, got {other:?}"),
+            }
+        }
+
+        // When payer == recipient (8 accounts), 14 hashes fits (1209 bytes) and 15 hashes (1241 bytes) fails.
+        let settle_same_acct_14 = build_settle_royalty_with_mmr_proof_instruction(
+            &program_id,
+            &payer,
+            &payer,
+            record_hash,
+            amount,
+            settlement_id,
+            expiry_slot,
+            &make_proof(14),
+        )
+        .expect("14-hash settle with payer == recipient must fit in 1209 bytes");
+        assert_eq!(
+            validate_solana_tx_packet_size(
+                &[ed25519_ix, settle_same_acct_14],
+                &payer,
+                "settle_royalty_with_mmr_proof",
+                None,
+            )
+            .unwrap(),
+            1209
+        );
+        assert!(matches!(
+            build_settle_royalty_with_mmr_proof_instruction(
+                &program_id,
+                &payer,
+                &payer,
+                record_hash,
+                amount,
+                settlement_id,
+                expiry_slot,
+                &make_proof(15),
+            ),
+            Err(SettlementError::InvalidBridgeSpec(_))
+        ));
+
+        // Defensive check in sign_and_serialize_legacy_transaction rejects > 1232-byte packets.
+        let signing_key = SigningKey::from_bytes(&[7u8; 32]);
+        let oversized_ix = Instruction {
+            program_id,
+            accounts: vec![],
+            data: vec![0xabu8; SOLANA_TX_PACKET_LIMIT_BYTES],
+        };
+        let serialize_err =
+            sign_and_serialize_legacy_transaction(&[oversized_ix], &signing_key, Hash::default())
+                .expect_err("sign_and_serialize_legacy_transaction must reject > 1232-byte tx");
+        assert!(matches!(
+            serialize_err,
+            SettlementError::InvalidBridgeSpec(msg) if msg.contains("1232")
         ));
     }
 
