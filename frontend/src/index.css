@@ -117,6 +117,16 @@
 }
 
 @layer base {
+  html {
+    --arkhe-header-height: 4rem;
+  }
+
+  @media (max-width: 639px) {
+    html {
+      --arkhe-header-height: 7.5rem;
+    }
+  }
+
   html,
   body {
     background-color: var(--surface);

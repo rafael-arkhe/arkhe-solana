@@ -245,4 +245,68 @@ describe('AppShell accessibility', () => {
     expect(screen.getByTestId('theme-light')).toBeTruthy();
     expect(screen.getByTestId('theme-dark')).toBeTruthy();
   });
+
+  it('renders opaque high-contrast active mode pill and syncs header height CSS variable', () => {
+    const originalResizeObserver = globalThis.ResizeObserver;
+    let resizeCallback: ResizeObserverCallback | null = null;
+    const observedElements: Element[] = [];
+    const disconnectSpy = vi.fn();
+
+    class MockResizeObserver implements ResizeObserver {
+      constructor(callback: ResizeObserverCallback) {
+        resizeCallback = callback;
+      }
+      observe(target: Element) {
+        observedElements.push(target);
+      }
+      unobserve() {}
+      disconnect() {
+        disconnectSpy();
+      }
+    }
+
+    globalThis.ResizeObserver = MockResizeObserver;
+    document.documentElement.style.removeProperty('--arkhe-header-height');
+
+    try {
+      const { unmount } = render(<StatefulAppShellHarness />);
+
+      const liveBtn = screen.getByTestId('mode-live-btn');
+      expect(liveBtn.getAttribute('aria-pressed')).toBe('true');
+      expect(liveBtn.className).toContain('bg-secondary-container');
+      expect(liveBtn.className).toContain('border-secondary-fixed');
+      expect(liveBtn.className).toContain('text-on-secondary-container');
+      expect(liveBtn.className).not.toContain('bg-secondary-fixed/15');
+      expect(liveBtn.className).not.toContain('border-secondary-fixed/40');
+
+      const header = document.querySelector('header');
+      expect(header).not.toBeNull();
+      expect(observedElements).toContain(header!);
+      expect(resizeCallback).not.toBeNull();
+
+      resizeCallback!(
+        [
+          {
+            target: header!,
+            contentRect: { height: 112 } as DOMRectReadOnly,
+            borderBoxSize: [{ blockSize: 112, inlineSize: 390 } as ResizeObserverSize],
+            contentBoxSize: [{ blockSize: 112, inlineSize: 390 } as ResizeObserverSize],
+            devicePixelContentBoxSize: [],
+          },
+        ],
+        {} as ResizeObserver,
+      );
+
+      expect(document.documentElement.style.getPropertyValue('--arkhe-header-height')).toBe(
+        '112px',
+      );
+
+      unmount();
+      expect(disconnectSpy).toHaveBeenCalled();
+      expect(document.documentElement.style.getPropertyValue('--arkhe-header-height')).toBe('');
+    } finally {
+      globalThis.ResizeObserver = originalResizeObserver;
+      document.documentElement.style.removeProperty('--arkhe-header-height');
+    }
+  });
 });

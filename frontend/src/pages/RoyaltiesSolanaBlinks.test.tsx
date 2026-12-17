@@ -309,4 +309,38 @@ describe('RoyaltiesSolanaBlinks guided 3-step settlement stepper', () => {
     expect(unverifiedRow?.className).toContain('text-solana-warning');
     expect(unverifiedRow?.className).not.toContain('text-amber-300');
   });
+
+  it('renders WCAG AA semantic tokens on active and completed settlement step badges', async () => {
+    const user = userEvent.setup();
+    render(<RoyaltiesSolanaBlinks />);
+
+    const step1Button = screen.getByRole('button', { name: /1\. Obra e Valor/i });
+    const step1Badge = step1Button.querySelector('span');
+    expect(step1Button.getAttribute('aria-current')).toBe('step');
+    expect(step1Badge?.className).toContain('bg-primary');
+    expect(step1Badge?.className).toContain('border-primary');
+    expect(step1Badge?.className).toContain('text-on-primary');
+    expect(step1Badge?.className).not.toContain('bg-[#7c3aed]/20');
+
+    // Advance to Step 2 so Step 1 becomes completed and Step 2 becomes active
+    await user.click(screen.getByRole('button', { name: 'Sinfonia Criptográfica #014' }));
+    await user.click(screen.getByRole('button', { name: 'Continuar para Voucher' }));
+
+    const completedStep1Badge = screen
+      .getByRole('button', { name: /1\. Obra e Valor/i })
+      .querySelector('span');
+    expect(completedStep1Badge?.className).toContain('bg-secondary-container');
+    expect(completedStep1Badge?.className).toContain('border-secondary-fixed');
+    expect(completedStep1Badge?.className).toContain('text-on-secondary-container');
+    expect(completedStep1Badge?.className).not.toContain('bg-secondary-fixed/15');
+    expect(completedStep1Badge?.className).not.toContain('border-secondary-fixed/40');
+
+    const activeStep2Button = screen.getByRole('button', { name: /2\. Voucher/i });
+    const activeStep2Badge = activeStep2Button.querySelector('span');
+    expect(activeStep2Button.getAttribute('aria-current')).toBe('step');
+    expect(activeStep2Badge?.className).toContain('bg-primary');
+    expect(activeStep2Badge?.className).toContain('border-primary');
+    expect(activeStep2Badge?.className).toContain('text-on-primary');
+    expect(activeStep2Badge?.className).not.toContain('bg-[#7c3aed]/20');
+  });
 });
