@@ -24,6 +24,10 @@ import { type MmrVerificationResult, verifyAkgMmrV2InclusionProof } from '../mmr
 import { getSolanaExplorerUrl, truncateAddress } from '../solana/config';
 import { useSolanaWorkspace } from '../solana/SolanaWorkspaceContext';
 
+export async function readProofFileText(file: File): Promise<string> {
+  return file.text();
+}
+
 export default function ProvenanceWormgraph() {
   const [searchParams] = useSearchParams();
   const { connection } = useConnection();
