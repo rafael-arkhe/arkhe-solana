@@ -512,6 +512,43 @@ impl RemoteJwksState {
             negative_kids: HashMap::new(),
         }
     }
+
+    fn is_refresh_suppressed(&self, kid: Option<&str>, now: Instant, cooldown: Duration) -> bool {
+        if let Some(last) = self.last_refresh {
+            if now.saturating_duration_since(last) < cooldown {
+                return true;
+            }
+        }
+        if let Some(kid) = kid {
+            if let Some(&expires_at) = self.negative_kids.get(kid) {
+                if now < expires_at {
+                    return true;
+                }
+            }
+        }
+        false
+    }
+
+    fn insert_negative_kid(&mut self, kid: &str, expires_at: Instant, now: Instant) {
+        if let Some(existing) = self.negative_kids.get_mut(kid) {
+            *existing = expires_at;
+            return;
+        }
+        if self.negative_kids.len() >= MAX_NEGATIVE_KID_CACHE_ENTRIES {
+            self.negative_kids.retain(|_, exp| *exp > now);
+        }
+        if self.negative_kids.len() >= MAX_NEGATIVE_KID_CACHE_ENTRIES {
+            if let Some(oldest_key) = self
+                .negative_kids
+                .iter()
+                .min_by_key(|(_, exp)| **exp)
+                .map(|(k, _)| k.clone())
+            {
+                self.negative_kids.remove(&oldest_key);
+            }
+        }
+        self.negative_kids.insert(kid.to_owned(), expires_at);
+    }
 }
 
 enum KeyStore {
@@ -711,22 +748,83 @@ impl JwtAuthenticator {
                 url,
                 http,
                 state,
-                refresh_lock: _,
-                refresh_cooldown: _,
+                refresh_lock,
+                refresh_cooldown,
             } => {
+                // Fast path: pre-parsed read-lock lookup with immediate short-circuit on
+                // non-KeyNotFound errors and active cooldown / negative cache hits.
                 {
                     let guard = state.read().await;
-                    if let Ok(key) = guard.cached.select_key(alg, kid) {
-                        return Ok(key);
+                    match guard.cached.select_key(alg, kid) {
+                        Ok(key) => return Ok(key),
+                        Err(AuthError::KeyNotFound) => {
+                            if guard.is_refresh_suppressed(kid, Instant::now(), *refresh_cooldown) {
+                                return Err(AuthError::KeyNotFound);
+                            }
+                        }
+                        Err(err) => return Err(err),
                     }
                 }
-                let refreshed = fetch_jwks(http, url)
+
+                // Singleflight path: serialize outbound refreshes and re-check cache/cooldown.
+                let _refresh_guard = refresh_lock.lock().await;
+                {
+                    let guard = state.read().await;
+                    match guard.cached.select_key(alg, kid) {
+                        Ok(key) => return Ok(key),
+                        Err(AuthError::KeyNotFound) => {
+                            if guard.is_refresh_suppressed(kid, Instant::now(), *refresh_cooldown) {
+                                return Err(AuthError::KeyNotFound);
+                            }
+                        }
+                        Err(err) => return Err(err),
+                    }
+                }
+
+                // Fetch and pre-parse JWKS outside any RwLock guard so readers are never stalled.
+                let fetch_result = fetch_jwks(http, url)
                     .await
-                    .map_err(|_| AuthError::KeyNotFound)?;
-                let refreshed_cached = CachedJwks::from_jwk_set(&refreshed);
-                let key = refreshed_cached.select_key(alg, kid)?;
-                state.write().await.cached = refreshed_cached;
-                Ok(key)
+                    .map(|jwks| CachedJwks::from_jwk_set(&jwks));
+                let now = Instant::now();
+
+                match fetch_result {
+                    Ok(refreshed_cached) => {
+                        let lookup = refreshed_cached.select_key(alg, kid);
+                        {
+                            let mut guard = state.write().await;
+                            let state_mut = &mut *guard;
+                            state_mut.cached = refreshed_cached;
+                            state_mut.last_refresh = Some(now);
+                            let cached = &state_mut.cached;
+                            state_mut
+                                .negative_kids
+                                .retain(|k, exp| *exp > now && !cached.contains_kid(k));
+                            if matches!(lookup, Err(AuthError::KeyNotFound)) {
+                                if let Some(kid) = kid {
+                                    state_mut.insert_negative_kid(
+                                        kid,
+                                        now + *refresh_cooldown,
+                                        now,
+                                    );
+                                }
+                            }
+                        }
+                        lookup
+                    }
+                    Err(err) => {
+                        tracing::warn!(
+                            url = %url,
+                            reason = %err,
+                            "Failed to refresh remote JWKS; keeping last known key set and applying refresh backoff"
+                        );
+                        let mut guard = state.write().await;
+                        guard.last_refresh = Some(now);
+                        if let Some(kid) = kid {
+                            guard.insert_negative_kid(kid, now + *refresh_cooldown, now);
+                        }
+                        Err(AuthError::KeyNotFound)
+                    }
+                }
             }
         }
     }
@@ -922,5 +1020,148 @@ mod tests {
         assert!(validate_bind_addr(loopback, false).is_ok());
         assert!(validate_bind_addr(wildcard, false).is_err());
         assert!(validate_bind_addr(wildcard, true).is_ok());
+    }
+
+    fn test_ed25519_jwk(kid: Option<&str>, seed: u8) -> serde_json::Value {
+        let x = URL_SAFE_NO_PAD.encode([seed; 32]);
+        let mut obj = json!({
+            "kty": "OKP",
+            "crv": "Ed25519",
+            "alg": "EdDSA",
+            "use": "sig",
+            "x": x,
+        });
+        if let Some(kid) = kid {
+            obj["kid"] = json!(kid);
+        }
+        obj
+    }
+
+    #[test]
+    fn cached_jwks_preserves_single_key_fallback_and_rejects_multi_key_without_kid() {
+        let single_set: JwkSet =
+            serde_json::from_value(json!({ "keys": [test_ed25519_jwk(None, 7)] })).unwrap();
+        let cached_single = CachedJwks::from_jwk_set(&single_set);
+        assert!(cached_single.select_key(Algorithm::EdDSA, None).is_ok());
+        assert!(matches!(
+            cached_single.select_key(Algorithm::RS256, None),
+            Err(AuthError::DisallowedAlgorithm)
+        ));
+
+        let multi_set: JwkSet = serde_json::from_value(json!({
+            "keys": [
+                test_ed25519_jwk(Some("k1"), 1),
+                test_ed25519_jwk(Some("k2"), 2),
+            ]
+        }))
+        .unwrap();
+        let cached_multi = CachedJwks::from_jwk_set(&multi_set);
+        assert!(matches!(
+            cached_multi.select_key(Algorithm::EdDSA, None),
+            Err(AuthError::KeyNotFound)
+        ));
+        assert!(cached_multi
+            .select_key(Algorithm::EdDSA, Some("k1"))
+            .is_ok());
+        assert!(cached_multi
+            .select_key(Algorithm::EdDSA, Some("k2"))
+            .is_ok());
+    }
+
+    #[test]
+    fn negative_kid_cache_is_bounded_and_evicts_expired_or_oldest_entries() {
+        let single_set: JwkSet =
+            serde_json::from_value(json!({ "keys": [test_ed25519_jwk(Some("k1"), 1)] })).unwrap();
+        let mut state = RemoteJwksState::new(CachedJwks::from_jwk_set(&single_set));
+        let start = Instant::now();
+
+        for i in 0..(MAX_NEGATIVE_KID_CACHE_ENTRIES + 64) {
+            let expires_at = start + Duration::from_secs(10 + i as u64);
+            state.insert_negative_kid(&format!("unknown-{i}"), expires_at, start);
+            assert!(state.negative_kids.len() <= MAX_NEGATIVE_KID_CACHE_ENTRIES);
+        }
+
+        assert_eq!(state.negative_kids.len(), MAX_NEGATIVE_KID_CACHE_ENTRIES);
+        assert!(
+            !state.negative_kids.contains_key("unknown-0"),
+            "oldest entry should have been evicted once cap was exceeded"
+        );
+        assert!(state
+            .negative_kids
+            .contains_key(&format!("unknown-{}", MAX_NEGATIVE_KID_CACHE_ENTRIES + 63)));
+    }
+
+    #[tokio::test]
+    async fn remote_jwks_failure_sets_backoff_and_keeps_last_good_keys() {
+        use axum::{routing::get, Router};
+        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+        use tokio::net::TcpListener;
+
+        let hits = Arc::new(AtomicUsize::new(0));
+        let fail_upstream = Arc::new(AtomicBool::new(false));
+        let hits_clone = Arc::clone(&hits);
+        let fail_clone = Arc::clone(&fail_upstream);
+        let initial_doc = json!({ "keys": [test_ed25519_jwk(Some("k1"), 9)] });
+
+        let app = Router::new().route(
+            "/jwks",
+            get(move || {
+                let hits = Arc::clone(&hits_clone);
+                let fail = Arc::clone(&fail_clone);
+                let doc = initial_doc.clone();
+                async move {
+                    hits.fetch_add(1, Ordering::SeqCst);
+                    if fail.load(Ordering::SeqCst) {
+                        return (
+                            StatusCode::INTERNAL_SERVER_ERROR,
+                            Json(json!({ "error": "upstream down" })),
+                        );
+                    }
+                    (StatusCode::OK, Json(doc))
+                }
+            }),
+        );
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let auth = JwtAuthenticator::from_config_async(JwtAuthConfig {
+            issuer: "https://issuer.test".into(),
+            audience: "arkhe-test".into(),
+            key_source: JwtKeySource::JwksUrl(format!("http://{addr}/jwks")),
+            leeway_secs: 0,
+        })
+        .await
+        .unwrap()
+        .with_jwks_refresh_cooldown(Duration::from_secs(30));
+
+        assert_eq!(hits.load(Ordering::SeqCst), 1);
+
+        // Upstream starts returning 500; concurrent misses should trigger 1 failed refresh
+        // and then back off without losing the cached valid key "k1".
+        fail_upstream.store(true, Ordering::SeqCst);
+        for _ in 0..5 {
+            assert!(matches!(
+                auth.resolve_decoding_key(Algorithm::EdDSA, Some("missing-kid"))
+                    .await,
+                Err(AuthError::KeyNotFound)
+            ));
+        }
+        assert_eq!(
+            hits.load(Ordering::SeqCst),
+            2,
+            "failed refresh should apply cooldown backoff"
+        );
+        assert!(
+            auth.resolve_decoding_key(Algorithm::EdDSA, Some("k1"))
+                .await
+                .is_ok(),
+            "last known good key must remain active after upstream 5xx refresh failure"
+        );
+
+        server.abort();
     }
 }
