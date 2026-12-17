@@ -130,6 +130,7 @@ export const SOLANA_APP_CATALOG = {
     'O registro da obra não foi confirmado. Consulte o painel Atividade da Carteira ao lado para detalhes ou tentar novamente.',
   'registration.successDemo': 'Obra registrada localmente em Modo Demo! Referência: ',
   'registration.successLive': 'Obra registrada com sucesso! Assinatura: ',
+  'registration.localSimulationBadge': 'Simulação local',
 
   // WormGraph page (/wormgraph)
   'wormgraph.title': 'Explorador de Proveniência e Verificação',
@@ -161,6 +162,8 @@ export const SOLANA_APP_CATALOG = {
     'Nenhuma obra disponível no Modo Demo Offline para gerar a prova de exemplo.',
   'wormgraph.verifyButton': 'Verificar Inclusão',
   'wormgraph.verifyingButton': 'Verificando...',
+  'wormgraph.localSimulationBadge': 'Simulação local (Demo)',
+  'wormgraph.demoProofError': 'Falha ao gerar a prova AKG-MMR-v2 local para a obra selecionada.',
 } as const;
 
 export const solanaI18n = createReactI18n(SOLANA_APP_CATALOG);
