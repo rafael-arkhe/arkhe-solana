@@ -262,9 +262,9 @@ fn map_sdk_error(err: RuntimeClientError) -> RuntimeEvidenceError {
         RuntimeClientError::Transport { source, .. } => {
             RuntimeEvidenceError::Http(source.to_string())
         }
-        RuntimeClientError::HttpStatus { status: 401 | 403, .. } => {
-            RuntimeEvidenceError::Unauthorized
-        }
+        RuntimeClientError::HttpStatus {
+            status: 401 | 403, ..
+        } => RuntimeEvidenceError::Unauthorized,
         RuntimeClientError::HttpStatus { status: 404, body } => {
             RuntimeEvidenceError::NotFound(body)
         }
@@ -577,6 +577,83 @@ mod tests {
                 .await,
             Err(RuntimeEvidenceError::InvalidKind(_))
         ));
+
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn get_object_decodes_canonical_bytes_for_five_camelcase_kinds() {
+        let digest = "d".repeat(64);
+        let expected_digest = digest.clone();
+        let delegation_key = b"provenance-five-kinds-secret-32b".to_vec();
+        let server_key = delegation_key.clone();
+
+        let app = Router::new().route(
+            "/v1/objects/{kind}/{digest}",
+            get(
+                move |headers: HeaderMap, Path((kind, d)): Path<(String, String)>| {
+                    let key = server_key.clone();
+                    let exp = expected_digest.clone();
+                    async move {
+                        let token = headers
+                            .get("authorization")
+                            .and_then(|v| v.to_str().ok())
+                            .and_then(|v| v.strip_prefix("Bearer "))
+                            .unwrap_or("");
+                        let claims =
+                            verify_delegated_runtime_token(token, &key, Utc::now().timestamp())
+                                .expect("token HMAC delegado deve ser válido");
+                        assert_eq!(claims.tenant_id, "tenant-canonical-5");
+                        assert_eq!(d, exp);
+                        let mut payload = vec![0x00, 0xFF, 0xA5];
+                        payload.extend_from_slice(kind.as_bytes());
+                        (StatusCode::OK, Bytes::from(payload))
+                    }
+                },
+            ),
+        );
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let client = HttpRuntimeEvidenceClient::with_delegation_key(
+            format!("http://{addr}"),
+            delegation_key,
+        )
+        .unwrap();
+
+        let five_kinds = [
+            "WorkIntent",
+            "WorkerExecutionRecord",
+            "CalibrationPrediction",
+            "CalibrationOutcome",
+            "CalibrationReport",
+        ];
+
+        for kind in five_kinds {
+            let record = client
+                .get_object("tenant-canonical-5", kind, &digest)
+                .await
+                .unwrap_or_else(|e| panic!("tipo canônico {kind} deve decodificar bytes: {e}"));
+            assert_eq!(record.kind, kind);
+            assert_eq!(record.digest, digest);
+            let mut expected_bytes = vec![0x00, 0xFF, 0xA5];
+            expected_bytes.extend_from_slice(kind.as_bytes());
+            assert_eq!(record.canonical_bytes, expected_bytes);
+        }
+
+        // Qualquer tipo fora dos 5 tipos CamelCase falha fechado
+        for invalid in ["work-intent", "ExecutionReceipt", "unknown"] {
+            assert!(matches!(
+                client
+                    .get_object("tenant-canonical-5", invalid, &digest)
+                    .await,
+                Err(RuntimeEvidenceError::InvalidKind(_))
+            ));
+        }
 
         server.abort();
     }

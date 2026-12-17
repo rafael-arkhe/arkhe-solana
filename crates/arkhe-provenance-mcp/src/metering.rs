@@ -61,6 +61,14 @@ pub struct UsageLedger {
     pool: PgPool,
 }
 
+/// Referência cruzada na tabela local `usage_events` pelo `evidence_hash`.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct UsageEventReference {
+    pub request_id: Uuid,
+    pub domain_outcome: String,
+    pub execution_status: String,
+}
+
 impl UsageLedger {
     pub fn new(pool: PgPool) -> Self {
         Self { pool }
@@ -70,7 +78,7 @@ impl UsageLedger {
     pub async fn find_by_evidence_hash(
         &self,
         evidence_hash: &str,
-    ) -> Result<Option<crate::runtime_evidence::UsageEventReference>, MeteringError> {
+    ) -> Result<Option<UsageEventReference>, MeteringError> {
         let row = sqlx::query(
             r#"
             SELECT request_id, domain_outcome, execution_status
@@ -85,7 +93,7 @@ impl UsageLedger {
         .await
         .map_err(|e| MeteringError::Unavailable(e.to_string()))?;
 
-        Ok(row.map(|row| crate::runtime_evidence::UsageEventReference {
+        Ok(row.map(|row| UsageEventReference {
             request_id: row.get("request_id"),
             domain_outcome: row.get("domain_outcome"),
             execution_status: row.get("execution_status"),
