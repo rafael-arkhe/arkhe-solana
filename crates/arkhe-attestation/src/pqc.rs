@@ -12,6 +12,15 @@ use fips204::traits::{SerDes, Verifier};
 pub const MLDSA65_PK_LEN: usize = ml_dsa_65::PK_LEN;
 pub const MLDSA65_SIG_LEN: usize = ml_dsa_65::SIG_LEN;
 
+/// Comprimento normativo da chave pública NIST FIPS 205 SLH-DSA-SHA2-128s (32 bytes).
+pub const SLH_DSA_128S_PK_LEN: usize = arkhe_pqc_core::SLH_DSA_SHA2_128S_PK_LEN;
+
+/// Comprimento normativo da assinatura NIST FIPS 205 SLH-DSA-SHA2-128s (7856 bytes).
+pub const SLH_DSA_128S_SIG_LEN: usize = arkhe_pqc_core::SLH_DSA_SHA2_128S_SIG_LEN;
+
+/// Contexto canônico não vazio FIPS 205 para contingência constitucional (Invariante I-WG-06).
+pub const FIPS205_CTX_CONTINGENCY_V1: &[u8] = b"arkhe-l4-slh-dsa-contingency-v1";
+
 /// Registro unificado de contextos FIPS 204 (ML-DSA-65) compartilhado entre os repositórios Arkhe.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Fips204Context {

@@ -535,6 +535,7 @@ pub mod arkhe_verify {
         checkpoint.updated_at_slot = slot;
         checkpoint.bump = ctx.bumps.checkpoint;
         checkpoint.pending_authority = Pubkey::default();
+        checkpoint.slh_dsa_root_commitment = [0u8; 32];
 
         emit!(CheckpointInitializedEvent {
             upgrade_authority: ctx.accounts.upgrade_authority.key(),
@@ -844,6 +845,25 @@ pub struct PostMmrRoot<'info> {
     pub authority: Signer<'info>,
 }
 
+/// Contas para atualizar o compromisso emergencial SLH-DSA-SHA2-128s (32 bytes BLAKE3)
+/// no PDA `MmrRootCheckpoint`, restrito à autoridade operacional ou `upgrade_authority`.
+#[derive(Accounts)]
+pub struct SetSlhDsaCommitment<'info> {
+    #[account(
+        mut,
+        seeds = [MMR_ROOT_SEED],
+        bump = checkpoint.bump,
+    )]
+    pub checkpoint: Account<'info, MmrRootCheckpoint>,
+    pub signer: Signer<'info>,
+    #[account(
+        constraint = program.programdata_address()? == Some(program_data.key())
+            @ ArkheError::InvalidProgramData
+    )]
+    pub program: Program<'info, ArkheVerify>,
+    pub program_data: Account<'info, ProgramData>,
+}
+
 #[derive(Accounts)]
 pub struct VerifyMmrInclusion<'info> {
     #[account(
@@ -905,6 +925,9 @@ pub struct SettleRoyalty<'info> {
 }
 
 /// On-chain `AKG-MMR-v2` root checkpoint used by client-side WASM verifiers.
+///
+/// Fase 1 (I-WG-06): inclui `slh_dsa_root_commitment` (32 bytes BLAKE3) ancorado on-chain
+/// para verificação off-chain SLH-DSA-SHA2-128s; a verificação PQ-STARK on-chain é Fase 2.
 #[account]
 #[derive(InitSpace)]
 pub struct MmrRootCheckpoint {
@@ -914,6 +937,7 @@ pub struct MmrRootCheckpoint {
     pub updated_at_slot: u64,
     pub bump: u8,
     pub pending_authority: Pubkey,
+    pub slh_dsa_root_commitment: [u8; 32],
 }
 
 /// Deterministic on-chain provenance record binding a BLAKE3 work hash to its creator wallet.
@@ -997,6 +1021,14 @@ pub struct MmrInclusionVerifiedEvent {
     pub slot: u64,
 }
 
+#[event]
+pub struct SlhDsaCommitmentUpdatedEvent {
+    pub signer: Pubkey,
+    pub previous_commitment: [u8; 32],
+    pub new_commitment: [u8; 32],
+    pub slot: u64,
+}
+
 #[error_code]
 pub enum ArkheError {
     #[msg("Apenas a autoridade configurada pode atualizar o checkpoint MMR.")]
@@ -1055,6 +1087,10 @@ pub enum ArkheError {
     InvalidMmrPeakIndex,
     #[msg("Raiz AKG-MMR-v2 recalculada não corresponde ao checkpoint on-chain.")]
     MmrRootMismatch,
+    #[msg("Compromisso SLH-DSA inválido: o resumo BLAKE3 de 32 bytes não pode ser nulo.")]
+    InvalidSlhDsaCommitment,
+    #[msg("Apenas a autoridade atual do checkpoint ou a upgrade_authority pode atualizar o compromisso SLH-DSA.")]
+    UnauthorizedSlhDsaCommitmentAuthority,
 }
 
 #[cfg(test)]
@@ -1103,8 +1139,8 @@ mod tests {
             crate::ID.to_string(),
             "85bCURXZaXqGuFG6iwAUVnjexm5FwNZwUj9odzUAJwaY"
         );
-        // 32 (authority) + 32 (root) + 8 (leaf_count) + 8 (updated_at_slot) + 1 (bump) + 32 (pending_authority)
-        assert_eq!(MmrRootCheckpoint::INIT_SPACE, 113);
+        // 32 (authority) + 32 (root) + 8 (leaf_count) + 8 (updated_at_slot) + 1 (bump) + 32 (pending_authority) + 32 (slh_dsa_root_commitment)
+        assert_eq!(MmrRootCheckpoint::INIT_SPACE, 145);
         // 32 (authority) + 32 (record_hash) + (4 + 200) (metadata_uri) + 8 (anchored_at_slot) + 1 (bump)
         assert_eq!(Work::INIT_SPACE, 277);
         // 32 (settlement_id) + 32 (record_hash) + 32 (payer) + 32 (recipient) + 8 (amount) + 8 (settled_at_slot) + 1 (bump)
@@ -1120,6 +1156,7 @@ mod tests {
             updated_at_slot: 123_456,
             bump,
             pending_authority: Pubkey::new_unique(),
+            slh_dsa_root_commitment: [0xabu8; 32],
         };
         let mut buf = Vec::new();
         checkpoint.try_serialize(&mut buf).unwrap();
