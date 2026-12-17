@@ -18,6 +18,7 @@ import { StatusBanner } from '../components/StatusBanner';
 import { useSolanaCopy } from '../i18n/solanaCopy';
 import { type MmrVerificationResult, verifyAkgMmrV2InclusionProof } from '../mmr/verifier';
 import { getSolanaExplorerUrl, truncateAddress } from '../solana/config';
+import { buildDemoWorkMmrProof, isLiveExplorerRecord } from '../solana/demoWorkspace';
 import { useSolanaWorkspace, type WorkspaceWorkRecord } from '../solana/SolanaWorkspaceContext';
 
 export default function ProvenanceWormgraph() {
@@ -143,6 +144,26 @@ export default function ProvenanceWormgraph() {
       cancelled = true;
     };
   }, [searchParams, connection, isDemo, works]);
+
+  useEffect(() => {
+    if (!selectedWork || isLiveExplorerRecord(isDemo, selectedWork)) return;
+    let cancelled = false;
+    void buildDemoWorkMmrProof(works, selectedWork)
+      .then((bundle) => {
+        if (cancelled || !bundle) return;
+        setExpectedRootOverride(bundle.rootHex);
+        setProofInput(bundle.proofJson);
+        setVerifyError(null);
+        setVerificationResult(null);
+      })
+      .catch((err) => {
+        if (cancelled) return;
+        setVerifyError(err instanceof Error ? err.message : t('wormgraph.demoProofError'));
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [isDemo, selectedWork, works, t]);
 
   const handleLookupSubmit = (event: FormEvent) => {
     event.preventDefault();
@@ -313,6 +334,8 @@ export default function ProvenanceWormgraph() {
                     setSelectedWork(w);
                     setRecordHashHex(w.recordHashHex);
                     setSearchError(null);
+                    setVerifyError(null);
+                    setVerificationResult(null);
                   }}
                   className="px-2.5 py-1 rounded-md bg-surface-container border border-outline-interactive hover:border-tertiary text-xs font-code-sm text-on-surface transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-tertiary focus-visible:ring-offset-2 focus-visible:ring-offset-surface-container-low"
                 >
@@ -337,15 +360,21 @@ export default function ProvenanceWormgraph() {
                     Registro SPL Memo ({selectedWork.version})
                   </span>
                 </div>
-                <a
-                  href={getSolanaExplorerUrl('tx', selectedWork.signature, network)}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="inline-flex items-center gap-1 text-xs text-tertiary hover:underline"
-                >
-                  <span>Solana Explorer</span>
-                  <ExternalLink className="w-3.5 h-3.5" />
-                </a>
+                {isLiveExplorerRecord(isDemo, selectedWork) ? (
+                  <a
+                    href={getSolanaExplorerUrl('tx', selectedWork.signature, network)}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1 text-xs text-tertiary hover:underline"
+                  >
+                    <span>Solana Explorer</span>
+                    <ExternalLink className="w-3.5 h-3.5" />
+                  </a>
+                ) : (
+                  <span className="inline-flex items-center px-2 py-0.5 rounded-md bg-surface-container-high border border-outline-variant text-[11px] font-medium text-on-surface-variant shrink-0">
+                    {t('wormgraph.localSimulationBadge')}
+                  </span>
+                )}
               </div>
               <dl className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs pt-1">
                 <div>

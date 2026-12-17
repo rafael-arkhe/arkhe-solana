@@ -218,6 +218,13 @@ const INITIAL_DEMO_WORKS: PersistedDemoWork[] = [
   },
 ];
 
+/**
+ * Canonical `AKG-MMR-v2` root hash computed via `generateAkgMmrV2RootAndProof`
+ * for `INITIAL_DEMO_WORKS` in chronological append order.
+ */
+export const INITIAL_DEMO_MMR_ROOT_HEX =
+  'cff26d5c570d9927b676308a21a14db7787025a2ecc3d673febf8b35c15ad110';
+
 function createInitialDemoActivities(now = Date.now()): PersistedDemoActivity[] {
   return [
     {
@@ -258,7 +265,7 @@ export function createInitialDemoState(now = Date.now()): PersistedDemoWorkspace
   return {
     works: INITIAL_DEMO_WORKS.map((w) => ({ ...w })),
     activities: createInitialDemoActivities(now),
-    mmrRootHex: '7391a82f3c09b0bda7e8d7cf32918bb81734af8903c7320b9e83ca910901e8a9',
+    mmrRootHex: INITIAL_DEMO_MMR_ROOT_HEX,
     leafCount: 40_192,
     checkpointSlot: 294_029_103,
   };
@@ -285,7 +292,7 @@ export function loadDemoWorkspaceState(): PersistedDemoWorkspaceState {
       mmrRootHex:
         typeof parsed.mmrRootHex === 'string' && parsed.mmrRootHex.length === 64
           ? parsed.mmrRootHex
-          : '7391a82f3c09b0bda7e8d7cf32918bb81734af8903c7320b9e83ca910901e8a9',
+          : INITIAL_DEMO_MMR_ROOT_HEX,
       leafCount: typeof parsed.leafCount === 'number' ? parsed.leafCount : 40_192,
       checkpointSlot:
         typeof parsed.checkpointSlot === 'number' ? parsed.checkpointSlot : 294_029_103,
@@ -356,7 +363,7 @@ export function appendDemoWork(
 ): { nextState: PersistedDemoWorkspaceState; signature: string; slot: number } {
   const normalizedHex = params.recordHashHex.replace(/^0x/i, '').toLowerCase();
   const nextSlot = prev.checkpointSlot + 1;
-  const suffix = now.toString(36).slice(-4);
+  const suffix = `${nextSlot.toString(36).slice(-4)}${now.toString(36).slice(-4)}`;
   const signature = `Demo${normalizedHex.slice(0, 12)}ArkheLocal${suffix}`;
   const cleanUri = params.metadataUri.trim();
   const resolvedTitle =
@@ -393,7 +400,7 @@ export function appendDemoWork(
     nextState: {
       works: [newWork, ...prev.works],
       activities: [newActivity, ...prev.activities],
-      mmrRootHex: normalizedHex.length === 64 ? normalizedHex : prev.mmrRootHex,
+      mmrRootHex: prev.mmrRootHex,
       leafCount: prev.leafCount + 1,
       checkpointSlot: nextSlot,
     },
@@ -411,7 +418,7 @@ export function appendDemoRoyaltyActivity(
 ): { nextState: PersistedDemoWorkspaceState; signature: string; slot: number } {
   const nextSlot = prev.checkpointSlot + 1;
   const seed = (params.recordHashHex ?? prev.mmrRootHex).slice(0, 10);
-  const signature = `DemoRoyalty${seed}${now.toString(36).slice(-4)}`;
+  const signature = `DemoRoyalty${seed}${nextSlot.toString(36).slice(-4)}${now.toString(36).slice(-4)}`;
 
   const newActivity: PersistedDemoActivity = {
     id: `demo-royalty-${now}-${Math.random().toString(36).slice(2, 6)}`,
