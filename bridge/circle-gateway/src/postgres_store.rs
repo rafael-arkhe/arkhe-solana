@@ -13,7 +13,7 @@ CREATE TABLE IF NOT EXISTS cctp_settlement_nonces (
     provenance_hash TEXT,
     source_domain INTEGER,
     destination_domain INTEGER,
-    cctp_nonce BIGINT,
+    cctp_nonce TEXT,
     source_tx_hash TEXT,
     message_hash TEXT,
     attestation_hex TEXT,
@@ -77,7 +77,6 @@ impl SettlementNonceStore for PostgresNonceStore {
             Ok(Some(row)) => {
                 let source_domain: i32 = row.try_get("source_domain").ok()?;
                 let destination_domain: i32 = row.try_get("destination_domain").ok()?;
-                let cctp_nonce: i64 = row.try_get("cctp_nonce").ok()?;
                 let amount_minor_units: i64 = row.try_get("amount_minor_units").ok()?;
                 let settled_at: DateTime<Utc> = row.try_get("settled_at").ok()?;
 
@@ -87,7 +86,7 @@ impl SettlementNonceStore for PostgresNonceStore {
                     provenance_hash: row.try_get("provenance_hash").ok()?,
                     source_domain: u32::try_from(source_domain).ok()?,
                     destination_domain: u32::try_from(destination_domain).ok()?,
-                    cctp_nonce: u64::try_from(cctp_nonce).ok()?,
+                    cctp_nonce: row.try_get("cctp_nonce").ok()?,
                     source_tx_hash: row.try_get("source_tx_hash").ok()?,
                     message_hash: row.try_get("message_hash").ok()?,
                     attestation_hex: row.try_get("attestation_hex").ok()?,
@@ -130,8 +129,6 @@ impl SettlementNonceStore for PostgresNonceStore {
             .map_err(|_| CctpError::Storage("source_domain exceeds i32".into()))?;
         let destination_domain = i32::try_from(receipt.destination_domain)
             .map_err(|_| CctpError::Storage("destination_domain exceeds i32".into()))?;
-        let cctp_nonce = i64::try_from(receipt.cctp_nonce)
-            .map_err(|_| CctpError::Storage("cctp_nonce exceeds i64".into()))?;
         let amount_minor_units = i64::try_from(receipt.amount_minor_units)
             .map_err(|_| CctpError::Storage("amount_minor_units exceeds i64".into()))?;
 
@@ -175,7 +172,7 @@ impl SettlementNonceStore for PostgresNonceStore {
         .bind(&receipt.provenance_hash)
         .bind(source_domain)
         .bind(destination_domain)
-        .bind(cctp_nonce)
+        .bind(&receipt.cctp_nonce)
         .bind(&receipt.source_tx_hash)
         .bind(&receipt.message_hash)
         .bind(&receipt.attestation_hex)
