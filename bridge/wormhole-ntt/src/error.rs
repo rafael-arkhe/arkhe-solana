@@ -12,6 +12,13 @@ pub enum WormholeNttError {
     #[error("unknown guardian set index {guardian_set_index}")]
     UnknownGuardianSet { guardian_set_index: u32 },
 
+    #[error("guardian set {guardian_set_index} expired at {expiration_time} (now={now_unix})")]
+    ExpiredGuardianSet {
+        guardian_set_index: u32,
+        expiration_time: u32,
+        now_unix: u64,
+    },
+
     #[error("invalid guardian signature for index {guardian_index}: {reason}")]
     InvalidSignature { guardian_index: u8, reason: String },
 

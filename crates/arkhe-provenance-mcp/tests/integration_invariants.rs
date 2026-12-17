@@ -8,22 +8,25 @@ use arkhe_provenance_mcp::royalty::{
     reconcile_with_settlement_port, ReconciliationState, RoyaltyStatus,
 };
 use arkhe_provenance_mcp::settlement::{
-    anchor_instruction_discriminator, derive_work_pda, deserialize_legacy_transaction,
-    NoopSettlementAnchor, OnChainRoyaltyAccount, PreparedSolanaAnchorTx, RpcSolanaSettlement,
-    SettlementError, SolanaAnchorRequest, SolanaSettlementPort, VerifiedSolanaAnchor,
-    DEFAULT_SOLANA_PROGRAM_ID,
+    anchor_account_discriminator, anchor_instruction_discriminator, derive_work_pda,
+    deserialize_legacy_transaction, NoopSettlementAnchor, OnChainRoyaltyAccount,
+    PreparedSolanaAnchorTx, RpcSolanaSettlement, SettlementError, SolanaAnchorRequest,
+    SolanaSettlementPort, VerifiedSolanaAnchor, DEFAULT_SOLANA_PROGRAM_ID,
 };
 use arkhe_provenance_mcp::tools::provenance::{
     ProvenanceError, ProvenanceService, VerifyProvenanceRequest,
 };
+use arkhe_provenance_mcp::{ArkheMcp, ArkheMcpConfig};
 use async_trait::async_trait;
 use axum::{routing::post, Json, Router};
 use base64::Engine as _;
+use borsh::BorshSerialize;
 use ed25519_dalek::{Signer, SigningKey, Verifier};
 use serde_json::{json, Value};
 use solana_hash::Hash;
 use solana_pubkey::Pubkey;
 use solana_sdk_ids::system_program;
+use sqlx::postgres::PgPoolOptions;
 use std::str::FromStr;
 use std::sync::{Arc, Mutex};
 use tokio::net::TcpListener;
@@ -576,4 +579,223 @@ async fn live_solana_test_validator_signs_submits_and_verifies_prepared_anchor_t
         onchain.authority.as_deref(),
         Some(creator_pubkey.to_string().as_str())
     );
+}
+
+#[derive(BorshSerialize)]
+struct TestRawWorkAccount {
+    authority: [u8; 32],
+    record_hash: [u8; 32],
+    metadata_uri: String,
+    anchored_at_slot: u64,
+    bump: u8,
+}
+
+#[tokio::test]
+async fn arkhe_mcp_uses_canonical_program_id_and_rejects_placeholder() {
+    let canonical_program_id =
+        Pubkey::from_str("85bCURXZaXqGuFG6iwAUVnjexm5FwNZwUj9odzUAJwaY").unwrap();
+    assert_eq!(canonical_program_id.to_string(), DEFAULT_SOLANA_PROGRAM_ID);
+
+    let blockhash = Hash::new_from_array([0x55; 32]);
+    let bh_str = blockhash.to_string();
+    let creator_pubkey = Pubkey::new_from_array([7u8; 32]);
+    let record_hash = [0xcd; 32];
+    let record_hash_hex = hex::encode(record_hash);
+    let metadata_uri = "https://arkhe.example/c2pa/canonical-mcp";
+    let (expected_pda, bump) = derive_work_pda(&canonical_program_id, &record_hash);
+    let expected_pda_str = expected_pda.to_string();
+
+    let mut pda_bytes = Vec::with_capacity(285);
+    pda_bytes.extend_from_slice(&anchor_account_discriminator("Work"));
+    let raw_work = TestRawWorkAccount {
+        authority: creator_pubkey.to_bytes(),
+        record_hash,
+        metadata_uri: metadata_uri.to_owned(),
+        anchored_at_slot: 612_345,
+        bump,
+    };
+    pda_bytes.extend_from_slice(&borsh::to_vec(&raw_work).unwrap());
+    pda_bytes.resize(285, 0u8);
+    let pda_b64 = base64::engine::general_purpose::STANDARD.encode(&pda_bytes);
+    let tx_sig = bs58::encode([0x77u8; 64]).into_string();
+
+    let app = Router::new().route(
+        "/",
+        post(move |Json(req): Json<Value>| {
+            let bh = bh_str.clone();
+            let expected_pda_str = expected_pda_str.clone();
+            let pda_b64 = pda_b64.clone();
+            async move {
+                match req["method"].as_str().unwrap_or("") {
+                    "getLatestBlockhash" => Json(json!({
+                        "jsonrpc": "2.0",
+                        "id": req["id"],
+                        "result": {
+                            "context": { "slot": 612_340 },
+                            "value": {
+                                "blockhash": bh,
+                                "lastValidBlockHeight": 612_490
+                            }
+                        }
+                    })),
+                    "getSignatureStatuses" => Json(json!({
+                        "jsonrpc": "2.0",
+                        "id": req["id"],
+                        "result": {
+                            "context": { "slot": 612_350 },
+                            "value": [{
+                                "slot": 612_345,
+                                "confirmations": null,
+                                "err": null,
+                                "confirmationStatus": "finalized"
+                            }]
+                        }
+                    })),
+                    "getAccountInfo" => {
+                        assert_eq!(req["params"][0], expected_pda_str);
+                        Json(json!({
+                            "jsonrpc": "2.0",
+                            "id": req["id"],
+                            "result": {
+                                "context": { "slot": 612_350 },
+                                "value": {
+                                    "data": [pda_b64, "base64"],
+                                    "executable": false,
+                                    "lamports": 2_000_000,
+                                    "owner": DEFAULT_SOLANA_PROGRAM_ID,
+                                    "rentEpoch": 0
+                                }
+                            }
+                        }))
+                    }
+                    other => panic!("unexpected RPC method: {other}"),
+                }
+            }
+        }),
+    );
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+
+    let pool = PgPoolOptions::new()
+        .max_connections(1)
+        .connect_lazy("postgres://arkhe:arkhe@127.0.0.1:5432/arkhe_unused")
+        .expect("connect_lazy must succeed without opening a socket");
+
+    let rpc_url = format!("http://{addr}");
+
+    // 1. Default fallback (solana_program_id: None) must resolve the canonical Program ID.
+    let mcp = ArkheMcp::new(
+        pool.clone(),
+        "http://127.0.0.1:8081",
+        "phase-b-settlement-v1",
+        ArkheMcpConfig {
+            solana_rpc_url: Some(rpc_url.clone()),
+            solana_program_id: None,
+            ..Default::default()
+        },
+    )
+    .expect("ArkheMcp::new must succeed with canonical DEFAULT_SOLANA_PROGRAM_ID fallback");
+
+    let prepared = mcp
+        .solana_settlement()
+        .prepare_anchor_transaction(SolanaAnchorRequest {
+            request_id: Uuid::new_v4(),
+            tenant_id: "tenant-integration".into(),
+            evidence_hash: record_hash_hex.clone(),
+            content_hash: record_hash_hex.clone(),
+            envelope_hash: None,
+            creator_wallet: creator_pubkey.to_string(),
+            metadata_uri: metadata_uri.into(),
+        })
+        .await
+        .unwrap()
+        .expect("expected prepared anchor transaction");
+
+    assert_eq!(prepared.program_id, DEFAULT_SOLANA_PROGRAM_ID);
+    assert_eq!(prepared.work_pda, expected_pda.to_string());
+
+    let raw_tx = base64::engine::general_purpose::STANDARD
+        .decode(&prepared.unsigned_tx_base64)
+        .unwrap();
+    let (_, message) = deserialize_legacy_transaction(&raw_tx).unwrap();
+    let ix_program_id = message.account_keys[usize::from(message.instructions[0].program_id_index)];
+    assert_eq!(ix_program_id, canonical_program_id);
+
+    let verified = mcp
+        .solana_settlement()
+        .verify_anchor_transaction(&tx_sig, &record_hash_hex)
+        .await
+        .unwrap();
+    assert_eq!(verified.work_pda, expected_pda.to_string());
+    assert_eq!(verified.authority, creator_pubkey.to_string());
+    assert_eq!(verified.confirmation_status, "finalized");
+
+    // 2. Whitespace-only solana_program_id also falls back to canonical DEFAULT_SOLANA_PROGRAM_ID.
+    let mcp_whitespace = ArkheMcp::new(
+        pool.clone(),
+        "http://127.0.0.1:8081",
+        "phase-b-settlement-v1",
+        ArkheMcpConfig {
+            solana_rpc_url: Some(rpc_url.clone()),
+            solana_program_id: Some("   ".into()),
+            ..Default::default()
+        },
+    )
+    .expect("whitespace-only solana_program_id should fall back to canonical program ID");
+    let verified_ws = mcp_whitespace
+        .solana_settlement()
+        .verify_anchor_transaction(&tx_sig, &record_hash_hex)
+        .await
+        .unwrap();
+    assert_eq!(verified_ws.work_pda, expected_pda.to_string());
+
+    // 3. Synthetic placeholder Program IDs must be rejected fail-closed at startup.
+    for placeholder in [
+        "ArkheVerify11111111111111111111111111111111",
+        "11111111111111111111111111111111",
+        "FakeAnchor111111111111111111111111111111111",
+    ] {
+        assert!(
+            Pubkey::from_str(placeholder).is_ok(),
+            "test fixture {placeholder} must be valid Base58 so rejection proves placeholder check"
+        );
+        let err = ArkheMcp::new(
+            pool.clone(),
+            "http://127.0.0.1:8081",
+            "phase-b-settlement-v1",
+            ArkheMcpConfig {
+                solana_rpc_url: Some(rpc_url.clone()),
+                solana_program_id: Some(placeholder.into()),
+                ..Default::default()
+            },
+        )
+        .err()
+        .unwrap_or_else(|| {
+            panic!("ArkheMcp::new must reject placeholder program ID {placeholder}")
+        });
+        assert!(
+            err.to_string().contains("ARKHE_SOLANA_PROGRAM_ID"),
+            "unexpected error for {placeholder}: {err}"
+        );
+    }
+
+    // 4. Real non-placeholder custom Program IDs (e.g. localnet/devnet solana-keygen) remain accepted.
+    let custom_program_id = Pubkey::new_from_array([0x42; 32]).to_string();
+    assert!(ArkheMcp::new(
+        pool,
+        "http://127.0.0.1:8081",
+        "phase-b-settlement-v1",
+        ArkheMcpConfig {
+            solana_rpc_url: Some(rpc_url),
+            solana_program_id: Some(custom_program_id),
+            ..Default::default()
+        },
+    )
+    .is_ok());
+
+    server.abort();
 }

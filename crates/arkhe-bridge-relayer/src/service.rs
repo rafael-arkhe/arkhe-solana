@@ -78,7 +78,7 @@ impl UnifiedBridgeRelayerService {
                     let nonce = deterministic_settlement_nonce(
                         event.source_domain,
                         event.destination_domain,
-                        event.cctp_nonce,
+                        &event.cctp_nonce,
                         &event.message_hash,
                     );
                     let _ = self
