@@ -356,6 +356,31 @@ pub fn validate_mmr_root_update(
     Ok(())
 }
 
+/// Validates authority and non-zero 32-byte BLAKE3 commitment for `set_slh_dsa_commitment`.
+///
+/// Permite atualização exclusivamente pela autoridade operacional atual (`checkpoint.authority`)
+/// ou pela `upgrade_authority` do programa BPF (contingência emergencial I-WG-06, Fase 1).
+pub fn validate_slh_dsa_commitment_update(
+    existing_authority: Pubkey,
+    upgrade_authority_address: Option<Pubkey>,
+    signer: Pubkey,
+    commitment: [u8; 32],
+) -> Result<()> {
+    require!(commitment != [0u8; 32], ArkheError::InvalidSlhDsaCommitment);
+    require_keys_neq!(
+        existing_authority,
+        Pubkey::default(),
+        ArkheError::UnauthorizedSlhDsaCommitmentAuthority
+    );
+    let is_current_authority = signer == existing_authority;
+    let is_upgrade_authority = upgrade_authority_address == Some(signer);
+    require!(
+        is_current_authority || is_upgrade_authority,
+        ArkheError::UnauthorizedSlhDsaCommitmentAuthority
+    );
+    Ok(())
+}
+
 /// Validates inputs for anchoring a deterministic `Work` provenance PDA.
 pub fn validate_anchor_record(record_hash: [u8; 32], metadata_uri: &str) -> Result<String> {
     require!(record_hash != [0u8; 32], ArkheError::InvalidRecordHash);
@@ -612,6 +637,42 @@ pub mod arkhe_verify {
             authority: signer_key,
             root,
             leaf_count,
+            slot,
+        });
+
+        Ok(())
+    }
+
+    /// Ancora o compromisso emergencial `slh_dsa_root_commitment` (32 bytes BLAKE3) no PDA
+    /// `MmrRootCheckpoint` (Fase 1 de I-WG-06).
+    ///
+    /// Restrito à autoridade atual (`checkpoint.authority`) ou à `upgrade_authority` BPF,
+    /// mantendo a instrução em 40 bytes (muito abaixo do limite de 1232 B/tx da Solana).
+    /// Não realiza verificação nativa de assinatura SLH-DSA (7856 B) nem verificação STARK
+    /// stubada; o verificador PQ-STARK on-chain fica diferido para a Fase 2.
+    pub fn set_slh_dsa_commitment(
+        ctx: Context<SetSlhDsaCommitment>,
+        commitment: [u8; 32],
+    ) -> Result<()> {
+        let checkpoint = &mut ctx.accounts.checkpoint;
+        let signer_key = ctx.accounts.signer.key();
+
+        validate_slh_dsa_commitment_update(
+            checkpoint.authority,
+            ctx.accounts.program_data.upgrade_authority_address,
+            signer_key,
+            commitment,
+        )?;
+
+        let slot = Clock::get()?.slot;
+        let previous_commitment = checkpoint.slh_dsa_root_commitment;
+        checkpoint.slh_dsa_root_commitment = commitment;
+        checkpoint.updated_at_slot = slot;
+
+        emit!(SlhDsaCommitmentUpdatedEvent {
+            signer: signer_key,
+            previous_commitment,
+            new_commitment: commitment,
             slot,
         });
 
@@ -1703,5 +1764,86 @@ mod tests {
             right_peaks: vec![],
         };
         assert!(verify_akg_mmr_v2_inclusion(&leaf, &empty_proof, &root).is_err());
+    }
+
+    #[test]
+    fn set_slh_dsa_commitment_updates_pda_and_enforces_authority() {
+        let authority = Pubkey::new_unique();
+        let upgrade_authority = Pubkey::new_unique();
+        let attacker = Pubkey::new_unique();
+        let commitment_v1 = blake3::hash(b"arkhe-slh-dsa-quorum-root-v1").to_bytes();
+        let commitment_v2 = blake3::hash(b"arkhe-slh-dsa-quorum-root-v2").to_bytes();
+
+        // Dados da instrução `set_slh_dsa_commitment` (8 B discriminador + 32 B commitment = 40 B << 1232 B/tx).
+        let ix_data = crate::instruction::SetSlhDsaCommitment {
+            commitment: commitment_v1,
+        }
+        .data();
+        assert_eq!(ix_data.len(), 40);
+        assert!(ix_data.len() < 1232);
+
+        // Checkpoint não inicializado é rejeitado.
+        assert!(validate_slh_dsa_commitment_update(
+            Pubkey::default(),
+            Some(upgrade_authority),
+            upgrade_authority,
+            commitment_v1,
+        )
+        .is_err());
+
+        // Compromisso nulo ([0u8; 32]) é rejeitado.
+        assert!(validate_slh_dsa_commitment_update(
+            authority,
+            Some(upgrade_authority),
+            authority,
+            [0u8; 32],
+        )
+        .is_err());
+
+        // Terceiro não autorizado é rejeitado.
+        assert!(validate_slh_dsa_commitment_update(
+            authority,
+            Some(upgrade_authority),
+            attacker,
+            commitment_v1,
+        )
+        .is_err());
+
+        // Autoridade operacional atual é aceita e atualiza o campo no PDA.
+        assert!(validate_slh_dsa_commitment_update(
+            authority,
+            Some(upgrade_authority),
+            authority,
+            commitment_v1,
+        )
+        .is_ok());
+
+        // `upgrade_authority` BPF também é aceita para rotação emergencial.
+        assert!(validate_slh_dsa_commitment_update(
+            authority,
+            Some(upgrade_authority),
+            upgrade_authority,
+            commitment_v2,
+        )
+        .is_ok());
+
+        // Round-trip de serialização do PDA `MmrRootCheckpoint` preserva `slh_dsa_root_commitment`.
+        let (_, bump) = Pubkey::find_program_address(&[MMR_ROOT_SEED], &crate::ID);
+        let mut checkpoint = MmrRootCheckpoint {
+            authority,
+            root: [0x11u8; 32],
+            leaf_count: 1,
+            updated_at_slot: 100,
+            bump,
+            pending_authority: Pubkey::default(),
+            slh_dsa_root_commitment: [0u8; 32],
+        };
+        checkpoint.slh_dsa_root_commitment = commitment_v1;
+        let mut buf = Vec::new();
+        checkpoint.try_serialize(&mut buf).unwrap();
+        assert_eq!(buf.len(), 8 + MmrRootCheckpoint::INIT_SPACE);
+        let mut slice: &[u8] = &buf;
+        let decoded = MmrRootCheckpoint::try_deserialize(&mut slice).unwrap();
+        assert_eq!(decoded.slh_dsa_root_commitment, commitment_v1);
     }
 }
