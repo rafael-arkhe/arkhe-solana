@@ -202,7 +202,7 @@
 
 [data-slot="theme-toggle"] > button[aria-pressed="true"] {
   background-color: var(--arkhe-surface-lowest);
-  border-color: var(--border-strong);
+  border-color: var(--border-control-strong);
   color: var(--arkhe-on-surface);
   font-weight: 600;
   box-shadow: var(--arkhe-shadow-sm);
