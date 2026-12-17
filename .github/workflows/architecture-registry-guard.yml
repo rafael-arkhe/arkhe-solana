@@ -15,7 +15,7 @@ concurrency:
 jobs:
   canonical-registry-guard:
     name: Validar registro arquitetural canônico, Foundry e AST Solidity
-    uses: rafael-arkhe/arkhe-chain/.github/workflows/reusable-architecture-guard.yml@3c125cf238c481f6b0c05ab1c32b045812c0e96d # centralize-solidity-registry-workflows
+    uses: rafael-arkhe/arkhe-chain/.github/workflows/reusable-architecture-guard.yml@27f7514cfd9caa70db5b0aff341ac5e82697c9b5 # migrate-solidity-isolate-anchor-main
     with:
       repo: rafael-arkhe/arkhe-solana
-      registry_ref: 3c125cf238c481f6b0c05ab1c32b045812c0e96d
+      registry_ref: 27f7514cfd9caa70db5b0aff341ac5e82697c9b5
