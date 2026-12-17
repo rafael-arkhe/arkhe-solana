@@ -24,6 +24,43 @@ const VAA_BODY_HEADER_LEN: usize = 51;
 /// - `[192..224]`: `clientNonce` (`bytes32`)
 pub const ARKHE_NTT_PAYLOAD_V1_LEN: usize = 224;
 
+/// Official Wormhole NTT `TransceiverMessage` prefix (`0x9945ff10`).
+pub const WH_TRANSCEIVER_PAYLOAD_PREFIX: [u8; 4] = [0x99, 0x45, 0xff, 0x10];
+
+/// Official Wormhole NTT `NativeTokenTransfer` payload prefix (`0x994e5454`).
+pub const NATIVE_TOKEN_TRANSFER_PREFIX: [u8; 4] = [0x99, 0x4e, 0x54, 0x54];
+
+/// Default decimals used when encoding ARKHE minor units into `NativeTokenTransfer.trimmed_decimals`.
+pub const DEFAULT_NTT_TRIMMED_DECIMALS: u8 = 9;
+
+/// Official Wormhole NTT `TransceiverMessage` (`0x9945ff10`) wire envelope.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TransceiverMessage {
+    pub source_ntt_manager_address: [u8; 32],
+    pub recipient_ntt_manager_address: [u8; 32],
+    pub ntt_manager_payload: Vec<u8>,
+    pub transceiver_payload: Vec<u8>,
+}
+
+/// Official Wormhole NTT `NttManagerMessage` wire envelope.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NttManagerMessage {
+    pub id: [u8; 32],
+    pub sender: [u8; 32],
+    pub payload: Vec<u8>,
+}
+
+/// Official Wormhole NTT v2 `NativeTokenTransfer` (`0x994e5454`) carrying `additional_payload`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NativeTokenTransfer {
+    pub trimmed_decimals: u8,
+    pub trimmed_amount: u64,
+    pub source_token: [u8; 32],
+    pub to: [u8; 32],
+    pub to_chain: u16,
+    pub additional_payload: Vec<u8>,
+}
+
 /// Computes `keccak256("ARKHE_NTT_PAYLOAD_V1")` matching `ArkheRoyaltyGateway.ARKHE_NTT_PAYLOAD_V1_TAG`.
 pub fn arkhe_ntt_payload_v1_tag() -> [u8; 32] {
     let digest = Keccak256::digest(b"ARKHE_NTT_PAYLOAD_V1");
