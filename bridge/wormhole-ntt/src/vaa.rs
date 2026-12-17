@@ -448,8 +448,7 @@ pub async fn parse_and_verify_vaa_async_at(
     ) {
         Ok(verified) => Ok(verified),
         Err(
-            WormholeNttError::InvalidSignature { .. }
-            | WormholeNttError::ExpiredGuardianSet { .. },
+            WormholeNttError::InvalidSignature { .. } | WormholeNttError::ExpiredGuardianSet { .. },
         ) => {
             let refreshed = guardian_sets
                 .refresh_guardian_set(guardian_set_index)
@@ -669,10 +668,7 @@ pub struct VaaEnvelopeParams {
     pub consistency_level: u8,
 }
 
-fn encode_vaa_body_from_bytes(
-    params: &VaaEnvelopeParams,
-    payload_bytes: &[u8],
-) -> Vec<u8> {
+fn encode_vaa_body_from_bytes(params: &VaaEnvelopeParams, payload_bytes: &[u8]) -> Vec<u8> {
     let mut body = Vec::with_capacity(VAA_BODY_HEADER_LEN + payload_bytes.len());
     body.extend_from_slice(&params.timestamp.to_be_bytes());
     body.extend_from_slice(&params.nonce.to_be_bytes());
@@ -841,24 +837,13 @@ mod tests {
         let raw_vaa = sign_vaa(&test_params(3), &test_payload(), &signers).unwrap();
 
         // At now_unix < expiration_time, verification succeeds
-        parse_and_verify_vaa_at(
-            &raw_vaa,
-            2,
-            &trusted_emitters(),
-            &provider,
-            1_700_000_099,
-        )
-        .expect("non-expired guardian set must succeed");
+        parse_and_verify_vaa_at(&raw_vaa, 2, &trusted_emitters(), &provider, 1_700_000_099)
+            .expect("non-expired guardian set must succeed");
 
         // At now_unix >= expiration_time, verification fails closed with ExpiredGuardianSet
-        let err = parse_and_verify_vaa_at(
-            &raw_vaa,
-            2,
-            &trusted_emitters(),
-            &provider,
-            1_700_000_100,
-        )
-        .unwrap_err();
+        let err =
+            parse_and_verify_vaa_at(&raw_vaa, 2, &trusted_emitters(), &provider, 1_700_000_100)
+                .unwrap_err();
         assert!(matches!(
             err,
             WormholeNttError::ExpiredGuardianSet {

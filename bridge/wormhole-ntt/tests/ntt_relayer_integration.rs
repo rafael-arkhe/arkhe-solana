@@ -205,14 +205,8 @@ fn parse_and_verify_vaa_enforces_double_keccak_and_secp256k1_guardians() {
     let mut expired_set = deterministic_guardian_keys(19).1;
     expired_set.expiration_time = Some(1_700_000_000);
     let expired_provider = StaticGuardianSetProvider::new([expired_set]);
-    let err = parse_and_verify_vaa_at(
-        &valid_vaa,
-        13,
-        &trusted,
-        &expired_provider,
-        1_700_000_000,
-    )
-    .unwrap_err();
+    let err = parse_and_verify_vaa_at(&valid_vaa, 13, &trusted, &expired_provider, 1_700_000_000)
+        .unwrap_err();
     assert!(matches!(
         err,
         WormholeNttError::ExpiredGuardianSet {
