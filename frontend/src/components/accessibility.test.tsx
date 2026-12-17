@@ -111,9 +111,9 @@ type ThemeMode = 'dark' | 'light';
 
 function extractLightCssVars(tokensCss: string): Record<string, string> {
   const vars: Record<string, string> = {};
-  const rootMatch = tokensCss.match(/:root\s*\{([^}]*)\}/);
-  if (rootMatch) {
-    for (const [, name, value] of rootMatch[1].matchAll(/(--[a-z0-9-]+)\s*:\s*([^;]+);/g)) {
+  const rootBlocks = tokensCss.matchAll(/:root\s*\{([^}]*)\}/g);
+  for (const block of rootBlocks) {
+    for (const [, name, value] of block[1].matchAll(/(--[a-z0-9-]+)\s*:\s*([^;]+);/g)) {
       vars[name] = value.trim();
     }
   }
@@ -322,6 +322,36 @@ describe('WCAG 2.2 border token, text contrast, and focus indicator contrast', (
       expect(contrastRatio(buttonHoverBorder!, buttonHoverBg!)).toBeGreaterThanOrEqual(3);
     },
   );
+
+  it('meets >= 3:1 border contrast for pressed theme-toggle buttons', () => {
+    const containerMatch = indexCssRaw.match(/\[data-slot="theme-toggle"\]\s*\{[^}]*\}/);
+    const pressedMatch = indexCssRaw.match(
+      /\[data-slot="theme-toggle"\]\s*>\s*button\[aria-pressed="true"\]\s*\{[^}]*\}/,
+    );
+
+    expect(containerMatch?.[0]).toBeTruthy();
+    expect(pressedMatch?.[0]).toBeTruthy();
+    expect(pressedMatch![0]).not.toContain('var(--border-strong)');
+
+    const containerBgRaw = containerMatch![0].match(/background-color:\s*([^;!]+)/)?.[1]?.trim();
+    const pressedBorderRaw = pressedMatch![0].match(/border-color:\s*([^;!]+)/)?.[1]?.trim();
+
+    expect(containerBgRaw).toBeTruthy();
+    expect(pressedBorderRaw).toBeTruthy();
+
+    for (const theme of ['dark', 'light'] as const) {
+      const vars = themeVars[theme];
+      const containerBgHex = resolveCssColor(containerBgRaw!, vars);
+      const pressedBorderHex = resolveCssColor(pressedBorderRaw!, vars);
+
+      expect(containerBgHex).toMatch(/^#[0-9a-fA-F]{6}$/);
+      expect(pressedBorderHex).toMatch(/^#[0-9a-fA-F]{6}$/);
+      expect(
+        contrastRatio(pressedBorderHex, containerBgHex),
+        `Expected pressed theme-toggle border (${pressedBorderHex}) on ${containerBgHex} in ${theme} >= 3:1`,
+      ).toBeGreaterThanOrEqual(3);
+    }
+  });
 });
 
 describe('Accessible shared primitives', () => {

@@ -27,7 +27,7 @@ pub use hash::{aggregate_hash, compute_source_hashes};
 pub use pqc::{
     compute_slh_dsa_root_commitment, encode_akg_cbor_v1, verify_attestation_pqc,
     verify_mldsa65_strict, verify_slh_dsa_128s_strict, Fips205Context, SlhDsa128sPublicKey,
-    SlhDsa128sVerifier, MLDSA65_PK_LEN, MLDSA65_SIG_LEN, SLH_DSA_128S_PK_LEN, SLH_DSA_128S_SIG_LEN,
-    SLH_DSA_ROOT_COMMITMENT_DOMAIN,
+    SlhDsa128sVerifier, FIPS205_CTX_CONTINGENCY_V1, MLDSA65_PK_LEN, MLDSA65_SIG_LEN,
+    SLH_DSA_128S_PK_LEN, SLH_DSA_128S_SIG_LEN, SLH_DSA_ROOT_COMMITMENT_DOMAIN,
 };
 pub use types::{Claim, ClaimStatus, DualHash, Freshness, GateDecision};
