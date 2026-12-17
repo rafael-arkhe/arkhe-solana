@@ -47,6 +47,11 @@ export default function ProvenanceWormgraph() {
 
   const expectedRootHex = expectedRootOverride ?? mmrCheckpoint?.rootHex ?? '';
 
+  const clearVerificationState = () => {
+    setVerificationResult(null);
+    setVerifyError(null);
+  };
+
   const lookupWork = async (query: string) => {
     const trimmed = query.trim();
     if (!trimmed) return;
@@ -62,6 +67,7 @@ export default function ProvenanceWormgraph() {
       if (localMatch) {
         setSelectedWork(localMatch);
         setRecordHashHex(localMatch.recordHashHex);
+        clearVerificationState();
         return;
       }
 
@@ -85,6 +91,7 @@ export default function ProvenanceWormgraph() {
 
       setSelectedWork(record);
       setRecordHashHex(record.recordHashHex);
+      clearVerificationState();
     } catch (err) {
       setSelectedWork(null);
       setSearchError(formatSolanaError(err));
@@ -97,10 +104,18 @@ export default function ProvenanceWormgraph() {
     const param = searchParams.get('sig') ?? searchParams.get('pda');
     if (!param) return;
 
+    const trimmed = param.trim();
+    setLookupInput(param);
+    setVerificationResult(null);
+    setVerifyError(null);
+    if (!trimmed) return;
+
     let cancelled = false;
+    setIsSearching(true);
+    setSearchError(null);
+
     const run = async () => {
       try {
-        const trimmed = param.trim();
         const normalizedHex = trimmed.replace(/^0x/i, '').toLowerCase();
         const localMatch = works.find(
           (w) => w.signature === trimmed || w.recordHashHex === normalizedHex,
@@ -138,6 +153,10 @@ export default function ProvenanceWormgraph() {
         if (!cancelled) {
           setSelectedWork(null);
           setSearchError(formatSolanaError(err));
+        }
+      } finally {
+        if (!cancelled) {
+          setIsSearching(false);
         }
       }
     };
@@ -317,6 +336,7 @@ export default function ProvenanceWormgraph() {
                     setSelectedWork(w);
                     setRecordHashHex(w.recordHashHex);
                     setSearchError(null);
+                    clearVerificationState();
                   }}
                   className="px-2.5 py-1 rounded-md bg-surface-container border border-outline-interactive hover:border-tertiary text-xs font-code-sm text-on-surface transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-tertiary focus-visible:ring-offset-2 focus-visible:ring-offset-surface-container-low"
                 >
@@ -398,7 +418,10 @@ export default function ProvenanceWormgraph() {
               id="verify-hash"
               type="text"
               value={recordHashHex}
-              onChange={(e) => setRecordHashHex(e.target.value)}
+              onChange={(e) => {
+                setRecordHashHex(e.target.value);
+                clearVerificationState();
+              }}
               placeholder="e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
               className={getFormControlClassName('primary', 'w-full px-3.5 py-2 font-code-sm')}
             />
@@ -411,7 +434,10 @@ export default function ProvenanceWormgraph() {
               mmrCheckpoint ? (
                 <button
                   type="button"
-                  onClick={() => setExpectedRootOverride(null)}
+                  onClick={() => {
+                    setExpectedRootOverride(null);
+                    clearVerificationState();
+                  }}
                   className="text-[11px] text-tertiary hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-tertiary rounded"
                 >
                   {t('wormgraph.verifyUseCheckpointRoot')}
@@ -423,7 +449,10 @@ export default function ProvenanceWormgraph() {
               id="verify-root"
               type="text"
               value={expectedRootHex}
-              onChange={(e) => setExpectedRootOverride(e.target.value)}
+              onChange={(e) => {
+                setExpectedRootOverride(e.target.value);
+                clearVerificationState();
+              }}
               placeholder="Raiz MMR BLAKE3 de 64 caracteres hexadecimais..."
               className={getFormControlClassName('primary', 'w-full px-3.5 py-2 font-code-sm')}
             />
@@ -434,7 +463,10 @@ export default function ProvenanceWormgraph() {
               id="verify-proof"
               rows={4}
               value={proofInput}
-              onChange={(e) => setProofInput(e.target.value)}
+              onChange={(e) => {
+                setProofInput(e.target.value);
+                clearVerificationState();
+              }}
               placeholder='{"profile":"AKG-MMR-v2","leaf_index":0,"total_leaves":1,"hashes":[],"directions":[]}'
               className={getFormControlClassName('primary', 'w-full px-3.5 py-2 font-code-sm')}
             />

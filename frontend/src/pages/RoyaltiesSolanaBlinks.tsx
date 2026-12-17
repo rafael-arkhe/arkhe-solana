@@ -179,6 +179,7 @@ export default function RoyaltiesSolanaBlinks() {
 
   const applyVoucherJson = (rawJson: string, sourceFileName?: string) => {
     setFormError(null);
+    setLastSig(null);
     const parsed = parseSettlementVoucherJson(rawJson);
     if (!parsed.ok) {
       setVoucherParseError(parsed.error);
@@ -283,6 +284,7 @@ export default function RoyaltiesSolanaBlinks() {
     setFormError(null);
     if (targetStep === currentStep) return;
     if (targetStep < currentStep) {
+      setLastSig(null);
       setCurrentStep(targetStep);
       return;
     }
@@ -625,10 +627,9 @@ export default function RoyaltiesSolanaBlinks() {
                           type="button"
                           onClick={() => {
                             setRecordHashInput(w.recordHashHex);
-                            if (!recipientInput) {
-                              setRecipientInput(w.authority);
-                            }
+                            setRecipientInput(w.authority);
                             setFormError(null);
+                            setLastSig(null);
                           }}
                           className={`px-2.5 py-1.5 rounded-lg border text-xs transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-tertiary focus-visible:ring-offset-2 focus-visible:ring-offset-surface-container-low ${
                             recordHashInput.replace(/^0x/i, '').toLowerCase() === w.recordHashHex
@@ -648,7 +649,10 @@ export default function RoyaltiesSolanaBlinks() {
                     id="royalty-record-hash"
                     type="text"
                     value={recordHashInput}
-                    onChange={(e) => setRecordHashInput(e.target.value)}
+                    onChange={(e) => {
+                      setRecordHashInput(e.target.value);
+                      setLastSig(null);
+                    }}
                     placeholder="e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
                     className={getFormControlClassName(
                       'primary',
@@ -667,7 +671,10 @@ export default function RoyaltiesSolanaBlinks() {
                       id="royalty-recipient"
                       type="text"
                       value={recipientInput}
-                      onChange={(e) => setRecipientInput(e.target.value)}
+                      onChange={(e) => {
+                        setRecipientInput(e.target.value);
+                        setLastSig(null);
+                      }}
                       placeholder={t('royalties.recipientPlaceholder')}
                       className={getFormControlClassName(
                         'primary',
@@ -683,7 +690,10 @@ export default function RoyaltiesSolanaBlinks() {
                       min="0.000001"
                       step="0.001"
                       value={amountSol}
-                      onChange={(e) => setAmountSol(e.target.value)}
+                      onChange={(e) => {
+                        setAmountSol(e.target.value);
+                        setLastSig(null);
+                      }}
                       className={getFormControlClassName(
                         'primary',
                         'w-full px-3.5 py-2.5 font-code-sm tabular-nums',
@@ -842,6 +852,7 @@ export default function RoyaltiesSolanaBlinks() {
                             onChange={(e) => {
                               setAuthorityTouched(true);
                               setVoucherParseError(null);
+                              setLastSig(null);
                               setVoucherAuthorityInput(e.target.value);
                             }}
                             placeholder={t('royalties.manualAuthorityPlaceholder')}
@@ -863,6 +874,7 @@ export default function RoyaltiesSolanaBlinks() {
                             value={expirySlotInput}
                             onChange={(e) => {
                               setVoucherParseError(null);
+                              setLastSig(null);
                               setExpirySlotInput(e.target.value);
                             }}
                             placeholder="295000000"
@@ -884,6 +896,7 @@ export default function RoyaltiesSolanaBlinks() {
                           value={settlementIdInput}
                           onChange={(e) => {
                             setVoucherParseError(null);
+                            setLastSig(null);
                             setSettlementIdInput(e.target.value);
                           }}
                           placeholder="0123456789abcdef..."
@@ -901,6 +914,7 @@ export default function RoyaltiesSolanaBlinks() {
                           value={voucherSignatureInput}
                           onChange={(e) => {
                             setVoucherParseError(null);
+                            setLastSig(null);
                             setVoucherSignatureInput(e.target.value);
                           }}
                           placeholder="Assinatura Ed25519 de 64 bytes em hexadecimal..."
@@ -1093,6 +1107,7 @@ export default function RoyaltiesSolanaBlinks() {
                     type="button"
                     onClick={() => {
                       setFormError(null);
+                      setLastSig(null);
                       setCurrentStep(2);
                     }}
                     className="px-4 py-2 rounded-lg border border-outline-interactive hover:border-outline bg-transparent hover:bg-surface-container text-xs sm:text-sm font-medium text-on-surface transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-tertiary"

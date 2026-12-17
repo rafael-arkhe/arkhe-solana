@@ -1,13 +1,13 @@
-import { AlertTriangle, ArrowLeft, CheckCircle2, Cpu } from 'lucide-react';
+import { AlertTriangle, ArrowLeft, CheckCircle2, Cpu, Loader2 } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { StatusBanner } from '../../components/StatusBanner';
 import { WorkspaceLink } from '../../components/WorkspaceLink';
-import { detectBackend } from '../../gpu/backend';
+import { type BackendStatus, detectBackend } from '../../gpu/backend';
 import { disposeWebGPUHasher } from '../../gpu/hash';
 import HashBenchmarkUI from '../components/HashBenchmarkUI';
 
 export default function WebGPUBenchmarkPage() {
-  const [backend, setBackend] = useState<string>('detectando...');
+  const [backend, setBackend] = useState<BackendStatus>('detecting');
 
   useEffect(() => {
     let isMounted = true;
@@ -59,9 +59,16 @@ export default function WebGPUBenchmarkPage() {
           </h2>
           <p className="text-sm text-on-surface-variant">
             Backend detectado:{' '}
-            <strong className="font-code-sm text-tertiary uppercase">{backend}</strong>
+            <strong className="font-code-sm text-tertiary uppercase">
+              {backend === 'detecting' ? 'detectando...' : backend}
+            </strong>
           </p>
-          {backend === 'webgpu' ? (
+          {backend === 'detecting' ? (
+            <p className="text-xs text-on-surface-variant flex items-center gap-1.5 pt-0.5">
+              <Loader2 className="w-4 h-4 animate-spin shrink-0" aria-hidden="true" />
+              <span>Detectando acelerador local (WebGPU / WebAssembly)...</span>
+            </p>
+          ) : backend === 'webgpu' ? (
             <p className="text-xs text-secondary-fixed flex items-center gap-1.5 pt-0.5">
               <CheckCircle2 className="w-4 h-4 shrink-0" aria-hidden="true" />
               <span>WebGPU totalmente suportado neste dispositivo.</span>
