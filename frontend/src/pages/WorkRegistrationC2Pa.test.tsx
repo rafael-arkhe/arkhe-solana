@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-import { cleanup, render, screen, waitFor } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { hash as blake3WasmHash } from 'blake3-wasm-rs';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -160,5 +160,82 @@ describe('WorkRegistrationC2Pa BLAKE3 consumer seam', () => {
 
     expect(screen.queryByText(`0x${zeroHex}`)).toBeNull();
     expect(screen.queryByText(/BLAKE3 calculado/i)).toBeNull();
+  });
+
+  it('clears lastSignature when running runHash again or editing metadataUri', async () => {
+    const user = userEvent.setup();
+    render(<WorkRegistrationC2Pa />);
+
+    // Hash payload and submit in Demo mode so green lastSignature banner renders
+    const textInput = screen.getByLabelText(/calcule o resumo diretamente/i);
+    await user.type(textInput, 'obra-inicial');
+    await user.click(screen.getByRole('button', { name: /Calcular BLAKE3/i }));
+    await waitFor(() => {
+      expect(screen.getByText(/BLAKE3 calculado/i)).toBeTruthy();
+    });
+
+    const uriInput = screen.getByLabelText(/URI de Metadados/i);
+    await user.type(uriInput, 'ipfs://obra-inicial');
+    await user.click(screen.getByRole('button', { name: /Registrar Obra Localmente/i }));
+    expect(screen.getByText('demo-sig')).toBeTruthy();
+
+    // Editing metadataUri must clear the stale green lastSignature banner
+    await user.type(uriInput, '-v2');
+    expect(screen.queryByText('demo-sig')).toBeNull();
+
+    // Re-submit to restore lastSignature, then runHash again -> must clear lastSignature
+    await user.click(screen.getByRole('button', { name: /Registrar Obra Localmente/i }));
+    expect(screen.getByText('demo-sig')).toBeTruthy();
+
+    await user.type(textInput, '-atualizada');
+    await user.click(screen.getByRole('button', { name: /Calcular BLAKE3/i }));
+    await waitFor(() => {
+      expect(screen.queryByText('demo-sig')).toBeNull();
+    });
+  });
+
+  it('catches file.arrayBuffer() errors in handleFileChange into hashError and resets file input value', async () => {
+    render(<WorkRegistrationC2Pa />);
+
+    const fileInput = document.getElementById('c2pa-file-upload') as HTMLInputElement;
+    expect(fileInput).toBeTruthy();
+
+    // 1. Failing file read -> reports error in role="alert" and resets input.value
+    const brokenFile = new File(['conteudo'], 'corrompido.bin', {
+      type: 'application/octet-stream',
+    });
+    Object.defineProperty(brokenFile, 'arrayBuffer', {
+      value: vi.fn().mockRejectedValue(new Error('Falha de leitura de disco')),
+    });
+
+    let currentValue = 'C:\\fakepath\\corrompido.bin';
+    Object.defineProperty(fileInput, 'value', {
+      configurable: true,
+      get: () => currentValue,
+      set: (v: string) => {
+        currentValue = v;
+      },
+    });
+
+    fireEvent.change(fileInput, { target: { files: [brokenFile] } });
+
+    await waitFor(() => {
+      expect(screen.getByRole('alert').textContent).toContain('Falha de leitura de disco');
+    });
+    expect(fileInput.value).toBe('');
+
+    // 2. Successful file read -> hashes file and resets input.value in finally
+    const validFile = new File(['abc'], 'obra.txt', { type: 'text/plain' });
+    Object.defineProperty(validFile, 'arrayBuffer', {
+      value: vi.fn().mockResolvedValue(new TextEncoder().encode('abc').buffer),
+    });
+    currentValue = 'C:\\fakepath\\obra.txt';
+
+    fireEvent.change(fileInput, { target: { files: [validFile] } });
+
+    await waitFor(() => {
+      expect(screen.getByText(/Selecionado: obra\.txt/i)).toBeTruthy();
+    });
+    expect(fileInput.value).toBe('');
   });
 });

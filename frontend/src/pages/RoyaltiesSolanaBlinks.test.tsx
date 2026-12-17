@@ -309,4 +309,75 @@ describe('RoyaltiesSolanaBlinks guided 3-step settlement stepper', () => {
     expect(unverifiedRow?.className).toContain('text-solana-warning');
     expect(unverifiedRow?.className).not.toContain('text-amber-300');
   });
+
+  it('updates recipientInput when switching between two works via quick-select buttons', async () => {
+    const SECOND_RECIPIENT = new PublicKey(new Uint8Array(32).fill(8)).toBase58();
+    const SECOND_HASH = 'd4'.repeat(32);
+    const originalWorks = mockWorkspaceState.works;
+    mockWorkspaceState.works = [
+      ...originalWorks,
+      {
+        signature: 'sig-work-2',
+        slot: 532_876_010,
+        blockTime: 1_765_463_590,
+        version: 'arkhe-memo-v1' as const,
+        authority: SECOND_RECIPIENT,
+        recordHash: new Uint8Array(32).fill(0xd4),
+        recordHashHex: SECOND_HASH,
+        metadataUri: 'ipfs://obra-teste-2',
+        title: 'Partitura Quântica #027',
+      },
+    ];
+
+    try {
+      const user = userEvent.setup();
+      render(<RoyaltiesSolanaBlinks />);
+
+      const recipientInput = screen.getByLabelText(/Destinatário do Royalty/i) as HTMLInputElement;
+      const recordHashInput = screen.getByLabelText(/Identificador da Obra/i) as HTMLInputElement;
+
+      await user.click(screen.getByRole('button', { name: 'Sinfonia Criptográfica #014' }));
+      expect(recordHashInput.value).toBe(RECORD_HASH);
+      expect(recipientInput.value).toBe(RECIPIENT_KEY);
+
+      await user.click(screen.getByRole('button', { name: 'Partitura Quântica #027' }));
+      expect(recordHashInput.value).toBe(SECOND_HASH);
+      expect(recipientInput.value).toBe(SECOND_RECIPIENT);
+    } finally {
+      mockWorkspaceState.works = originalWorks;
+    }
+  });
+
+  it('clears lastSig when navigating back from Step 3 or editing Step 1/Step 2 inputs', async () => {
+    mockWorkspaceState.mode = 'demo';
+    mockSettleDemoRoyalty.mockReturnValue({ signature: 'demo-royalty-sig-1' });
+
+    const user = userEvent.setup();
+    render(<RoyaltiesSolanaBlinks />);
+
+    // Complete a Demo settlement on Step 3 so the green confirmation banner is visible
+    await user.click(screen.getByRole('button', { name: 'Sinfonia Criptográfica #014' }));
+    await user.click(screen.getByRole('button', { name: 'Continuar para Voucher' }));
+    await user.click(screen.getByRole('button', { name: 'Continuar para Revisão' }));
+    await user.click(screen.getByRole('button', { name: 'Simular Liquidação Local (Demo)' }));
+    expect(screen.getByText('demo-royalty-sig-1')).toBeTruthy();
+
+    // Navigate back from Step 3 -> Step 2 -> Step 3: stale banner must be cleared
+    await user.click(screen.getByRole('button', { name: 'Voltar' }));
+    await user.click(screen.getByRole('button', { name: 'Continuar para Revisão' }));
+    expect(screen.queryByText('demo-royalty-sig-1')).toBeNull();
+
+    // Submit again, then jump to Step 1, edit amountSol, and return to Step 3
+    mockSettleDemoRoyalty.mockReturnValue({ signature: 'demo-royalty-sig-2' });
+    await user.click(screen.getByRole('button', { name: 'Simular Liquidação Local (Demo)' }));
+    expect(screen.getByText('demo-royalty-sig-2')).toBeTruthy();
+
+    await user.click(screen.getByRole('button', { name: /1\. Obra e Valor/i }));
+    const amountInput = screen.getByLabelText('Valor (SOL)');
+    await user.clear(amountInput);
+    await user.type(amountInput, '0.15');
+    await user.click(screen.getByRole('button', { name: 'Continuar para Voucher' }));
+    await user.click(screen.getByRole('button', { name: 'Continuar para Revisão' }));
+    expect(screen.queryByText('demo-royalty-sig-2')).toBeNull();
+  });
 });

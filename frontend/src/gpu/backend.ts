@@ -1,4 +1,5 @@
 export type BackendType = 'webgpu' | 'wasm' | 'js';
+export type BackendStatus = 'detecting' | BackendType;
 
 let cachedBackend: BackendType | null = null;
 let cachedAdapter: GPUAdapter | null = null;
