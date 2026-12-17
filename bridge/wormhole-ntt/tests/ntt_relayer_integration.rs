@@ -560,3 +560,51 @@ async fn solana_rpc_ntt_port_submits_signed_tx_and_confirms() {
 
     server.abort();
 }
+
+#[tokio::test]
+async fn relayer_preserves_verified_urn_work_id_on_settled_receipt() {
+    let (keys, guardian_set) = deterministic_guardian_keys(4);
+    let provider = Arc::new(StaticGuardianSetProvider::new([guardian_set]));
+
+    let mut trusted = HashMap::new();
+    trusted.insert(WormholeChainId::Ethereum.id(), hex::encode(emitter_bytes()));
+
+    let solana = Arc::new(MockSolanaNtt::default());
+    let store = Arc::new(InMemoryVaaStore::default());
+    let relayer = WormholeNttRelayer::new(solana.clone(), store, provider, trusted, 3)
+        .with_settlement_enabled(true);
+
+    let urn_work_id = "arkhe:work:unified-e2e-001";
+    let payload = NttRoyaltyPayload {
+        work_id: urn_work_id.to_owned(),
+        provenance_hash: "d".repeat(64),
+        amount_minor_units: 5_000_000_000,
+        recipient: "So11111111111111111111111111111111111111112".to_owned(),
+        mode: NttMode::Burning,
+    };
+    let params = VaaEnvelopeParams {
+        guardian_set_index: 4,
+        signature_count: 3,
+        timestamp: 1_700_000_000,
+        nonce: 7,
+        emitter_chain: WormholeChainId::Ethereum.id(),
+        emitter_address_32: emitter_bytes(),
+        sequence: 101,
+        consistency_level: 15,
+    };
+    let signers: Vec<(u8, &SigningKey)> = keys
+        .iter()
+        .take(3)
+        .enumerate()
+        .map(|(idx, sk)| (idx as u8, sk))
+        .collect();
+    let vaa = sign_vaa(&params, &payload, &signers).unwrap();
+
+    let receipt = relayer
+        .relay_vaa(&vaa, urn_work_id, &payload.provenance_hash)
+        .await
+        .expect("verified URN work_id VAA must settle when settlement is enabled");
+    assert_eq!(receipt.work_id, urn_work_id);
+    assert_eq!(receipt.provenance_hash, payload.provenance_hash);
+    assert_eq!(solana.calls.load(Ordering::SeqCst), 1);
+}
