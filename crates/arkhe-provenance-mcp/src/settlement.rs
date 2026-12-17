@@ -1067,6 +1067,30 @@ impl std::fmt::Debug for RpcSolanaSettlement {
     }
 }
 
+/// Validates an `ARKHE_SOLANA_PROGRAM_ID` value fail-closed.
+///
+/// Rejects empty strings, invalid Base58 public keys, the native System Program
+/// (`11111111111111111111111111111111`), and synthetic placeholder addresses
+/// containing long repetitive `1` sequences (such as
+/// `ArkheVerify11111111111111111111111111111111`).
+pub fn validate_solana_program_id(raw: &str) -> Result<Pubkey, SettlementError> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err(SettlementError::InvalidConfig(
+            "ARKHE_SOLANA_PROGRAM_ID must not be empty".into(),
+        ));
+    }
+    let pubkey = Pubkey::from_str(trimmed).map_err(|e| {
+        SettlementError::InvalidConfig(format!("invalid ARKHE_SOLANA_PROGRAM_ID: {e}"))
+    })?;
+    if pubkey == system_program::ID || trimmed.contains("11111111") {
+        return Err(SettlementError::InvalidConfig(format!(
+            "ARKHE_SOLANA_PROGRAM_ID must not be a placeholder or system program address: {trimmed}"
+        )));
+    }
+    Ok(pubkey)
+}
+
 impl RpcSolanaSettlement {
     pub fn new(
         rpc_url: impl Into<String>,
@@ -1088,14 +1112,7 @@ impl RpcSolanaSettlement {
                 "ARKHE_SOLANA_RPC_URL must not be empty".into(),
             ));
         }
-        if program_id_raw.trim().is_empty() {
-            return Err(SettlementError::InvalidConfig(
-                "ARKHE_SOLANA_PROGRAM_ID must not be empty".into(),
-            ));
-        }
-        let program_id = Pubkey::from_str(program_id_raw.trim()).map_err(|e| {
-            SettlementError::InvalidConfig(format!("invalid ARKHE_SOLANA_PROGRAM_ID: {e}"))
-        })?;
+        let program_id = validate_solana_program_id(&program_id_raw)?;
         let client = Client::builder()
             .timeout(Duration::from_secs(15))
             .build()
@@ -2602,7 +2619,33 @@ mod tests {
             DEFAULT_SOLANA_PROGRAM_ID,
             "85bCURXZaXqGuFG6iwAUVnjexm5FwNZwUj9odzUAJwaY"
         );
-        assert!(Pubkey::from_str(DEFAULT_SOLANA_PROGRAM_ID).is_ok());
+        assert!(validate_solana_program_id(DEFAULT_SOLANA_PROGRAM_ID).is_ok());
+    }
+
+    #[test]
+    fn validate_solana_program_id_rejects_placeholders_and_accepts_real_keys() {
+        assert_eq!(
+            validate_solana_program_id(DEFAULT_SOLANA_PROGRAM_ID).unwrap(),
+            Pubkey::from_str("85bCURXZaXqGuFG6iwAUVnjexm5FwNZwUj9odzUAJwaY").unwrap()
+        );
+
+        let custom_key = Pubkey::new_from_array([0x42; 32]).to_string();
+        assert!(validate_solana_program_id(&custom_key).is_ok());
+
+        for invalid in [
+            "",
+            "   ",
+            "not-base58-!!!",
+            "ArkheVerify11111111111111111111111111111111",
+            "11111111111111111111111111111111",
+            "FakeAnchor111111111111111111111111111111111",
+        ] {
+            let err = validate_solana_program_id(invalid).unwrap_err();
+            assert!(
+                matches!(err, SettlementError::InvalidConfig(_)),
+                "expected InvalidConfig for {invalid:?}, got {err:?}"
+            );
+        }
     }
 
     #[tokio::test]
