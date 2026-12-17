@@ -150,6 +150,15 @@ export const SOLANA_APP_CATALOG = {
   'wormgraph.verifyRootLabel': 'Raiz MMR Esperada (Checkpoint Ativo ou Hex de 64 caracteres)',
   'wormgraph.verifyUseCheckpointRoot': 'Usar raiz do checkpoint ativo',
   'wormgraph.verifyProofLabel': 'Prova de Inclusão (JSON obrigatório)',
+  'wormgraph.verifyProofLoadFileButton': 'Carregar arquivo .json',
+  'wormgraph.verifyProofFileReadError':
+    'Não foi possível ler o arquivo de prova .json selecionado.',
+  'wormgraph.verifyProofFileEmptyError': 'O arquivo de prova .json selecionado está vazio.',
+  'wormgraph.demoSampleButton': 'Carregar prova de exemplo',
+  'wormgraph.demoSampleLoading': 'Gerando exemplo...',
+  'wormgraph.demoSampleError': 'Não foi possível gerar a prova de exemplo AKG-MMR-v2 localmente.',
+  'wormgraph.demoSampleNoWorksError':
+    'Nenhuma obra disponível no Modo Demo Offline para gerar a prova de exemplo.',
   'wormgraph.verifyButton': 'Verificar Inclusão',
   'wormgraph.verifyingButton': 'Verificando...',
 } as const;
