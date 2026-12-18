@@ -1,5 +1,5 @@
 use arkhe_bridge_relayer::{
-    BridgeProtocol, BridgeRelayerError, CctpInstructionBuilder, CctpSolanaConfig,
+    BridgeHttpConfig, BridgeProtocol, BridgeRelayerError, CctpInstructionBuilder, CctpSolanaConfig,
     NttInstructionBuilder, NttSolanaConfig, PgBridgeReplayStore, SolanaAccountMeta,
     SolanaInstruction, SolanaPubkey, SolanaSubmitterConfig, SolanaTxSubmitter,
     UnifiedBridgeRelayerService, WormholeGuardianSyncProvider, SOLANA_TX_PACKET_LIMIT_BYTES,
@@ -12,7 +12,7 @@ use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
 use base64::Engine;
 use circle_gateway::{
     encode_receive_message_instruction, receive_message_discriminator, AttestationProvider,
-    CctpBurnEvent, CctpDomain, CctpError, CircleAttestation,
+    CctpBurnEvent, CctpDomain, CctpError, CircleAttestation, CircleIrisClient,
 };
 use k256::ecdsa::SigningKey;
 use postgresql_embedded::{PostgreSQL, SettingsBuilder, VersionReq};
@@ -21,13 +21,14 @@ use sqlx::PgPool;
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tokio::net::TcpListener;
 use tokio::sync::{Barrier, RwLock};
 use wormhole_ntt::{
     guardian_address_from_signing_key, parse_and_verify_vaa_async_at,
-    receive_wormhole_message_discriminator, sign_vaa, GuardianSet, NttMode, NttRoyaltyPayload,
-    StaticGuardianSetProvider, VaaEnvelopeParams, WormholeChainId, WormholeNttError,
+    receive_wormhole_message_discriminator, sign_vaa, GuardianSet, GuardianSetProvider, NttMode,
+    NttRoyaltyPayload, StaticGuardianSetProvider, VaaEnvelopeParams, VaaProvider, WormholeChainId,
+    WormholeNttError, WormholescanClient,
 };
 
 struct MockSolanaRpcState {
@@ -765,6 +766,264 @@ async fn canonical_cctp_and_ntt_instruction_builders_and_packet_size_guard() -> 
         let raw = BASE64_STANDARD.decode(tx_b64)?;
         assert!(raw.len() <= SOLANA_TX_PACKET_LIMIT_BYTES);
     }
+
+    Ok(())
+}
+
+#[tokio::test]
+async fn background_guardian_sync_serves_hot_path_without_duplicate_fetches() -> anyhow::Result<()>
+{
+    let (_keys_4, set_4) = deterministic_guardian_set(4, 41, 4);
+    let (_keys_5, set_5) = deterministic_guardian_set(5, 51, 4);
+
+    let keys_by_index: Arc<HashMap<u32, Vec<String>>> = Arc::new(HashMap::from([
+        (
+            4,
+            set_4
+                .keys
+                .iter()
+                .map(|k| format!("0x{}", hex::encode(k)))
+                .collect(),
+        ),
+        (
+            5,
+            set_5
+                .keys
+                .iter()
+                .map(|k| format!("0x{}", hex::encode(k)))
+                .collect(),
+        ),
+    ]));
+    let fetch_counts: Arc<RwLock<HashMap<u32, usize>>> = Arc::new(RwLock::new(HashMap::new()));
+
+    let app = Router::new().route(
+        "/v1/guardianset/{idx}",
+        get({
+            let keys_by_index = keys_by_index.clone();
+            let fetch_counts = fetch_counts.clone();
+            move |Path(idx): Path<u32>| {
+                let keys_by_index = keys_by_index.clone();
+                let fetch_counts = fetch_counts.clone();
+                async move {
+                    *fetch_counts.write().await.entry(idx).or_insert(0) += 1;
+                    if idx == 5 {
+                        // Hold the rotation fetch briefly so all 16 concurrent callers overlap.
+                        tokio::time::sleep(Duration::from_millis(50)).await;
+                    }
+                    let keys = keys_by_index.get(&idx).cloned().unwrap_or_default();
+                    Json(json!({
+                        "index": idx,
+                        "keys": keys,
+                        "expiration_time": null
+                    }))
+                }
+            }
+        }),
+    );
+
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let addr = listener.local_addr()?;
+    tokio::spawn(async move {
+        axum::serve(listener, app).await.unwrap();
+    });
+
+    let provider = Arc::new(WormholeGuardianSyncProvider::with_http_config(
+        format!("http://{addr}"),
+        BridgeHttpConfig {
+            connect_timeout: Duration::from_secs(2),
+            request_timeout: Duration::from_secs(2),
+            max_transient_retries: 1,
+        },
+    )?);
+
+    // Start background sync for active guardian set 4 and wait for initial snapshot publication.
+    let mut sync_handle = provider.start_background_sync(vec![4], Duration::from_secs(60))?;
+    sync_handle.wait_for_initial_sync().await?;
+
+    let initial_fetches_4 = fetch_counts.read().await.get(&4).copied().unwrap_or(0);
+    assert_eq!(
+        initial_fetches_4, 1,
+        "background sync must proactively populate guardian set 4 before hot-path traffic"
+    );
+
+    // Fire 16 concurrent hot-path reads for synced guardian set 4 -> zero additional HTTP fetches.
+    let barrier_hot = Arc::new(Barrier::new(16));
+    let mut hot_tasks = Vec::with_capacity(16);
+    for _ in 0..16 {
+        let provider = provider.clone();
+        let barrier = barrier_hot.clone();
+        hot_tasks.push(tokio::spawn(async move {
+            barrier.wait().await;
+            provider.get_guardian_set(4).await
+        }));
+    }
+    for task in hot_tasks {
+        let fetched = task.await??;
+        assert_eq!(fetched.index, 4);
+        assert_eq!(fetched.keys, set_4.keys);
+    }
+
+    let hot_path_fetches_4 = fetch_counts.read().await.get(&4).copied().unwrap_or(0);
+    assert_eq!(
+        hot_path_fetches_4, initial_fetches_4,
+        "hot-path get_guardian_set must serve synced sets from watch snapshot with zero HTTP fetches"
+    );
+
+    // Fire 16 concurrent reads for unseen rotation index 5 -> single coalesced HTTP fetch.
+    let barrier_rotation = Arc::new(Barrier::new(16));
+    let mut rotation_tasks = Vec::with_capacity(16);
+    for _ in 0..16 {
+        let provider = provider.clone();
+        let barrier = barrier_rotation.clone();
+        rotation_tasks.push(tokio::spawn(async move {
+            barrier.wait().await;
+            provider.get_guardian_set(5).await
+        }));
+    }
+    for task in rotation_tasks {
+        let fetched = task.await??;
+        assert_eq!(fetched.index, 5);
+        assert_eq!(fetched.keys, set_5.keys);
+    }
+
+    let fetches_5 = fetch_counts.read().await.get(&5).copied().unwrap_or(0);
+    assert_eq!(
+        fetches_5, 1,
+        "16 concurrent calls for unseen rotation index 5 must coalesce into exactly 1 HTTP fetch"
+    );
+
+    // Deterministic clean shutdown of the background sync task.
+    sync_handle.shutdown().await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn stalled_attestation_endpoints_fail_within_timeout_budget() -> anyhow::Result<()> {
+    let wormholescan_hits = Arc::new(AtomicUsize::new(0));
+    let circle_iris_hits = Arc::new(AtomicUsize::new(0));
+
+    let stalled_app = Router::new()
+        .route(
+            "/api/v1/vaas/{chain}/{emitter}/{sequence}",
+            get({
+                let hits = wormholescan_hits.clone();
+                move || {
+                    let hits = hits.clone();
+                    async move {
+                        hits.fetch_add(1, Ordering::SeqCst);
+                        std::future::pending::<()>().await;
+                        Json(json!({}))
+                    }
+                }
+            }),
+        )
+        .route(
+            "/v1/attestations/{message_hash}",
+            get({
+                let hits = circle_iris_hits.clone();
+                move || {
+                    let hits = hits.clone();
+                    async move {
+                        hits.fetch_add(1, Ordering::SeqCst);
+                        std::future::pending::<()>().await;
+                        Json(json!({}))
+                    }
+                }
+            }),
+        );
+
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let addr = listener.local_addr()?;
+    tokio::spawn(async move {
+        axum::serve(listener, stalled_app).await.unwrap();
+    });
+
+    let base_url = format!("http://{addr}");
+
+    // Validate zero-timeout rejection on both clients.
+    assert!(WormholescanClient::with_http_config(
+        &base_url,
+        wormhole_ntt::BridgeHttpConfig {
+            connect_timeout: Duration::ZERO,
+            request_timeout: Duration::from_millis(150),
+            max_transient_retries: 0,
+        },
+    )
+    .is_err());
+    assert!(CircleIrisClient::with_http_config(
+        &base_url,
+        circle_gateway::BridgeHttpConfig {
+            connect_timeout: Duration::from_millis(100),
+            request_timeout: Duration::ZERO,
+            max_transient_retries: 0,
+        },
+    )
+    .is_err());
+
+    let request_timeout = Duration::from_millis(150);
+    let max_transient_retries = 1;
+    let budget = Duration::from_secs(2);
+
+    let wormholescan = WormholescanClient::with_http_config(
+        &base_url,
+        wormhole_ntt::BridgeHttpConfig {
+            connect_timeout: Duration::from_millis(100),
+            request_timeout,
+            max_transient_retries,
+        },
+    )?;
+    let circle_iris = CircleIrisClient::with_http_config(
+        &base_url,
+        circle_gateway::BridgeHttpConfig {
+            connect_timeout: Duration::from_millis(100),
+            request_timeout,
+            max_transient_retries,
+        },
+    )?;
+
+    let wh_start = Instant::now();
+    let wh_res = tokio::time::timeout(
+        Duration::from_secs(3),
+        wormholescan.fetch_vaa(WormholeChainId::Ethereum.id(), &"44".repeat(32), 1),
+    )
+    .await
+    .expect("WormholescanClient must abort stalled socket instead of hanging");
+    let wh_elapsed = wh_start.elapsed();
+    assert!(
+        matches!(wh_res, Err(WormholeNttError::Transport(_))),
+        "expected transport timeout error from WormholescanClient, got {wh_res:?}"
+    );
+    assert!(
+        wh_elapsed < budget,
+        "WormholescanClient exceeded timeout budget: {wh_elapsed:?} >= {budget:?}"
+    );
+    assert_eq!(
+        wormholescan_hits.load(Ordering::SeqCst),
+        usize::try_from(max_transient_retries + 1)?,
+        "WormholescanClient must perform initial attempt plus bounded transient retries"
+    );
+
+    let iris_start = Instant::now();
+    let iris_res = tokio::time::timeout(
+        Duration::from_secs(3),
+        circle_iris.fetch_attestation(&format!("0x{}", "aa".repeat(32))),
+    )
+    .await
+    .expect("CircleIrisClient must abort stalled socket instead of hanging");
+    let iris_elapsed = iris_start.elapsed();
+    assert!(
+        matches!(iris_res, Err(CctpError::Transport(_))),
+        "expected transport timeout error from CircleIrisClient, got {iris_res:?}"
+    );
+    assert!(
+        iris_elapsed < budget,
+        "CircleIrisClient exceeded timeout budget: {iris_elapsed:?} >= {budget:?}"
+    );
+    assert_eq!(
+        circle_iris_hits.load(Ordering::SeqCst),
+        usize::try_from(max_transient_retries + 1)?,
+        "CircleIrisClient must perform initial attempt plus bounded transient retries"
+    );
 
     Ok(())
 }

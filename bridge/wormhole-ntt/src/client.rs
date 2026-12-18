@@ -1,5 +1,5 @@
 use crate::error::WormholeNttError;
-use crate::http_config::BridgeHttpConfig;
+use crate::http_config::{build_bridge_http_client, send_with_transient_retries, BridgeHttpConfig};
 use async_trait::async_trait;
 use reqwest::Client;
 use serde::Deserialize;
@@ -47,9 +47,7 @@ impl WormholescanClient {
         http_config
             .validate()
             .map_err(WormholeNttError::InvalidRequest)?;
-        let http = Client::builder()
-            .build()
-            .map_err(|e| WormholeNttError::Transport(e.to_string()))?;
+        let http = build_bridge_http_client(&http_config).map_err(WormholeNttError::Transport)?;
         Ok(Self {
             base_url,
             http,
@@ -75,10 +73,7 @@ impl VaaProvider for WormholescanClient {
             "{}/api/v1/vaas/{emitter_chain}/{emitter}/{sequence}",
             self.base_url
         );
-        let resp = self
-            .http
-            .get(&url)
-            .send()
+        let resp = send_with_transient_retries(&self.http_config, || self.http.get(&url).send())
             .await
             .map_err(|e| WormholeNttError::Transport(e.to_string()))?;
 

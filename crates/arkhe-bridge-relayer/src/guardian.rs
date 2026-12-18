@@ -2,13 +2,14 @@ use crate::error::BridgeRelayerError;
 use async_trait::async_trait;
 use reqwest::Client;
 use serde::Deserialize;
-use std::collections::HashMap;
-use std::sync::Arc;
+use std::collections::{BTreeSet, HashMap};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
-use tokio::sync::{watch, RwLock};
+use tokio::sync::watch;
 use tokio::task::JoinHandle;
 use wormhole_ntt::{
-    BridgeHttpConfig, GuardianAddress, GuardianSet, GuardianSetProvider, WormholeNttError,
+    build_bridge_http_client, send_with_transient_retries, BridgeHttpConfig, GuardianAddress,
+    GuardianSet, GuardianSetProvider, WormholeNttError,
 };
 
 #[derive(Debug, Deserialize)]
@@ -17,6 +18,87 @@ struct GuardianSetResponse {
     keys: Vec<String>,
     #[serde(default)]
     expiration_time: Option<u32>,
+}
+
+#[derive(Clone)]
+enum InflightError {
+    UnknownGuardianSet(u32),
+    SyncFailed {
+        guardian_set_index: u32,
+        reason: String,
+    },
+}
+
+impl InflightError {
+    fn from_ntt_error(guardian_set_index: u32, err: &WormholeNttError) -> Self {
+        match err {
+            WormholeNttError::UnknownGuardianSet { guardian_set_index } => {
+                Self::UnknownGuardianSet(*guardian_set_index)
+            }
+            WormholeNttError::GuardianSetSync {
+                guardian_set_index,
+                reason,
+            } => Self::SyncFailed {
+                guardian_set_index: *guardian_set_index,
+                reason: reason.clone(),
+            },
+            other => Self::SyncFailed {
+                guardian_set_index,
+                reason: other.to_string(),
+            },
+        }
+    }
+
+    fn into_ntt_error(self) -> WormholeNttError {
+        match self {
+            Self::UnknownGuardianSet(guardian_set_index) => {
+                WormholeNttError::UnknownGuardianSet { guardian_set_index }
+            }
+            Self::SyncFailed {
+                guardian_set_index,
+                reason,
+            } => WormholeNttError::GuardianSetSync {
+                guardian_set_index,
+                reason,
+            },
+        }
+    }
+}
+
+type InflightOutcome = Result<GuardianSet, InflightError>;
+type InflightMap = Arc<Mutex<HashMap<u32, watch::Receiver<Option<InflightOutcome>>>>>;
+
+struct InflightCleanupGuard {
+    inflight: InflightMap,
+    guardian_set_index: u32,
+    active: bool,
+}
+
+impl InflightCleanupGuard {
+    fn new(inflight: InflightMap, guardian_set_index: u32) -> Self {
+        Self {
+            inflight,
+            guardian_set_index,
+            active: true,
+        }
+    }
+
+    fn clear_now(&mut self) {
+        if self.active {
+            self.active = false;
+            let mut guard = self
+                .inflight
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            guard.remove(&self.guardian_set_index);
+        }
+    }
+}
+
+impl Drop for InflightCleanupGuard {
+    fn drop(&mut self) {
+        self.clear_now();
+    }
 }
 
 /// Handle controlling the lifecycle of a background Wormhole guardian set sync task.
@@ -67,15 +149,17 @@ impl Drop for GuardianSyncHandle {
     }
 }
 
-/// Caching `GuardianSetProvider` that synchronizes active Wormhole guardian keys by
-/// `guardian_set_index` from a Wormhole Core / Wormholescan JSON endpoint and refreshes
-/// on guardian set rotation.
+/// Caching `GuardianSetProvider` that publishes active Wormhole guardian keys into an immutable
+/// `tokio::sync::watch` snapshot updated by a cancellable background sync loop, with per-index
+/// single-flight coalescing on cache misses for unseen rotations.
 #[derive(Clone)]
 pub struct WormholeGuardianSyncProvider {
     base_url: String,
     http: Client,
     http_config: BridgeHttpConfig,
-    cache: Arc<RwLock<HashMap<u32, GuardianSet>>>,
+    snapshot_tx: Arc<watch::Sender<Arc<HashMap<u32, GuardianSet>>>>,
+    snapshot_rx: watch::Receiver<Arc<HashMap<u32, GuardianSet>>>,
+    inflight: InflightMap,
 }
 
 impl WormholeGuardianSyncProvider {
@@ -93,18 +177,16 @@ impl WormholeGuardianSyncProvider {
                 "wormhole guardian sync base_url must not be empty".into(),
             ));
         }
-        http_config
-            .validate()
-            .map_err(BridgeRelayerError::InvalidConfig)?;
-        let http = Client::builder()
-            .timeout(Duration::from_secs(10))
-            .build()
-            .map_err(|e| BridgeRelayerError::InvalidConfig(e.to_string()))?;
+        let http =
+            build_bridge_http_client(&http_config).map_err(BridgeRelayerError::InvalidConfig)?;
+        let (snapshot_tx, snapshot_rx) = watch::channel(Arc::new(HashMap::new()));
         Ok(Self {
             base_url,
             http,
             http_config,
-            cache: Arc::new(RwLock::new(HashMap::new())),
+            snapshot_tx: Arc::new(snapshot_tx),
+            snapshot_rx,
+            inflight: Arc::new(Mutex::new(HashMap::new())),
         })
     }
 
@@ -112,10 +194,11 @@ impl WormholeGuardianSyncProvider {
         &self.http_config
     }
 
-    /// Starts a cancellable background task that periodically synchronizes active guardian sets.
+    /// Starts a cancellable background task that periodically synchronizes active guardian sets
+    /// into the lock-free `watch` snapshot read on the hot VAA verification path.
     pub fn start_background_sync(
         &self,
-        _guardian_set_indices: Vec<u32>,
+        guardian_set_indices: Vec<u32>,
         poll_interval: Duration,
     ) -> Result<GuardianSyncHandle, BridgeRelayerError> {
         if poll_interval.is_zero() {
@@ -123,16 +206,53 @@ impl WormholeGuardianSyncProvider {
                 "guardian sync poll_interval must be non-zero".into(),
             ));
         }
+
+        let provider = self.clone();
         let (shutdown_tx, mut shutdown_rx) = watch::channel(false);
         let (initial_sync_tx, initial_sync_rx) = watch::channel(false);
+
         let join_handle = tokio::spawn(async move {
-            let _ = initial_sync_tx.send(true);
-            while !*shutdown_rx.borrow() {
-                if shutdown_rx.changed().await.is_err() {
+            let mut initial_done = false;
+            loop {
+                if *shutdown_rx.borrow() {
                     break;
+                }
+
+                let mut tracked: BTreeSet<u32> = guardian_set_indices.iter().copied().collect();
+                {
+                    let snapshot = provider.snapshot_rx.borrow().clone();
+                    tracked.extend(snapshot.keys().copied());
+                }
+
+                for index in tracked {
+                    if *shutdown_rx.borrow() {
+                        break;
+                    }
+                    if let Err(err) = provider.fetch_coalesced(index, false).await {
+                        tracing::warn!(
+                            guardian_set_index = index,
+                            error = %err,
+                            "background guardian set sync failed; retaining previous snapshot"
+                        );
+                    }
+                }
+
+                if !initial_done {
+                    initial_done = true;
+                    let _ = initial_sync_tx.send(true);
+                }
+
+                tokio::select! {
+                    changed = shutdown_rx.changed() => {
+                        if changed.is_err() || *shutdown_rx.borrow() {
+                            break;
+                        }
+                    }
+                    _ = tokio::time::sleep(poll_interval) => {}
                 }
             }
         });
+
         Ok(GuardianSyncHandle {
             shutdown_tx,
             initial_sync_rx,
@@ -141,10 +261,80 @@ impl WormholeGuardianSyncProvider {
     }
 
     pub async fn seed_cache(&self, guardian_set: GuardianSet) {
-        self.cache
-            .write()
-            .await
-            .insert(guardian_set.index, guardian_set);
+        self.publish_guardian_set(guardian_set);
+    }
+
+    fn publish_guardian_set(&self, guardian_set: GuardianSet) {
+        self.snapshot_tx.send_modify(|current| {
+            Arc::make_mut(current).insert(guardian_set.index, guardian_set);
+        });
+    }
+
+    async fn fetch_coalesced(
+        &self,
+        guardian_set_index: u32,
+        allow_snapshot_hit: bool,
+    ) -> Result<GuardianSet, WormholeNttError> {
+        enum FlightRole {
+            Hit(GuardianSet),
+            Leader(watch::Sender<Option<InflightOutcome>>),
+            Follower(watch::Receiver<Option<InflightOutcome>>),
+        }
+
+        let role = {
+            let mut inflight = self
+                .inflight
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            if allow_snapshot_hit {
+                if let Some(cached) = self.snapshot_rx.borrow().get(&guardian_set_index).cloned() {
+                    FlightRole::Hit(cached)
+                } else if let Some(rx) = inflight.get(&guardian_set_index).cloned() {
+                    FlightRole::Follower(rx)
+                } else {
+                    let (tx, rx) = watch::channel(None);
+                    inflight.insert(guardian_set_index, rx);
+                    FlightRole::Leader(tx)
+                }
+            } else if let Some(rx) = inflight.get(&guardian_set_index).cloned() {
+                FlightRole::Follower(rx)
+            } else {
+                let (tx, rx) = watch::channel(None);
+                inflight.insert(guardian_set_index, rx);
+                FlightRole::Leader(tx)
+            }
+        };
+
+        match role {
+            FlightRole::Hit(cached) => Ok(cached),
+            FlightRole::Follower(mut rx) => loop {
+                if let Some(outcome) = rx.borrow().clone() {
+                    return outcome.map_err(InflightError::into_ntt_error);
+                }
+                if rx.changed().await.is_err() {
+                    return Err(WormholeNttError::GuardianSetSync {
+                        guardian_set_index,
+                        reason: "in-flight guardian set fetch cancelled".into(),
+                    });
+                }
+            },
+            FlightRole::Leader(tx) => {
+                let mut cleanup =
+                    InflightCleanupGuard::new(self.inflight.clone(), guardian_set_index);
+                let result = self.fetch_remote_guardian_set(guardian_set_index).await;
+                let outcome = match &result {
+                    Ok(set) => {
+                        // Publish snapshot before clearing inflight so arriving callers hit snapshot.
+                        self.publish_guardian_set(set.clone());
+                        Ok(set.clone())
+                    }
+                    Err(err) => Err(InflightError::from_ntt_error(guardian_set_index, err)),
+                };
+                cleanup.clear_now();
+                let _ = tx.send(Some(outcome));
+                result
+            }
+        }
     }
 
     async fn fetch_remote_guardian_set(
@@ -153,9 +343,7 @@ impl WormholeGuardianSyncProvider {
     ) -> Result<GuardianSet, WormholeNttError> {
         let url = format!("{}/v1/guardianset/{guardian_set_index}", self.base_url);
         let response =
-            self.http
-                .get(&url)
-                .send()
+            send_with_transient_retries(&self.http_config, || self.http.get(&url).send())
                 .await
                 .map_err(|e| WormholeNttError::GuardianSetSync {
                     guardian_set_index,
@@ -200,13 +388,11 @@ impl WormholeGuardianSyncProvider {
             return Err(WormholeNttError::UnknownGuardianSet { guardian_set_index });
         }
 
-        let set = GuardianSet {
+        Ok(GuardianSet {
             index: payload.index,
             keys,
             expiration_time: payload.expiration_time,
-        };
-        self.cache.write().await.insert(set.index, set.clone());
-        Ok(set)
+        })
     }
 }
 
@@ -216,16 +402,17 @@ impl GuardianSetProvider for WormholeGuardianSyncProvider {
         &self,
         guardian_set_index: u32,
     ) -> Result<GuardianSet, WormholeNttError> {
-        if let Some(cached) = self.cache.read().await.get(&guardian_set_index).cloned() {
-            return Ok(cached);
+        let snapshot = self.snapshot_rx.borrow().clone();
+        if let Some(cached) = snapshot.get(&guardian_set_index) {
+            return Ok(cached.clone());
         }
-        self.fetch_remote_guardian_set(guardian_set_index).await
+        self.fetch_coalesced(guardian_set_index, true).await
     }
 
     async fn refresh_guardian_set(
         &self,
         guardian_set_index: u32,
     ) -> Result<GuardianSet, WormholeNttError> {
-        self.fetch_remote_guardian_set(guardian_set_index).await
+        self.fetch_coalesced(guardian_set_index, false).await
     }
 }

@@ -1,5 +1,5 @@
 use crate::error::CctpError;
-use crate::http_config::BridgeHttpConfig;
+use crate::http_config::{build_bridge_http_client, send_with_transient_retries, BridgeHttpConfig};
 use crate::types::CircleAttestation;
 use async_trait::async_trait;
 use reqwest::Client;
@@ -34,9 +34,7 @@ impl CircleIrisClient {
             ));
         }
         http_config.validate().map_err(CctpError::InvalidRequest)?;
-        let http = Client::builder()
-            .build()
-            .map_err(|e| CctpError::Transport(e.to_string()))?;
+        let http = build_bridge_http_client(&http_config).map_err(CctpError::Transport)?;
         Ok(Self {
             base_url,
             http,
@@ -58,10 +56,7 @@ impl AttestationProvider for CircleIrisClient {
             format!("0x{message_hash}")
         };
         let url = format!("{}/v1/attestations/{normalized}", self.base_url);
-        let resp = self
-            .http
-            .get(&url)
-            .send()
+        let resp = send_with_transient_retries(&self.http_config, || self.http.get(&url).send())
             .await
             .map_err(|e| CctpError::Transport(e.to_string()))?;
 
