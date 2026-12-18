@@ -310,22 +310,22 @@ describe('RoyaltiesSolanaBlinks guided 3-step settlement stepper', () => {
     expect(unverifiedRow?.className).not.toContain('text-amber-300');
   });
 
-  it('updates recipientInput when switching between two works via quick-select buttons', async () => {
-    const SECOND_RECIPIENT = new PublicKey(new Uint8Array(32).fill(8)).toBase58();
-    const SECOND_HASH = 'd4'.repeat(32);
-    const originalWorks = mockWorkspaceState.works;
+  it('syncs recipientInput to the selected work authority whenever switching works on Step 1', async () => {
+    const secondRecipient = OTHER_AUTHORITY;
+    const secondRecordHash = 'd4'.repeat(32);
+    const originalWorks = [...mockWorkspaceState.works];
     mockWorkspaceState.works = [
       ...originalWorks,
       {
         signature: 'sig-work-2',
-        slot: 532_876_010,
-        blockTime: 1_765_463_590,
+        slot: 532_876_100,
+        blockTime: 1_765_463_600,
         version: 'arkhe-memo-v1' as const,
-        authority: SECOND_RECIPIENT,
+        authority: secondRecipient,
         recordHash: new Uint8Array(32).fill(0xd4),
-        recordHashHex: SECOND_HASH,
+        recordHashHex: secondRecordHash,
         metadataUri: 'ipfs://obra-teste-2',
-        title: 'Partitura Quântica #027',
+        title: 'Partitura Quântica #015',
       },
     ];
 
@@ -333,22 +333,27 @@ describe('RoyaltiesSolanaBlinks guided 3-step settlement stepper', () => {
       const user = userEvent.setup();
       render(<RoyaltiesSolanaBlinks />);
 
-      const recipientInput = screen.getByLabelText(/Destinatário do Royalty/i) as HTMLInputElement;
-      const recordHashInput = screen.getByLabelText(/Identificador da Obra/i) as HTMLInputElement;
-
       await user.click(screen.getByRole('button', { name: 'Sinfonia Criptográfica #014' }));
-      expect(recordHashInput.value).toBe(RECORD_HASH);
-      expect(recipientInput.value).toBe(RECIPIENT_KEY);
+      expect((screen.getByLabelText(/Identificador da Obra/i) as HTMLInputElement).value).toBe(
+        RECORD_HASH,
+      );
+      expect((screen.getByLabelText(/Destinatário do Royalty/i) as HTMLInputElement).value).toBe(
+        RECIPIENT_KEY,
+      );
 
-      await user.click(screen.getByRole('button', { name: 'Partitura Quântica #027' }));
-      expect(recordHashInput.value).toBe(SECOND_HASH);
-      expect(recipientInput.value).toBe(SECOND_RECIPIENT);
+      await user.click(screen.getByRole('button', { name: 'Partitura Quântica #015' }));
+      expect((screen.getByLabelText(/Identificador da Obra/i) as HTMLInputElement).value).toBe(
+        secondRecordHash,
+      );
+      expect((screen.getByLabelText(/Destinatário do Royalty/i) as HTMLInputElement).value).toBe(
+        secondRecipient,
+      );
     } finally {
       mockWorkspaceState.works = originalWorks;
     }
   });
 
-  it('clears lastSig when navigating back from Step 3 or editing Step 1/Step 2 inputs', async () => {
+  it('clears lastSig when navigating back from Step 3 or editing Step 1 inputs in Demo mode', async () => {
     mockWorkspaceState.mode = 'demo';
     mockSettleDemoRoyalty.mockReturnValue({ signature: 'demo-royalty-sig-1' });
 
@@ -379,6 +384,59 @@ describe('RoyaltiesSolanaBlinks guided 3-step settlement stepper', () => {
     await user.click(screen.getByRole('button', { name: 'Continuar para Voucher' }));
     await user.click(screen.getByRole('button', { name: 'Continuar para Revisão' }));
     expect(screen.queryByText('demo-royalty-sig-2')).toBeNull();
+  });
+
+  it('invalidates the settlement success banner when Step 1 or Step 2 inputs change after Live submission', async () => {
+    mockExecuteAnchorTransaction.mockImplementation(
+      async (opts: { onConfirmed?: (sig: string) => void }) => {
+        opts.onConfirmed?.('settled-sig-123456');
+        return 'settled-sig-123456';
+      },
+    );
+
+    const user = userEvent.setup();
+    render(<RoyaltiesSolanaBlinks />);
+
+    // Complete Step 1 -> Step 2 -> Step 3 and submit
+    await user.click(screen.getByRole('button', { name: 'Sinfonia Criptográfica #014' }));
+    await user.click(screen.getByRole('button', { name: 'Continuar para Voucher' }));
+
+    const validVoucherJson = JSON.stringify({
+      authority: CHECKPOINT_AUTHORITY,
+      settlementId: SETTLEMENT_ID,
+      expirySlot: CURRENT_SLOT + 142,
+      signature: SIGNATURE_HEX,
+      inclusionProof: 'aa'.repeat(32),
+    });
+    fireEvent.paste(screen.getByTestId('voucher-dropzone'), {
+      clipboardData: { getData: () => validVoucherJson },
+    });
+
+    await user.click(screen.getByRole('button', { name: 'Continuar para Revisão' }));
+    await user.click(screen.getByRole('button', { name: 'Confirmar e Assinar Transferência' }));
+
+    expect(screen.getByText('settled-sig-123456')).toBeTruthy();
+
+    // Step back to Step 1 and modify amountSol -> banner must be hidden on Step 3
+    await user.click(screen.getByRole('button', { name: /1\. Obra e Valor/i }));
+    const amountInput = screen.getByLabelText('Valor (SOL)');
+    await user.clear(amountInput);
+    await user.type(amountInput, '0.10');
+    await user.click(screen.getByRole('button', { name: /3\. Revisar e Assinar/i }));
+    expect(screen.queryByText('settled-sig-123456')).toBeNull();
+
+    // Re-submit with new amount, then edit a Step 2 voucher field -> banner must hide again
+    await user.click(screen.getByRole('button', { name: 'Confirmar e Assinar Transferência' }));
+    expect(screen.getByText('settled-sig-123456')).toBeTruthy();
+
+    await user.click(screen.getByRole('button', { name: /2\. Voucher/i }));
+    await user.click(screen.getByRole('button', { name: 'Ajustar campos manuais' }));
+    const expiryInput = screen.getByLabelText('Slot de expiração');
+    await user.clear(expiryInput);
+    await user.type(expiryInput, String(CURRENT_SLOT + 200));
+    await user.click(screen.getByRole('button', { name: 'Continuar para Revisão' }));
+
+    expect(screen.queryByText('settled-sig-123456')).toBeNull();
   });
 
   it('renders WCAG AA semantic tokens on active and completed settlement step badges', async () => {

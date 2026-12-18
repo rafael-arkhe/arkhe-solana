@@ -163,39 +163,43 @@ describe('WorkRegistrationC2Pa BLAKE3 consumer seam', () => {
     expect(screen.queryByText(/BLAKE3 calculado/i)).toBeNull();
   });
 
-  it('clears lastSignature when running runHash again or editing metadataUri', async () => {
+  it('invalidates the registration success banner when metadataUri changes or a new payload is hashed', async () => {
     const user = userEvent.setup();
     render(<WorkRegistrationC2Pa />);
 
-    // Hash payload and submit in Demo mode so green lastSignature banner renders
-    const textInput = screen.getByLabelText(/calcule o resumo diretamente/i);
-    await user.type(textInput, 'obra-inicial');
+    const payloadInput = screen.getByLabelText(/calcule o resumo diretamente/i);
+    await user.type(payloadInput, 'obra-original');
     await user.click(screen.getByRole('button', { name: /Calcular BLAKE3/i }));
+
     await waitFor(() => {
       expect(screen.getByText(/BLAKE3 calculado/i)).toBeTruthy();
     });
 
     const uriInput = screen.getByLabelText(/URI de Metadados/i);
-    await user.type(uriInput, 'ipfs://obra-inicial');
+    await user.type(uriInput, 'ipfs://bafybeigdyrzt5sfp7udm7hu76uh7y26nf3efuylqabf3oclgtqy55fbzdi');
     await user.click(screen.getByRole('button', { name: /Registrar Obra Localmente/i }));
+
     expect(screen.getByText('demo-sig')).toBeTruthy();
 
-    // Editing metadataUri must clear the stale green lastSignature banner
+    // Editing metadataUri immediately hides the stale success banner
     await user.type(uriInput, '-v2');
     expect(screen.queryByText('demo-sig')).toBeNull();
 
-    // Re-submit to restore lastSignature, then runHash again -> must clear lastSignature
+    // Re-submit with updated metadataUri
     await user.click(screen.getByRole('button', { name: /Registrar Obra Localmente/i }));
     expect(screen.getByText('demo-sig')).toBeTruthy();
 
-    await user.type(textInput, '-atualizada');
+    // Hashing a different payload also invalidates the stale success banner
+    await user.clear(payloadInput);
+    await user.type(payloadInput, 'obra-alterada');
     await user.click(screen.getByRole('button', { name: /Calcular BLAKE3/i }));
+
     await waitFor(() => {
       expect(screen.queryByText('demo-sig')).toBeNull();
     });
   });
 
-  it('catches file.arrayBuffer() errors in handleFileSelect into hashError and resets file input value', async () => {
+  it('surfaces file.arrayBuffer() read errors in hashError and resets file input value to allow re-selection', async () => {
     render(<WorkRegistrationC2Pa />);
 
     const fileInput = document.getElementById('c2pa-file-upload') as HTMLInputElement;
@@ -236,6 +240,7 @@ describe('WorkRegistrationC2Pa BLAKE3 consumer seam', () => {
 
     await waitFor(() => {
       expect(screen.getByText(/Selecionado: obra\.txt/i)).toBeTruthy();
+      expect(screen.getByText(/BLAKE3 calculado/i)).toBeTruthy();
     });
     expect(fileInput.value).toBe('');
   });

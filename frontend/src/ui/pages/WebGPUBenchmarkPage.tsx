@@ -60,13 +60,13 @@ export default function WebGPUBenchmarkPage() {
           <p className="text-sm text-on-surface-variant">
             Backend detectado:{' '}
             <strong className="font-code-sm text-tertiary uppercase">
-              {backend === 'detecting' ? 'detectando...' : backend}
+              {backend === 'detecting' ? 'Detectando...' : backend}
             </strong>
           </p>
           {backend === 'detecting' ? (
             <p className="text-xs text-on-surface-variant flex items-center gap-1.5 pt-0.5">
-              <Loader2 className="w-4 h-4 animate-spin shrink-0" aria-hidden="true" />
-              <span>Detectando acelerador local (WebGPU / WebAssembly)...</span>
+              <Loader2 className="w-4 h-4 animate-spin text-tertiary shrink-0" aria-hidden="true" />
+              <span>Detectando suporte a WebGPU e WebAssembly neste navegador...</span>
             </p>
           ) : backend === 'webgpu' ? (
             <p className="text-xs text-secondary-fixed flex items-center gap-1.5 pt-0.5">

@@ -668,13 +668,34 @@ async fn durable_cctp_and_wormhole_receipts_prevent_replay_and_reconcile_after_r
     );
 
     // Fresh RoyaltyStore after restart loads persisted cross_chain_receipts from PostgreSQL.
+    // Also insert a receipt keyed by blake3_hash to verify batched ANY($1) lookup across aliases.
+    let hash_receipt = arkhe_provenance_mcp::settlement::CrossChainReceipt {
+        receipt_id: "sol-hash-durable-1".into(),
+        work_id: blake3_hash.clone(),
+        protocol: SettlementProtocol::SolanaNative,
+        status: "settled".into(),
+        amount_minor_units: 250_000,
+        currency: "USDC".into(),
+        solana_tx_signature: "3k9JU1bJJE96FWSJKvHsmmFADCg4gpZQff4P3bkLKi".into(),
+        source_tx_hash: None,
+        recorded_at: chrono::Utc::now(),
+    };
+    receipt_store_2.insert_receipt(&hash_receipt).await?;
+
+    assert!(receipt_store_2.list_for_work_keys(&[]).await?.is_empty());
+    let batched = receipt_store_2
+        .list_for_work_keys(&[work_uuid.to_string(), blake3_hash.clone()])
+        .await?;
+    assert_eq!(batched.len(), 3);
+
     let royalty_store = RoyaltyStore::with_receipt_source(pool.clone(), Arc::new(receipt_store_2));
     let status = royalty_store
         .get(&work_uuid.to_string(), "tenant-durable")
         .await?;
     assert!(status.found);
     assert_eq!(status.bridge_receipts.len(), 2);
-    assert_eq!(status.reconciled_total_minor_units, 3_250_000);
+    assert_eq!(status.solana_receipts.len(), 1);
+    assert_eq!(status.reconciled_total_minor_units, 3_500_000);
     assert!(status.discrepancy_detected);
     assert_eq!(status.reconciliation, ReconciliationState::Drifted);
 

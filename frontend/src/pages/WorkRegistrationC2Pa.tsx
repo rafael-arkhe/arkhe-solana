@@ -12,7 +12,6 @@ import {
 import { type FormEvent, useMemo, useState } from 'react';
 import {
   ARKHE_MEMO_VERSION,
-  buildAnchorRecordTx,
   encodeArkheMemoPayload,
   MAX_METADATA_URI_BYTES,
   MAX_SPL_MEMO_BYTES,
@@ -29,11 +28,11 @@ import { useSolanaCopy } from '../i18n/solanaCopy';
 import { bytesToHex, SPL_MEMO_PROGRAM_ID, truncateAddress } from '../solana/config';
 import { DEMO_AUTHORITY_ADDRESS } from '../solana/demoWorkspace';
 import { useSolanaWorkspace } from '../solana/SolanaWorkspaceContext';
+import { useInputBoundResult } from '../solana/useInputBoundResult';
 
 export default function WorkRegistrationC2Pa() {
   const { connected, publicKey } = useWallet();
-  const { mode, works, executeAnchorTransaction, registerDemoWork, getRecordExplorerUrl } =
-    useSolanaWorkspace();
+  const { mode, works, registerDemoWork, getRecordExplorerUrl } = useSolanaWorkspace();
   const { t } = useSolanaCopy();
   const isDemo = mode === 'demo';
   const effectiveAuthority = useMemo(
@@ -53,9 +52,10 @@ export default function WorkRegistrationC2Pa() {
   const [metadataUri, setMetadataUri] = useState('');
   const [submitError, setSubmitError] = useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
-  const [lastSignature, setLastSignature] = useState<string | null>(null);
 
   const hashHex = useMemo(() => (hashBytes ? bytesToHex(hashBytes) : ''), [hashBytes]);
+  const registrationInputKey = JSON.stringify([hashHex, metadataUri]);
+  const [lastSignature, setLastSignature] = useInputBoundResult<string>(registrationInputKey);
 
   const memoPreview = useMemo(() => {
     if (!hashBytes || !effectiveAuthority || !metadataUri.trim()) return null;
@@ -101,6 +101,7 @@ export default function WorkRegistrationC2Pa() {
   };
 
   const handleFileSelect = async (file: File) => {
+    setHashError(null);
     try {
       const buffer = await file.arrayBuffer();
       await runHash(new Uint8Array(buffer), file.name);
@@ -168,34 +169,10 @@ export default function WorkRegistrationC2Pa() {
       return;
     }
 
-    setIsSubmitting(true);
-    try {
-      const result = await executeAnchorTransaction({
-        instruction: 'anchorMemo',
-        summary: t('registration.summaryLive', {
-          hash: hashHex.slice(0, 10),
-          uri: trimmedUri,
-        }),
-        buildTransaction: async () => {
-          const { transaction } = await buildAnchorRecordTx({
-            authority: effectiveAuthority,
-            recordHash: hashBytes,
-            metadataUri: trimmedUri,
-          });
-          return transaction;
-        },
-        onConfirmed: (sig) => {
-          setLastSignature(sig);
-        },
-      });
-      if (!result) {
-        setSubmitError(
-          'A transação SPL Memo não foi confirmada. Consulte o painel Atividade Anchor & RPC ao lado para detalhes ou tentar novamente.',
-        );
-      }
-    } finally {
-      setIsSubmitting(false);
-    }
+    setIsSubmitting(false);
+    setSubmitError(
+      'A ancoragem on-chain (anchor_record) exige uma pré-autorização Ed25519 ARKHE-ANCHOR-V1 assinada por checkpoint.authority. Configure um emissor de autorizações antes de enviar transações live.',
+    );
   };
 
   return (

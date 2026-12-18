@@ -16,6 +16,10 @@ vi.mock('../../gpu/backend', async () => {
   };
 });
 
+vi.mock('../../gpu/hash', () => ({
+  disposeWebGPUHasher: vi.fn(),
+}));
+
 vi.mock('../components/HashBenchmarkUI', () => ({
   default: () => <div data-testid="hash-benchmark-ui" />,
 }));
@@ -26,7 +30,7 @@ vi.mock('../../solana/SolanaWorkspaceContext', () => ({
   }),
 }));
 
-describe('WebGPUBenchmarkPage accelerator detection state', () => {
+describe('WebGPUBenchmarkPage backend detection states', () => {
   beforeEach(() => {
     mockDetectBackend.mockReset();
   });
@@ -35,8 +39,8 @@ describe('WebGPUBenchmarkPage accelerator detection state', () => {
     cleanup();
   });
 
-  it('renders a neutral detecting state while detectBackend() is pending without flashing a JavaScript fallback warning', async () => {
-    let resolveBackend!: (backend: BackendType) => void;
+  it('renders a neutral detecting state without flashing a fallback warning while detectBackend() is pending', async () => {
+    let resolveBackend!: (value: BackendType) => void;
     mockDetectBackend.mockImplementation(
       () =>
         new Promise<BackendType>((resolve) => {
@@ -50,21 +54,25 @@ describe('WebGPUBenchmarkPage accelerator detection state', () => {
       </MemoryRouter>,
     );
 
-    const statusCard = screen.getByTestId('webgpu-accelerator-status');
-    expect(statusCard.textContent).toMatch(/detectando/i);
-    expect(screen.queryByText(/WebGPU indisponível/i)).toBeNull();
-    expect(screen.queryByText(/fallback via JavaScript/i)).toBeNull();
+    const statusBanner = screen.getByTestId('webgpu-accelerator-status');
+    expect(statusBanner.textContent).toContain('Detectando...');
+    expect(statusBanner.textContent).toContain(
+      'Detectando suporte a WebGPU e WebAssembly neste navegador...',
+    );
+    expect(statusBanner.textContent).not.toContain('WebGPU indisponível');
+    expect(statusBanner.textContent).not.toContain('JavaScript');
 
     resolveBackend('webgpu');
 
     await waitFor(() => {
-      expect(screen.getByText(/WebGPU totalmente suportado neste dispositivo/i)).toBeTruthy();
+      expect(statusBanner.textContent).toContain('WebGPU totalmente suportado neste dispositivo.');
     });
-    expect(screen.queryByText(/WebGPU indisponível/i)).toBeNull();
+    expect(statusBanner.textContent).not.toContain('Detectando...');
+    expect(statusBanner.textContent).not.toContain('WebGPU indisponível');
   });
 
   it('renders the accurate WASM fallback warning only after detectBackend() resolves to wasm', async () => {
-    let resolveBackend!: (backend: BackendType) => void;
+    let resolveBackend!: (value: BackendType) => void;
     mockDetectBackend.mockImplementation(
       () =>
         new Promise<BackendType>((resolve) => {
@@ -83,11 +91,9 @@ describe('WebGPUBenchmarkPage accelerator detection state', () => {
     resolveBackend('wasm');
 
     await waitFor(() => {
-      expect(
-        screen.getByText(
-          /WebGPU indisponível neste ambiente\. Utilizando fallback via WebAssembly \(blake3-wasm-rs\)\./i,
-        ),
-      ).toBeTruthy();
+      expect(screen.getByTestId('webgpu-accelerator-status').textContent).toContain(
+        'WebGPU indisponível neste ambiente. Utilizando fallback via WebAssembly (blake3-wasm-rs).',
+      );
     });
   });
 });

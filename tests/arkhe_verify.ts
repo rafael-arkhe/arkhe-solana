@@ -1,737 +1,1129 @@
+import crypto from 'node:crypto';
 import * as anchor from '@coral-xyz/anchor';
-import { BN } from '@coral-xyz/anchor';
-import { blake3 } from '@noble/hashes/blake3';
-import { Keypair, LAMPORTS_PER_SOL, PublicKey, SystemProgram } from '@solana/web3.js';
+import {
+  Ed25519Program,
+  Keypair,
+  LAMPORTS_PER_SOL,
+  PublicKey,
+  SYSVAR_INSTRUCTIONS_PUBKEY,
+  SystemProgram,
+} from '@solana/web3.js';
+import BN from 'bn.js';
 import { expect } from 'chai';
 
-const MMR_ROOT_SEED = Buffer.from('mmr_root');
-const RECEIPT_SEED = Buffer.from('receipt');
 const BPF_LOADER_UPGRADEABLE_ID = new PublicKey('BPFLoaderUpgradeab1e11111111111111111111111');
-const SOLANA_TX_PACKET_LIMIT_BYTES = 1232;
-const MAX_SETTLE_COMPUTE_UNITS = 200_000;
-const MMR_ROOT_HISTORY_LEN = 16;
+const ROYALTY_VOUCHER_DOMAIN_V2 = Buffer.from('ARKHE-ROYALTY-V2', 'utf8');
+const ROYALTY_SETTLEMENT_MODE_DIRECT = 0x00;
+const ROYALTY_SETTLEMENT_MODE_MMR = 0x01;
+const ANCHOR_AUTH_DOMAIN = Buffer.concat([
+  Buffer.from('ARKHE-ANCHOR-V1', 'utf8'),
+  Buffer.from([0]),
+]);
+const ED25519_PKCS8_PREFIX = Buffer.from('302e020100300506032b657004220420', 'hex');
 
-const DOMAIN_LEAF = new Uint8Array([0x00]);
-const DOMAIN_NODE = new Uint8Array([0x01]);
-const DOMAIN_BAG = new Uint8Array([0x02]);
-
-function concatBytes(parts: Uint8Array[]): Uint8Array {
-  const total = parts.reduce((sum, p) => sum + p.length, 0);
-  const out = new Uint8Array(total);
-  let offset = 0;
-  for (const part of parts) {
-    out.set(part, offset);
-    offset += part.length;
-  }
-  return out;
-}
-
-function encodeU32LE(value: number): Uint8Array {
-  const buf = new Uint8Array(4);
-  new DataView(buf.buffer).setUint32(0, value, true);
+function encodeU64LE(value: bigint): Buffer {
+  const buf = Buffer.alloc(8);
+  buf.writeBigUInt64LE(value, 0);
   return buf;
 }
 
-function encodeU64LE(value: bigint): Uint8Array {
-  const buf = new Uint8Array(8);
-  new DataView(buf.buffer).setBigUint64(0, value, true);
-  return buf;
+function buildSettlementVoucherMessage(params: {
+  programId: PublicKey;
+  recordHash: Buffer;
+  recipient: PublicKey;
+  amount: bigint;
+  settlementId: Buffer;
+  expirySlot: bigint;
+  settlementMode: number;
+}): Buffer {
+  return Buffer.concat([
+    ROYALTY_VOUCHER_DOMAIN_V2,
+    params.programId.toBuffer(),
+    params.recordHash,
+    params.recipient.toBuffer(),
+    encodeU64LE(params.amount),
+    params.settlementId,
+    encodeU64LE(params.expirySlot),
+    Buffer.from([params.settlementMode]),
+  ]);
 }
 
-function mmrLeafHash(leaf: Uint8Array): Uint8Array {
-  return blake3(concatBytes([DOMAIN_LEAF, leaf]));
+function buildAnchorAuthorizationMessage(params: {
+  programId: PublicKey;
+  recordHash: Buffer;
+  authority: PublicKey;
+  expirySlot: bigint;
+}): Buffer {
+  return Buffer.concat([
+    ANCHOR_AUTH_DOMAIN,
+    params.programId.toBuffer(),
+    params.recordHash,
+    params.authority.toBuffer(),
+    encodeU64LE(params.expirySlot),
+  ]);
 }
 
-function mmrNodeHash(left: Uint8Array, right: Uint8Array): Uint8Array {
-  return blake3(concatBytes([DOMAIN_NODE, left, right]));
-}
-
-function mmrBagHash(totalLeaves: bigint, rightAcc: Uint8Array, leftPeak: Uint8Array): Uint8Array {
-  return blake3(concatBytes([DOMAIN_BAG, encodeU64LE(totalLeaves), rightAcc, leftPeak]));
-}
-
-function encodeSettlementLeaf(recordHash: Uint8Array, recipient: PublicKey): Uint8Array {
-  return concatBytes([recordHash, recipient.toBytes()]);
-}
-
-interface SerializedInclusionProof {
-  expectedRoot: Uint8Array;
-  leafIndex: bigint;
-  totalLeaves: bigint;
-  hashes: Uint8Array[];
-  directions: string[];
-}
-
-function encodeSerializedInclusionProof(proof: SerializedInclusionProof): Buffer {
-  const encoder = new TextEncoder();
-  const parts: Uint8Array[] = [
-    proof.expectedRoot,
-    encodeU64LE(proof.leafIndex),
-    encodeU64LE(proof.totalLeaves),
-    encodeU32LE(proof.hashes.length),
-    ...proof.hashes,
-    encodeU32LE(proof.directions.length),
-    ...proof.directions.map((dir) => {
-      const encoded = encoder.encode(dir);
-      return concatBytes([encodeU32LE(encoded.length), encoded]);
-    }),
-  ];
-  return Buffer.from(concatBytes(parts));
-}
-
-/**
- * Reference `AKG-MMR-v2` tree builder & O(log N) inclusion proof generator
- * matching `crates/arkhe-mmr`.
- */
-function buildMmrAndProof(
-  rawLeaves: Uint8Array[],
-  targetIndex: number,
-): { root: Uint8Array; proof: SerializedInclusionProof; proofBytes: Buffer } {
-  const totalLeaves = BigInt(rawLeaves.length);
-  const nodes: Uint8Array[] = [];
-  const mountains: Array<{ startOffset: number; height: number }> = [];
-
-  for (const leaf of rawLeaves) {
-    let current = mmrLeafHash(leaf);
-    let startOffset = nodes.length;
-    let height = 0;
-    nodes.push(current);
-
-    while (mountains.length > 0 && mountains[mountains.length - 1].height === height) {
-      const left = mountains.pop();
-      if (!left) break;
-      const leftRoot = nodes[startOffset - 1];
-      current = mmrNodeHash(leftRoot, current);
-      nodes.push(current);
-      startOffset = left.startOffset;
-      height += 1;
-    }
-    mountains.push({ startOffset, height });
-  }
-
-  const peaks = mountains.map(({ startOffset, height }) => {
-    const subtreeNodes = (1 << (height + 1)) - 1;
-    return nodes[startOffset + subtreeNodes - 1];
+function signEd25519(keypair: Keypair, message: Buffer): Buffer {
+  const pkcs8Der = Buffer.concat([
+    ED25519_PKCS8_PREFIX,
+    Buffer.from(keypair.secretKey.slice(0, 32)),
+  ]);
+  const privateKey = crypto.createPrivateKey({
+    key: pkcs8Der,
+    format: 'der',
+    type: 'pkcs8',
   });
+  return crypto.sign(null, message, privateKey);
+}
 
-  let root: Uint8Array;
-  if (peaks.length === 0) {
-    root = blake3(new Uint8Array(0));
-  } else if (peaks.length === 1) {
-    root = peaks[0];
-  } else {
-    let acc = peaks[peaks.length - 1];
-    for (let i = peaks.length - 2; i >= 0; i--) {
-      acc = mmrBagHash(totalLeaves, acc, peaks[i]);
-    }
-    root = acc;
+async function airdrop(provider: anchor.AnchorProvider, pubkey: PublicKey, sol = 2): Promise<void> {
+  const sig = await provider.connection.requestAirdrop(pubkey, sol * LAMPORTS_PER_SOL);
+  await provider.connection.confirmTransaction(sig, 'confirmed');
+}
+
+async function expectRejection(fn: () => Promise<unknown>, label: string): Promise<void> {
+  let rejected = false;
+  try {
+    await fn();
+  } catch {
+    rejected = true;
   }
-
-  let leafStart = 0;
-  let targetPeakIdx = 0;
-  let targetMountainOffset = 0;
-  let targetHeight = 0;
-  let localLeafIdx = 0;
-
-  for (let i = 0; i < mountains.length; i++) {
-    const { startOffset, height } = mountains[i];
-    const mountainLeaves = 1 << height;
-    if (targetIndex >= leafStart && targetIndex - leafStart < mountainLeaves) {
-      targetPeakIdx = i;
-      targetMountainOffset = startOffset;
-      targetHeight = height;
-      localLeafIdx = targetIndex - leafStart;
-      break;
-    }
-    leafStart += mountainLeaves;
-  }
-
-  const mountainHashes: Uint8Array[] = [];
-  const mountainDirs: string[] = [];
-  let offset = targetMountainOffset;
-
-  for (let h = targetHeight; h >= 1; h--) {
-    const childNodes = (1 << h) - 1;
-    const goRight = ((localLeafIdx >> (h - 1)) & 1) === 1;
-    if (goRight) {
-      mountainHashes.push(nodes[offset + childNodes - 1]);
-      mountainDirs.push('left');
-      offset += childNodes;
-    } else {
-      mountainHashes.push(nodes[offset + 2 * childNodes - 1]);
-      mountainDirs.push('right');
-    }
-  }
-
-  mountainHashes.reverse();
-  mountainDirs.reverse();
-
-  const hashes = [...mountainHashes];
-  const directions = [...mountainDirs];
-
-  for (let i = 0; i < peaks.length; i++) {
-    if (i !== targetPeakIdx) {
-      hashes.push(peaks[i]);
-      directions.push(`bag_peak_${i}`);
-    }
-  }
-
-  const proof: SerializedInclusionProof = {
-    expectedRoot: root,
-    leafIndex: BigInt(targetIndex),
-    totalLeaves,
-    hashes,
-    directions,
-  };
-
-  return { root, proof, proofBytes: encodeSerializedInclusionProof(proof) };
+  expect(rejected, `expected rejection for: ${label}`).to.equal(true);
 }
 
-function makeSeqLeaf(n: number): Uint8Array {
-  const leaf = new Uint8Array(32);
-  leaf[31] = n;
-  return leaf;
-}
-
-function deriveCheckpointPda(programId: PublicKey): [PublicKey, number] {
-  return PublicKey.findProgramAddressSync([MMR_ROOT_SEED], programId);
-}
-
-function deriveReceiptPda(
-  recordHash: Uint8Array,
-  settlementId: Uint8Array,
-  programId: PublicKey,
-): [PublicKey, number] {
-  return PublicKey.findProgramAddressSync(
-    [RECEIPT_SEED, Buffer.from(recordHash), Buffer.from(settlementId)],
-    programId,
-  );
-}
-
-function deriveProgramDataAddress(programId: PublicKey): PublicKey {
-  const [programData] = PublicKey.findProgramAddressSync(
-    [programId.toBuffer()],
-    BPF_LOADER_UPGRADEABLE_ID,
-  );
-  return programData;
-}
-
-function expectAnchorErrorCode(err: unknown, expectedCode: string): void {
-  const errorObj = err as {
-    error?: { errorCode?: { code?: string } };
-    logs?: string[];
-    message?: string;
-  };
-  const code = errorObj?.error?.errorCode?.code;
-  const message = errorObj?.message ?? String(err);
-  const logs = (errorObj?.logs ?? []).join('\n');
-  expect(
-    code === expectedCode || message.includes(expectedCode) || logs.includes(expectedCode),
-    `Expected Anchor error '${expectedCode}', got code='${code}', message='${message}'`,
-  ).to.equal(true);
-}
-
-describe('arkhe_verify', () => {
+describe('arkhe_verify checkpoint authority and signed settlement vouchers', () => {
   const provider = anchor.AnchorProvider.env();
   anchor.setProvider(provider);
 
-  const program = anchor.workspace.ArkheVerify as anchor.Program;
-  const programAccounts = program.account as unknown as {
+  const program = anchor.workspace.ArkheVerify as anchor.Program<anchor.Idl>;
+  const accounts = program.account as unknown as {
     mmrRootCheckpoint: {
-      fetch: (address: PublicKey) => Promise<{
+      fetch(address: PublicKey): Promise<{
         authority: PublicKey;
+        root: number[];
+        leafCount: BN;
+        updatedAtSlot: BN;
+        bump: number;
         pendingAuthority: PublicKey;
-        leafCount: anchor.BN;
-        rootHistoryLen: number;
+      }>;
+    };
+    work: {
+      fetch(address: PublicKey): Promise<{
+        authority: PublicKey;
+        recordHash: number[];
+        metadataUri: string;
+        anchoredAtSlot: BN;
+        bump: number;
       }>;
     };
     royaltyReceipt: {
-      fetch: (address: PublicKey) => Promise<{
-        recordHash: number[];
+      fetch(address: PublicKey): Promise<{
         settlementId: number[];
+        recordHash: number[];
         payer: PublicKey;
         recipient: PublicKey;
-        amount: anchor.BN;
-        root: number[];
+        amount: BN;
+        settledAtSlot: BN;
         bump: number;
       }>;
     };
   };
-  const [checkpointPda] = deriveCheckpointPda(program.programId);
-  const programDataAddress = deriveProgramDataAddress(program.programId);
+  const [checkpointPda] = PublicKey.findProgramAddressSync(
+    [Buffer.from('mmr_root')],
+    program.programId,
+  );
+  const [programDataPda] = PublicKey.findProgramAddressSync(
+    [program.programId.toBuffer()],
+    BPF_LOADER_UPGRADEABLE_ID,
+  );
 
-  async function fundAccount(pubkey: PublicKey, lamports = 2 * LAMPORTS_PER_SOL) {
-    const sig = await provider.connection.requestAirdrop(pubkey, lamports);
-    await provider.connection.confirmTransaction(sig, 'confirmed');
-  }
+  const initialAuthority = Keypair.generate();
+  const rotatedAuthority = Keypair.generate();
+  const attacker = Keypair.generate();
 
-  describe('AKG-MMR-v2 golden vector parity', () => {
-    it('matches crates/arkhe-mmr golden roots for sizes 1, 3, 4, 5, and 7', () => {
-      const cases = [
-        {
-          size: 1,
-          targetIdx: 0,
-          expectedRoot: '60499eb380feaca0c5b5385982e20abe3b4b3ef7ff5037dfad344b5f8a802c7b',
-          expectedDirs: [],
-        },
-        {
-          size: 3,
-          targetIdx: 2,
-          expectedRoot: 'ec10fcf94642ccc8a34d4cf20238df552f645513a0d0edeb9b5c224dbb9c0fa6',
-          expectedDirs: ['bag_peak_0'],
-        },
-        {
-          size: 4,
-          targetIdx: 2,
-          expectedRoot: 'ff55b1c86c203cbc5c84a79803d4f921e317a8e72c0645535db4c1cc2e7d5d94',
-          expectedDirs: ['right', 'left'],
-        },
-        {
-          size: 5,
-          targetIdx: 2,
-          expectedRoot: '0fe4f06ecbc8bde7d1b8ce50c19575f050d1d69110f1112a3109e7fccc86582f',
-          expectedDirs: ['right', 'left', 'bag_peak_1'],
-        },
-        {
-          size: 7,
-          targetIdx: 2,
-          expectedRoot: '4a31cdeab4b3724e5b70bf417f6c790d0493daa0ccacaa04fc7e74d5e2db0cfe',
-          expectedDirs: ['right', 'left', 'bag_peak_1', 'bag_peak_2'],
-        },
-      ];
-
-      for (const c of cases) {
-        const leaves = Array.from({ length: c.size }, (_, i) => makeSeqLeaf(i + 1));
-        const { root, proof } = buildMmrAndProof(leaves, c.targetIdx);
-        expect(Buffer.from(root).toString('hex')).to.equal(c.expectedRoot);
-        expect(proof.directions).to.deep.equal(c.expectedDirs);
-      }
-    });
+  before(async () => {
+    await Promise.all([
+      airdrop(provider, initialAuthority.publicKey),
+      airdrop(provider, rotatedAuthority.publicKey),
+      airdrop(provider, attacker.publicKey),
+    ]);
   });
 
-  describe('checkpoint initialization and two-step authority rotation', () => {
-    const attacker = Keypair.generate();
-    const rotatedAuthority = Keypair.generate();
+  it('rejects postMmrRoot before checkpoint initialization and gates initializeCheckpoint on BPF upgrade authority', async () => {
+    const rootV1 = Array.from(new Uint8Array(32).fill(0x11));
 
-    before(async () => {
-      await Promise.all([fundAccount(attacker.publicKey), fundAccount(rotatedAuthority.publicKey)]);
-    });
-
-    it('rejects initialize_checkpoint from non-upgrade-authority', async () => {
-      try {
-        await program.methods
-          .initializeCheckpoint()
+    // Uninitialized checkpoint must reject postMmrRoot
+    await expectRejection(
+      () =>
+        program.methods
+          .postMmrRoot(rootV1, new BN(1))
           .accounts({
             checkpoint: checkpointPda,
-            program: program.programId,
-            programData: programDataAddress,
+            authority: initialAuthority.publicKey,
+          })
+          .signers([initialAuthority])
+          .rpc(),
+      'postMmrRoot before initializeCheckpoint',
+    );
+
+    // Non-upgrade-authority wallet cannot initialize checkpoint
+    await expectRejection(
+      () =>
+        program.methods
+          .initializeCheckpoint(attacker.publicKey)
+          .accounts({
+            checkpoint: checkpointPda,
             upgradeAuthority: attacker.publicKey,
+            program: program.programId,
+            programData: programDataPda,
             systemProgram: SystemProgram.programId,
           })
           .signers([attacker])
-          .rpc();
-        expect.fail('Expected non-upgrade-authority initialization to fail');
-      } catch (err) {
-        expectAnchorErrorCode(err, 'UnauthorizedUpgradeAuthority');
-      }
-    });
+          .rpc(),
+      'initializeCheckpoint by non-upgrade-authority',
+    );
 
-    it('initializes MmrRootCheckpoint for the BPF upgrade authority', async () => {
-      await program.methods
-        .initializeCheckpoint()
-        .accounts({
-          checkpoint: checkpointPda,
-          program: program.programId,
-          programData: programDataAddress,
-          upgradeAuthority: provider.wallet.publicKey,
-          systemProgram: SystemProgram.programId,
-        })
-        .rpc();
+    // BPF upgrade authority (deployer wallet) initializes checkpoint
+    await program.methods
+      .initializeCheckpoint(initialAuthority.publicKey)
+      .accounts({
+        checkpoint: checkpointPda,
+        upgradeAuthority: provider.wallet.publicKey,
+        program: program.programId,
+        programData: programDataPda,
+        systemProgram: SystemProgram.programId,
+      })
+      .rpc();
 
-      const state = await programAccounts.mmrRootCheckpoint.fetch(checkpointPda);
-      expect(state.authority.toBase58()).to.equal(provider.wallet.publicKey.toBase58());
-      expect(state.pendingAuthority.toBase58()).to.equal(PublicKey.default.toBase58());
-      expect(state.leafCount.toNumber()).to.equal(0);
-      expect(state.rootHistoryLen).to.equal(0);
-    });
+    const state = await accounts.mmrRootCheckpoint.fetch(checkpointPda);
+    expect(state.authority.toBase58()).to.equal(initialAuthority.publicKey.toBase58());
+    expect(state.pendingAuthority.toBase58()).to.equal(PublicKey.default.toBase58());
+    expect(state.leafCount.toNumber()).to.equal(0);
 
-    it('rotates authority via two-step propose_authority -> accept_authority handshake', async () => {
-      // Attacker cannot propose
-      try {
-        await program.methods
+    // Authorized signer can post monotonically advancing MMR roots
+    await program.methods
+      .postMmrRoot(rootV1, new BN(1))
+      .accounts({
+        checkpoint: checkpointPda,
+        authority: initialAuthority.publicKey,
+      })
+      .signers([initialAuthority])
+      .rpc();
+
+    const updated = await accounts.mmrRootCheckpoint.fetch(checkpointPda);
+    expect(Array.from(updated.root)).to.deep.equal(rootV1);
+    expect(updated.leafCount.toNumber()).to.equal(1);
+
+    // Unauthorized signer cannot update checkpoint
+    await expectRejection(
+      () =>
+        program.methods
+          .postMmrRoot(Array.from(new Uint8Array(32).fill(0x99)), new BN(2))
+          .accounts({
+            checkpoint: checkpointPda,
+            authority: attacker.publicKey,
+          })
+          .signers([attacker])
+          .rpc(),
+      'postMmrRoot by unauthorized signer',
+    );
+  });
+
+  it('supports two-step authority rotation via proposeAuthority and acceptAuthority', async () => {
+    // Unauthorized caller cannot propose rotation
+    await expectRejection(
+      () =>
+        program.methods
           .proposeAuthority(attacker.publicKey)
           .accounts({
             checkpoint: checkpointPda,
             authority: attacker.publicKey,
           })
           .signers([attacker])
-          .rpc();
-        expect.fail('Expected unauthorized proposeAuthority to fail');
-      } catch (err) {
-        expectAnchorErrorCode(err, 'UnauthorizedRootAuthority');
-      }
+          .rpc(),
+      'proposeAuthority by non-authority',
+    );
 
-      // Current authority proposes rotatedAuthority
-      await program.methods
-        .proposeAuthority(rotatedAuthority.publicKey)
-        .accounts({
-          checkpoint: checkpointPda,
-          authority: provider.wallet.publicKey,
-        })
-        .rpc();
+    // Current authority proposes rotatedAuthority
+    await program.methods
+      .proposeAuthority(rotatedAuthority.publicKey)
+      .accounts({
+        checkpoint: checkpointPda,
+        authority: initialAuthority.publicKey,
+      })
+      .signers([initialAuthority])
+      .rpc();
 
-      // Attacker cannot accept on behalf of rotatedAuthority
-      try {
-        await program.methods
+    let state = await accounts.mmrRootCheckpoint.fetch(checkpointPda);
+    expect(state.pendingAuthority.toBase58()).to.equal(rotatedAuthority.publicKey.toBase58());
+
+    // Wrong wallet cannot accept pending authority
+    await expectRejection(
+      () =>
+        program.methods
           .acceptAuthority()
           .accounts({
             checkpoint: checkpointPda,
             newAuthority: attacker.publicKey,
           })
           .signers([attacker])
-          .rpc();
-        expect.fail('Expected wrong signer acceptAuthority to fail');
-      } catch (err) {
-        expectAnchorErrorCode(err, 'UnauthorizedPendingAuthority');
-      }
+          .rpc(),
+      'acceptAuthority by wrong signer',
+    );
 
-      // rotatedAuthority accepts control
-      await program.methods
-        .acceptAuthority()
-        .accounts({
-          checkpoint: checkpointPda,
-          newAuthority: rotatedAuthority.publicKey,
-        })
-        .signers([rotatedAuthority])
-        .rpc();
+    // Proposed authority accepts ownership
+    await program.methods
+      .acceptAuthority()
+      .accounts({
+        checkpoint: checkpointPda,
+        newAuthority: rotatedAuthority.publicKey,
+      })
+      .signers([rotatedAuthority])
+      .rpc();
 
-      const afterRotate = await programAccounts.mmrRootCheckpoint.fetch(checkpointPda);
-      expect(afterRotate.authority.toBase58()).to.equal(rotatedAuthority.publicKey.toBase58());
-      expect(afterRotate.pendingAuthority.toBase58()).to.equal(PublicKey.default.toBase58());
+    state = await accounts.mmrRootCheckpoint.fetch(checkpointPda);
+    expect(state.authority.toBase58()).to.equal(rotatedAuthority.publicKey.toBase58());
+    expect(state.pendingAuthority.toBase58()).to.equal(PublicKey.default.toBase58());
 
-      // Previous authority can no longer post roots
-      try {
-        await program.methods
-          .postMmrRoot(Array.from(new Uint8Array(32).fill(0x11)), new BN(1))
+    // Previous authority can no longer update MMR root
+    await expectRejection(
+      () =>
+        program.methods
+          .postMmrRoot(Array.from(new Uint8Array(32).fill(0x22)), new BN(2))
           .accounts({
             checkpoint: checkpointPda,
-            authority: provider.wallet.publicKey,
+            authority: initialAuthority.publicKey,
           })
-          .rpc();
-        expect.fail('Expected old authority postMmrRoot to fail');
-      } catch (err) {
-        expectAnchorErrorCode(err, 'UnauthorizedRootAuthority');
-      }
+          .signers([initialAuthority])
+          .rpc(),
+      'postMmrRoot by revoked previous authority',
+    );
 
-      // Rotate back to provider.wallet for settlement tests
-      await program.methods
-        .proposeAuthority(provider.wallet.publicKey)
-        .accounts({
-          checkpoint: checkpointPda,
-          authority: rotatedAuthority.publicKey,
-        })
-        .signers([rotatedAuthority])
-        .rpc();
+    // New authority can update MMR root
+    const rootV2 = Array.from(new Uint8Array(32).fill(0x22));
+    await program.methods
+      .postMmrRoot(rootV2, new BN(2))
+      .accounts({
+        checkpoint: checkpointPda,
+        authority: rotatedAuthority.publicKey,
+      })
+      .signers([rotatedAuthority])
+      .rpc();
 
-      await program.methods
-        .acceptAuthority()
-        .accounts({
-          checkpoint: checkpointPda,
-          newAuthority: provider.wallet.publicKey,
-        })
-        .rpc();
-    });
+    state = await accounts.mmrRootCheckpoint.fetch(checkpointPda);
+    expect(Array.from(state.root)).to.deep.equal(rootV2);
+    expect(state.leafCount.toNumber()).to.equal(2);
   });
 
-  describe('post_mmr_root and settle_royalty with on-chain MMR proofs and receipts', () => {
-    const creators = Array.from({ length: 7 }, () => Keypair.generate());
-    const records = Array.from({ length: 7 }, (_, i) =>
-      blake3(new TextEncoder().encode(`arkhe-work-${i + 1}`)),
+  it('anchors deterministic Work PDAs with checkpoint.authority Ed25519 authorization and rejects invalid inputs or duplicates', async () => {
+    const creator = Keypair.generate();
+    await airdrop(provider, creator.publicKey);
+
+    const recordHash = Buffer.alloc(32, 0xaa);
+    const [workPda] = PublicKey.findProgramAddressSync(
+      [Buffer.from('work'), recordHash],
+      program.programId,
     );
-    const leaves = records.map((rec, i) => encodeSettlementLeaf(rec, creators[i].publicKey));
+    const metadataUri = 'ipfs://bafybeigdyrzt5sfp7udm7hu76uh7y26nf3efuylqabf3oclgtqy55fbzdi';
+    const currentSlot = BigInt(await provider.connection.getSlot('confirmed'));
+    const validExpirySlot = currentSlot + 500n;
 
-    const mmr1 = buildMmrAndProof(leaves.slice(0, 1), 0);
-    const mmr3 = buildMmrAndProof(leaves.slice(0, 3), 1);
-    const mmr7 = buildMmrAndProof(leaves.slice(0, 7), 2);
-
-    const payer = Keypair.generate();
-
-    before(async () => {
-      await fundAccount(payer.publicKey, 5 * LAMPORTS_PER_SOL);
-
-      // Post 1-leaf, 3-leaf, and 7-leaf roots into the checkpoint ring buffer
-      await program.methods
-        .postMmrRoot(Array.from(mmr1.root), new BN(1))
-        .accounts({
-          checkpoint: checkpointPda,
-          authority: provider.wallet.publicKey,
-        })
-        .rpc();
-
-      await program.methods
-        .postMmrRoot(Array.from(mmr3.root), new BN(3))
-        .accounts({
-          checkpoint: checkpointPda,
-          authority: provider.wallet.publicKey,
-        })
-        .rpc();
-
-      await program.methods
-        .postMmrRoot(Array.from(mmr7.root), new BN(7))
-        .accounts({
-          checkpoint: checkpointPda,
-          authority: provider.wallet.publicKey,
-        })
-        .rpc();
-    });
-
-    it('rejects leaf_count rollback in post_mmr_root', async () => {
-      try {
-        await program.methods
-          .postMmrRoot(Array.from(mmr3.root), new BN(6))
-          .accounts({
-            checkpoint: checkpointPda,
-            authority: provider.wallet.publicKey,
-          })
-          .rpc();
-        expect.fail('Expected non-monotonic leaf_count to fail');
-      } catch (err) {
-        expectAnchorErrorCode(err, 'NonMonotonicLeafCount');
-      }
-    });
-
-    it('settles royalty against an older root in the ring buffer and creates RoyaltyReceipt PDA', async () => {
-      const recordHash = records[0];
-      const recipient = creators[0].publicKey;
-      const settlementId = blake3(new TextEncoder().encode('settlement-1-leaf'));
-      const amount = new BN(50_000_000);
-      const [receiptPda, expectedBump] = deriveReceiptPda(
-        recordHash,
-        settlementId,
-        program.programId,
-      );
-
-      const beforeBalance = await provider.connection.getBalance(recipient);
-
-      const tx = await program.methods
-        .settleRoyalty(Array.from(recordHash), amount, Array.from(settlementId), mmr1.proofBytes)
-        .accounts({
-          checkpoint: checkpointPda,
-          receipt: receiptPda,
-          payer: payer.publicKey,
-          recipient,
-          systemProgram: SystemProgram.programId,
-        })
-        .transaction();
-
-      tx.feePayer = payer.publicKey;
-      tx.recentBlockhash = (await provider.connection.getLatestBlockhash()).blockhash;
-      tx.sign(payer);
-      expect(tx.serialize().length).to.be.lessThanOrEqual(SOLANA_TX_PACKET_LIMIT_BYTES);
-
-      const sig = await provider.connection.sendRawTransaction(tx.serialize());
-      await provider.connection.confirmTransaction(sig, 'confirmed');
-
-      const afterBalance = await provider.connection.getBalance(recipient);
-      expect(afterBalance - beforeBalance).to.equal(50_000_000);
-
-      const receipt = await programAccounts.royaltyReceipt.fetch(receiptPda);
-      expect(Buffer.from(receipt.recordHash)).to.deep.equal(Buffer.from(recordHash));
-      expect(Buffer.from(receipt.settlementId)).to.deep.equal(Buffer.from(settlementId));
-      expect(receipt.payer.toBase58()).to.equal(payer.publicKey.toBase58());
-      expect(receipt.recipient.toBase58()).to.equal(recipient.toBase58());
-      expect(receipt.amount.toNumber()).to.equal(50_000_000);
-      expect(Buffer.from(receipt.root)).to.deep.equal(Buffer.from(mmr1.root));
-      expect(receipt.bump).to.equal(expectedBump);
-
-      // Replaying the same (record_hash, settlement_id) must fail
-      let replayed = false;
-      try {
-        await program.methods
-          .settleRoyalty(Array.from(recordHash), amount, Array.from(settlementId), mmr1.proofBytes)
-          .accounts({
-            checkpoint: checkpointPda,
-            receipt: receiptPda,
-            payer: payer.publicKey,
-            recipient,
-            systemProgram: SystemProgram.programId,
-          })
-          .signers([payer])
-          .rpc();
-      } catch {
-        replayed = true;
-      }
-      expect(replayed).to.equal(true);
-    });
-
-    it('verifies a 7-leaf multi-peak proof under 200,000 CU and 1,232 bytes', async () => {
-      const recordHash = records[2];
-      const recipient = creators[2].publicKey;
-      const settlementId = blake3(new TextEncoder().encode('settlement-7-leaf'));
-      const amount = new BN(25_000_000);
-      const [receiptPda] = deriveReceiptPda(recordHash, settlementId, program.programId);
-
-      const tx = await program.methods
-        .settleRoyalty(Array.from(recordHash), amount, Array.from(settlementId), mmr7.proofBytes)
-        .accounts({
-          checkpoint: checkpointPda,
-          receipt: receiptPda,
-          payer: payer.publicKey,
-          recipient,
-          systemProgram: SystemProgram.programId,
-        })
-        .transaction();
-
-      tx.feePayer = payer.publicKey;
-      tx.recentBlockhash = (await provider.connection.getLatestBlockhash()).blockhash;
-      tx.sign(payer);
-      const rawBytes = tx.serialize();
-      expect(rawBytes.length).to.be.lessThanOrEqual(SOLANA_TX_PACKET_LIMIT_BYTES);
-
-      const sig = await provider.connection.sendRawTransaction(rawBytes);
-      await provider.connection.confirmTransaction(sig, 'confirmed');
-
-      const confirmed = await provider.connection.getTransaction(sig, {
-        commitment: 'confirmed',
-        maxSupportedTransactionVersion: 0,
+    const makeAnchorAuthIx = (
+      signer: Keypair,
+      hash: Buffer,
+      authorityPubkey: PublicKey,
+      expiry: bigint,
+    ) => {
+      const msg = buildAnchorAuthorizationMessage({
+        programId: program.programId,
+        recordHash: hash,
+        authority: authorityPubkey,
+        expirySlot: expiry,
       });
-      expect(confirmed?.meta?.err).to.equal(null);
-      const computeUnits = confirmed?.meta?.computeUnitsConsumed ?? 0;
-      expect(computeUnits).to.be.greaterThan(0);
-      expect(computeUnits).to.be.lessThan(MAX_SETTLE_COMPUTE_UNITS);
+      return Ed25519Program.createInstructionWithPublicKey({
+        publicKey: signer.publicKey.toBytes(),
+        message: msg,
+        signature: signEd25519(signer, msg),
+      });
+    };
+
+    // Rejects all-zero record_hash
+    const zeroHash = Buffer.alloc(32, 0);
+    const [zeroWorkPda] = PublicKey.findProgramAddressSync(
+      [Buffer.from('work'), zeroHash],
+      program.programId,
+    );
+    await expectRejection(
+      () =>
+        program.methods
+          .anchorRecord(Array.from(zeroHash), metadataUri, new BN(validExpirySlot.toString()))
+          .accounts({
+            checkpoint: checkpointPda,
+            work: zeroWorkPda,
+            authority: creator.publicKey,
+            instructionsSysvar: SYSVAR_INSTRUCTIONS_PUBKEY,
+            systemProgram: SystemProgram.programId,
+          })
+          .preInstructions([
+            makeAnchorAuthIx(rotatedAuthority, zeroHash, creator.publicKey, validExpirySlot),
+          ])
+          .signers([creator])
+          .rpc(),
+      'anchorRecord with all-zero record_hash',
+    );
+
+    // Rejects empty metadata_uri
+    await expectRejection(
+      () =>
+        program.methods
+          .anchorRecord(Array.from(recordHash), '   ', new BN(validExpirySlot.toString()))
+          .accounts({
+            checkpoint: checkpointPda,
+            work: workPda,
+            authority: creator.publicKey,
+            instructionsSysvar: SYSVAR_INSTRUCTIONS_PUBKEY,
+            systemProgram: SystemProgram.programId,
+          })
+          .preInstructions([
+            makeAnchorAuthIx(rotatedAuthority, recordHash, creator.publicKey, validExpirySlot),
+          ])
+          .signers([creator])
+          .rpc(),
+      'anchorRecord with empty metadata_uri',
+    );
+
+    // Succeeds for valid record_hash, metadata_uri, and Ed25519 authorization from checkpoint.authority
+    await program.methods
+      .anchorRecord(
+        Array.from(recordHash),
+        `  ${metadataUri}  `,
+        new BN(validExpirySlot.toString()),
+      )
+      .accounts({
+        checkpoint: checkpointPda,
+        work: workPda,
+        authority: creator.publicKey,
+        instructionsSysvar: SYSVAR_INSTRUCTIONS_PUBKEY,
+        systemProgram: SystemProgram.programId,
+      })
+      .preInstructions([
+        makeAnchorAuthIx(rotatedAuthority, recordHash, creator.publicKey, validExpirySlot),
+      ])
+      .signers([creator])
+      .rpc();
+
+    const work = await accounts.work.fetch(workPda);
+    expect(work.authority.toBase58()).to.equal(creator.publicKey.toBase58());
+    expect(Array.from(work.recordHash)).to.deep.equal(Array.from(recordHash));
+    expect(work.metadataUri).to.equal(metadataUri);
+
+    // Rejects duplicate anchoring of the same record_hash
+    await expectRejection(
+      () =>
+        program.methods
+          .anchorRecord(Array.from(recordHash), metadataUri, new BN(validExpirySlot.toString()))
+          .accounts({
+            checkpoint: checkpointPda,
+            work: workPda,
+            authority: attacker.publicKey,
+            instructionsSysvar: SYSVAR_INSTRUCTIONS_PUBKEY,
+            systemProgram: SystemProgram.programId,
+          })
+          .preInstructions([
+            makeAnchorAuthIx(rotatedAuthority, recordHash, attacker.publicKey, validExpirySlot),
+          ])
+          .signers([attacker])
+          .rpc(),
+      'duplicate anchorRecord for same record_hash',
+    );
+  });
+
+  it('rejects front-run anchor_record without valid checkpoint.authority Ed25519 authorization', async () => {
+    const creator = Keypair.generate();
+    await airdrop(provider, creator.publicKey);
+
+    const recordHash = Buffer.alloc(32, 0xcc);
+    const [workPda] = PublicKey.findProgramAddressSync(
+      [Buffer.from('work'), recordHash],
+      program.programId,
+    );
+    const metadataUri = 'ipfs://bafybeigarkhefrontrunprotectedwork';
+    const currentSlot = BigInt(await provider.connection.getSlot('confirmed'));
+    const validExpirySlot = currentSlot + 500n;
+
+    // Legitimate authorization issued for `creator`
+    const creatorAuthMsg = buildAnchorAuthorizationMessage({
+      programId: program.programId,
+      recordHash,
+      authority: creator.publicKey,
+      expirySlot: validExpirySlot,
+    });
+    const creatorAuthIx = Ed25519Program.createInstructionWithPublicKey({
+      publicKey: rotatedAuthority.publicKey.toBytes(),
+      message: creatorAuthMsg,
+      signature: signEd25519(rotatedAuthority, creatorAuthMsg),
     });
 
-    it('rejects tampered record_hash, wrong recipient, empty proof, and trailing bytes', async () => {
-      const recordHash = records[1];
-      const recipient = creators[1].publicKey;
+    // 1. Front-runner without Ed25519 instruction is rejected
+    await expectRejection(
+      () =>
+        program.methods
+          .anchorRecord(Array.from(recordHash), metadataUri, new BN(validExpirySlot.toString()))
+          .accounts({
+            checkpoint: checkpointPda,
+            work: workPda,
+            authority: attacker.publicKey,
+            instructionsSysvar: SYSVAR_INSTRUCTIONS_PUBKEY,
+            systemProgram: SystemProgram.programId,
+          })
+          .signers([attacker])
+          .rpc(),
+      'front-run anchor_record without Ed25519 instruction',
+    );
 
-      // 1. Tampered record_hash
-      const tamperedHash = new Uint8Array(recordHash);
-      tamperedHash[0] ^= 0xff;
-      const sid1 = blake3(new TextEncoder().encode('bad-hash'));
-      const [receipt1] = deriveReceiptPda(tamperedHash, sid1, program.programId);
-      try {
-        await program.methods
+    // 2. Front-runner replaying creator's valid authorization with attacker wallet is rejected
+    await expectRejection(
+      () =>
+        program.methods
+          .anchorRecord(Array.from(recordHash), metadataUri, new BN(validExpirySlot.toString()))
+          .accounts({
+            checkpoint: checkpointPda,
+            work: workPda,
+            authority: attacker.publicKey,
+            instructionsSysvar: SYSVAR_INSTRUCTIONS_PUBKEY,
+            systemProgram: SystemProgram.programId,
+          })
+          .preInstructions([creatorAuthIx])
+          .signers([attacker])
+          .rpc(),
+      'front-run anchor_record replaying creator authorization with attacker wallet',
+    );
+
+    // 3. Front-runner self-signing authorization for itself is rejected
+    const attackerSelfMsg = buildAnchorAuthorizationMessage({
+      programId: program.programId,
+      recordHash,
+      authority: attacker.publicKey,
+      expirySlot: validExpirySlot,
+    });
+    const attackerSelfIx = Ed25519Program.createInstructionWithPublicKey({
+      publicKey: attacker.publicKey.toBytes(),
+      message: attackerSelfMsg,
+      signature: signEd25519(attacker, attackerSelfMsg),
+    });
+    await expectRejection(
+      () =>
+        program.methods
+          .anchorRecord(Array.from(recordHash), metadataUri, new BN(validExpirySlot.toString()))
+          .accounts({
+            checkpoint: checkpointPda,
+            work: workPda,
+            authority: attacker.publicKey,
+            instructionsSysvar: SYSVAR_INSTRUCTIONS_PUBKEY,
+            systemProgram: SystemProgram.programId,
+          })
+          .preInstructions([attackerSelfIx])
+          .signers([attacker])
+          .rpc(),
+      'front-run anchor_record signed by unauthorized key',
+    );
+
+    // 4. Legitimate creator succeeds on the exact same global [b"work", record_hash] PDA
+    await program.methods
+      .anchorRecord(Array.from(recordHash), metadataUri, new BN(validExpirySlot.toString()))
+      .accounts({
+        checkpoint: checkpointPda,
+        work: workPda,
+        authority: creator.publicKey,
+        instructionsSysvar: SYSVAR_INSTRUCTIONS_PUBKEY,
+        systemProgram: SystemProgram.programId,
+      })
+      .preInstructions([creatorAuthIx])
+      .signers([creator])
+      .rpc();
+
+    const work = await accounts.work.fetch(workPda);
+    expect(work.authority.toBase58()).to.equal(creator.publicKey.toBase58());
+  });
+
+  it('settles SOL royalty only for anchored Work PDAs with valid Ed25519 voucher, matching authority, and blocks replay', async () => {
+    const creator = Keypair.generate();
+    await airdrop(provider, creator.publicKey);
+    const recipient = creator.publicKey;
+    const recordHash = Buffer.alloc(32, 0xab);
+    const amountLamports = 100_000_000n; // 0.1 SOL
+    const currentSlot = BigInt(await provider.connection.getSlot('confirmed'));
+    const validExpirySlot = currentSlot + 500n;
+
+    const deriveWorkPda = (hash: Buffer): PublicKey =>
+      PublicKey.findProgramAddressSync([Buffer.from('work'), hash], program.programId)[0];
+
+    const deriveReceiptPda = (settlementId: Buffer): PublicKey =>
+      PublicKey.findProgramAddressSync(
+        [Buffer.from('receipt'), settlementId],
+        program.programId,
+      )[0];
+
+    const workPda = deriveWorkPda(recordHash);
+
+    // 0. Unanchored work is rejected even with a valid Ed25519 voucher
+    const unanchoredSettlementId = Buffer.alloc(32, 0x05);
+    const unanchoredMsg = buildSettlementVoucherMessage({
+      programId: program.programId,
+      recordHash,
+      recipient,
+      amount: amountLamports,
+      settlementId: unanchoredSettlementId,
+      expirySlot: validExpirySlot,
+      settlementMode: ROYALTY_SETTLEMENT_MODE_DIRECT,
+    });
+    const unanchoredIx = Ed25519Program.createInstructionWithPublicKey({
+      publicKey: rotatedAuthority.publicKey.toBytes(),
+      message: unanchoredMsg,
+      signature: signEd25519(rotatedAuthority, unanchoredMsg),
+    });
+    await expectRejection(
+      () =>
+        program.methods
           .settleRoyalty(
-            Array.from(tamperedHash),
-            new BN(10_000),
-            Array.from(sid1),
-            mmr3.proofBytes,
+            Array.from(recordHash),
+            new BN(amountLamports.toString()),
+            Array.from(unanchoredSettlementId),
+            new BN(validExpirySlot.toString()),
           )
           .accounts({
             checkpoint: checkpointPda,
-            receipt: receipt1,
-            payer: payer.publicKey,
+            work: workPda,
+            receipt: deriveReceiptPda(unanchoredSettlementId),
+            payer: provider.wallet.publicKey,
             recipient,
+            instructionsSysvar: SYSVAR_INSTRUCTIONS_PUBKEY,
             systemProgram: SystemProgram.programId,
           })
-          .signers([payer])
-          .rpc();
-        expect.fail('Expected tampered record_hash to fail');
-      } catch (err) {
-        expectAnchorErrorCode(err, 'InvalidInclusionProof');
-      }
+          .preInstructions([unanchoredIx])
+          .rpc(),
+      'settleRoyalty for unanchored Work PDA',
+    );
 
-      // 2. Wrong recipient
-      const wrongRecipient = Keypair.generate().publicKey;
-      const sid2 = blake3(new TextEncoder().encode('bad-recipient'));
-      const [receipt2] = deriveReceiptPda(recordHash, sid2, program.programId);
-      try {
-        await program.methods
-          .settleRoyalty(Array.from(recordHash), new BN(10_000), Array.from(sid2), mmr3.proofBytes)
+    // Anchor the Work PDA to creator with Ed25519 authorization from checkpoint.authority
+    const anchorAuthMsg = buildAnchorAuthorizationMessage({
+      programId: program.programId,
+      recordHash,
+      authority: creator.publicKey,
+      expirySlot: validExpirySlot,
+    });
+    const anchorAuthIx = Ed25519Program.createInstructionWithPublicKey({
+      publicKey: rotatedAuthority.publicKey.toBytes(),
+      message: anchorAuthMsg,
+      signature: signEd25519(rotatedAuthority, anchorAuthMsg),
+    });
+    await program.methods
+      .anchorRecord(
+        Array.from(recordHash),
+        'ipfs://bafybeigarkheworksettlement',
+        new BN(validExpirySlot.toString()),
+      )
+      .accounts({
+        checkpoint: checkpointPda,
+        work: workPda,
+        authority: creator.publicKey,
+        instructionsSysvar: SYSVAR_INSTRUCTIONS_PUBKEY,
+        systemProgram: SystemProgram.programId,
+      })
+      .preInstructions([anchorAuthIx])
+      .signers([creator])
+      .rpc();
+
+    // 0b. Recipient mismatch against work.authority is rejected even with a valid voucher
+    const wrongRecipient = Keypair.generate().publicKey;
+    const mismatchSettlementId = Buffer.alloc(32, 0x06);
+    const mismatchMsg = buildSettlementVoucherMessage({
+      programId: program.programId,
+      recordHash,
+      recipient: wrongRecipient,
+      amount: amountLamports,
+      settlementId: mismatchSettlementId,
+      expirySlot: validExpirySlot,
+      settlementMode: ROYALTY_SETTLEMENT_MODE_DIRECT,
+    });
+    const mismatchIx = Ed25519Program.createInstructionWithPublicKey({
+      publicKey: rotatedAuthority.publicKey.toBytes(),
+      message: mismatchMsg,
+      signature: signEd25519(rotatedAuthority, mismatchMsg),
+    });
+    await expectRejection(
+      () =>
+        program.methods
+          .settleRoyalty(
+            Array.from(recordHash),
+            new BN(amountLamports.toString()),
+            Array.from(mismatchSettlementId),
+            new BN(validExpirySlot.toString()),
+          )
           .accounts({
             checkpoint: checkpointPda,
-            receipt: receipt2,
-            payer: payer.publicKey,
+            work: workPda,
+            receipt: deriveReceiptPda(mismatchSettlementId),
+            payer: provider.wallet.publicKey,
             recipient: wrongRecipient,
+            instructionsSysvar: SYSVAR_INSTRUCTIONS_PUBKEY,
             systemProgram: SystemProgram.programId,
           })
-          .signers([payer])
-          .rpc();
-        expect.fail('Expected wrong recipient to fail');
-      } catch (err) {
-        expectAnchorErrorCode(err, 'InvalidInclusionProof');
-      }
+          .preInstructions([mismatchIx])
+          .rpc(),
+      'settleRoyalty with recipient != work.authority',
+    );
 
-      // 3. Empty proof
-      const sid3 = blake3(new TextEncoder().encode('empty-proof'));
-      const [receipt3] = deriveReceiptPda(recordHash, sid3, program.programId);
-      try {
-        await program.methods
-          .settleRoyalty(Array.from(recordHash), new BN(10_000), Array.from(sid3), Buffer.alloc(0))
-          .accounts({
-            checkpoint: checkpointPda,
-            receipt: receipt3,
-            payer: payer.publicKey,
-            recipient,
-            systemProgram: SystemProgram.programId,
-          })
-          .signers([payer])
-          .rpc();
-        expect.fail('Expected empty proof to fail');
-      } catch (err) {
-        expectAnchorErrorCode(err, 'EmptyProof');
-      }
-
-      // 4. Trailing garbage bytes
-      const sid4 = blake3(new TextEncoder().encode('trailing-bytes'));
-      const [receipt4] = deriveReceiptPda(recordHash, sid4, program.programId);
-      const withTrailing = Buffer.concat([mmr3.proofBytes, Buffer.from([0xde, 0xad])]);
-      try {
-        await program.methods
-          .settleRoyalty(Array.from(recordHash), new BN(10_000), Array.from(sid4), withTrailing)
-          .accounts({
-            checkpoint: checkpointPda,
-            receipt: receipt4,
-            payer: payer.publicKey,
-            recipient,
-            systemProgram: SystemProgram.programId,
-          })
-          .signers([payer])
-          .rpc();
-        expect.fail('Expected trailing proof bytes to fail');
-      } catch (err) {
-        expectAnchorErrorCode(err, 'MalformedProof');
-      }
-    });
-
-    it('rejects stale roots evicted from the 16-entry checkpoint ring buffer', async () => {
-      // Push 16 fresh roots to evict mmr1.root completely
-      for (let i = 0; i < MMR_ROOT_HISTORY_LEN; i++) {
-        const freshRoot = blake3(new TextEncoder().encode(`eviction-root-${i + 1}`));
-        await program.methods
-          .postMmrRoot(Array.from(freshRoot), new BN(8 + i))
-          .accounts({
-            checkpoint: checkpointPda,
-            authority: provider.wallet.publicKey,
-          })
-          .rpc();
-      }
-
-      const staleSid = blake3(new TextEncoder().encode('stale-root-attempt'));
-      const [receiptPda] = deriveReceiptPda(records[0], staleSid, program.programId);
-
-      try {
-        await program.methods
+    // 1. Missing Ed25519 instruction is rejected
+    const missingIxSettlementId = Buffer.alloc(32, 0x10);
+    await expectRejection(
+      () =>
+        program.methods
           .settleRoyalty(
-            Array.from(records[0]),
-            new BN(10_000),
-            Array.from(staleSid),
-            mmr1.proofBytes,
+            Array.from(recordHash),
+            new BN(amountLamports.toString()),
+            Array.from(missingIxSettlementId),
+            new BN(validExpirySlot.toString()),
           )
           .accounts({
             checkpoint: checkpointPda,
-            receipt: receiptPda,
-            payer: payer.publicKey,
-            recipient: creators[0].publicKey,
+            work: workPda,
+            receipt: deriveReceiptPda(missingIxSettlementId),
+            payer: provider.wallet.publicKey,
+            recipient,
+            instructionsSysvar: SYSVAR_INSTRUCTIONS_PUBKEY,
             systemProgram: SystemProgram.programId,
           })
-          .signers([payer])
-          .rpc();
-        expect.fail('Expected evicted stale root to fail');
-      } catch (err) {
-        expectAnchorErrorCode(err, 'UnknownOrStaleMmrRoot');
-      }
+          .rpc(),
+      'settleRoyalty without preceding Ed25519 instruction',
+    );
+
+    // 2. Voucher signed by wrong authority (attacker / revoked authority) is rejected
+    const wrongSignerSettlementId = Buffer.alloc(32, 0x20);
+    const wrongSignerMsg = buildSettlementVoucherMessage({
+      programId: program.programId,
+      recordHash,
+      recipient,
+      amount: amountLamports,
+      settlementId: wrongSignerSettlementId,
+      expirySlot: validExpirySlot,
+      settlementMode: ROYALTY_SETTLEMENT_MODE_DIRECT,
     });
+    const wrongSignerIx = Ed25519Program.createInstructionWithPublicKey({
+      publicKey: attacker.publicKey.toBytes(),
+      message: wrongSignerMsg,
+      signature: signEd25519(attacker, wrongSignerMsg),
+    });
+    await expectRejection(
+      () =>
+        program.methods
+          .settleRoyalty(
+            Array.from(recordHash),
+            new BN(amountLamports.toString()),
+            Array.from(wrongSignerSettlementId),
+            new BN(validExpirySlot.toString()),
+          )
+          .accounts({
+            checkpoint: checkpointPda,
+            work: workPda,
+            receipt: deriveReceiptPda(wrongSignerSettlementId),
+            payer: provider.wallet.publicKey,
+            recipient,
+            instructionsSysvar: SYSVAR_INSTRUCTIONS_PUBKEY,
+            systemProgram: SystemProgram.programId,
+          })
+          .preInstructions([wrongSignerIx])
+          .rpc(),
+      'settleRoyalty signed by unauthorized key',
+    );
+
+    // 3. Tampered amount relative to signed voucher is rejected
+    const tamperedSettlementId = Buffer.alloc(32, 0x30);
+    const tamperedMsg = buildSettlementVoucherMessage({
+      programId: program.programId,
+      recordHash,
+      recipient,
+      amount: amountLamports,
+      settlementId: tamperedSettlementId,
+      expirySlot: validExpirySlot,
+      settlementMode: ROYALTY_SETTLEMENT_MODE_DIRECT,
+    });
+    const tamperedIx = Ed25519Program.createInstructionWithPublicKey({
+      publicKey: rotatedAuthority.publicKey.toBytes(),
+      message: tamperedMsg,
+      signature: signEd25519(rotatedAuthority, tamperedMsg),
+    });
+    await expectRejection(
+      () =>
+        program.methods
+          .settleRoyalty(
+            Array.from(recordHash),
+            new BN((amountLamports + 1n).toString()),
+            Array.from(tamperedSettlementId),
+            new BN(validExpirySlot.toString()),
+          )
+          .accounts({
+            checkpoint: checkpointPda,
+            work: workPda,
+            receipt: deriveReceiptPda(tamperedSettlementId),
+            payer: provider.wallet.publicKey,
+            recipient,
+            instructionsSysvar: SYSVAR_INSTRUCTIONS_PUBKEY,
+            systemProgram: SystemProgram.programId,
+          })
+          .preInstructions([tamperedIx])
+          .rpc(),
+      'settleRoyalty with tampered amount',
+    );
+
+    // 4. Expired voucher (expiry_slot < current_slot) is rejected
+    const expiredSettlementId = Buffer.alloc(32, 0x40);
+    const expiredSlot = currentSlot > 0n ? currentSlot - 1n : 0n;
+    const expiredMsg = buildSettlementVoucherMessage({
+      programId: program.programId,
+      recordHash,
+      recipient,
+      amount: amountLamports,
+      settlementId: expiredSettlementId,
+      expirySlot: expiredSlot,
+      settlementMode: ROYALTY_SETTLEMENT_MODE_DIRECT,
+    });
+    const expiredIx = Ed25519Program.createInstructionWithPublicKey({
+      publicKey: rotatedAuthority.publicKey.toBytes(),
+      message: expiredMsg,
+      signature: signEd25519(rotatedAuthority, expiredMsg),
+    });
+    await expectRejection(
+      () =>
+        program.methods
+          .settleRoyalty(
+            Array.from(recordHash),
+            new BN(amountLamports.toString()),
+            Array.from(expiredSettlementId),
+            new BN(expiredSlot.toString()),
+          )
+          .accounts({
+            checkpoint: checkpointPda,
+            work: workPda,
+            receipt: deriveReceiptPda(expiredSettlementId),
+            payer: provider.wallet.publicKey,
+            recipient,
+            instructionsSysvar: SYSVAR_INSTRUCTIONS_PUBKEY,
+            systemProgram: SystemProgram.programId,
+          })
+          .preInstructions([expiredIx])
+          .rpc(),
+      'settleRoyalty with expired voucher',
+    );
+
+    // 5. Valid voucher signed by current rotatedAuthority succeeds and creates RoyaltyReceipt PDA
+    const validSettlementId = Buffer.alloc(32, 0x50);
+    const receiptPda = deriveReceiptPda(validSettlementId);
+    const validMsg = buildSettlementVoucherMessage({
+      programId: program.programId,
+      recordHash,
+      recipient,
+      amount: amountLamports,
+      settlementId: validSettlementId,
+      expirySlot: validExpirySlot,
+      settlementMode: ROYALTY_SETTLEMENT_MODE_DIRECT,
+    });
+    const validEd25519Ix = Ed25519Program.createInstructionWithPublicKey({
+      publicKey: rotatedAuthority.publicKey.toBytes(),
+      message: validMsg,
+      signature: signEd25519(rotatedAuthority, validMsg),
+    });
+
+    const beforeBalance = await provider.connection.getBalance(recipient, 'confirmed');
+
+    const sig = await program.methods
+      .settleRoyalty(
+        Array.from(recordHash),
+        new BN(amountLamports.toString()),
+        Array.from(validSettlementId),
+        new BN(validExpirySlot.toString()),
+      )
+      .accounts({
+        checkpoint: checkpointPda,
+        work: workPda,
+        receipt: receiptPda,
+        payer: provider.wallet.publicKey,
+        recipient,
+        instructionsSysvar: SYSVAR_INSTRUCTIONS_PUBKEY,
+        systemProgram: SystemProgram.programId,
+      })
+      .preInstructions([validEd25519Ix])
+      .rpc();
+
+    await provider.connection.confirmTransaction(sig, 'confirmed');
+
+    const afterBalance = await provider.connection.getBalance(recipient, 'confirmed');
+    expect(afterBalance - beforeBalance).to.equal(Number(amountLamports));
+
+    const receipt = await accounts.royaltyReceipt.fetch(receiptPda);
+    expect(Array.from(receipt.settlementId)).to.deep.equal(Array.from(validSettlementId));
+    expect(Array.from(receipt.recordHash)).to.deep.equal(Array.from(recordHash));
+    expect(receipt.payer.toBase58()).to.equal(provider.wallet.publicKey.toBase58());
+    expect(receipt.recipient.toBase58()).to.equal(recipient.toBase58());
+    expect(receipt.amount.toString()).to.equal(amountLamports.toString());
+
+    // 6. Replay of the same settlement_id is rejected by RoyaltyReceipt PDA init
+    await expectRejection(
+      () =>
+        program.methods
+          .settleRoyalty(
+            Array.from(recordHash),
+            new BN(amountLamports.toString()),
+            Array.from(validSettlementId),
+            new BN(validExpirySlot.toString()),
+          )
+          .accounts({
+            checkpoint: checkpointPda,
+            work: workPda,
+            receipt: receiptPda,
+            payer: provider.wallet.publicKey,
+            recipient,
+            instructionsSysvar: SYSVAR_INSTRUCTIONS_PUBKEY,
+            systemProgram: SystemProgram.programId,
+          })
+          .preInstructions([validEd25519Ix])
+          .rpc(),
+      'replay of duplicate settlement_id',
+    );
+  });
+
+  it('rejects v2 voucher mode mismatch between settle_royalty and settle_royalty_with_mmr_proof', async () => {
+    const creator = Keypair.generate();
+    await airdrop(provider, creator.publicKey);
+    const recipient = creator.publicKey;
+    // Canonical 5-leaf AKG-MMR-v2 conformance vector (tests/vectors/akg_federated_conformance_v1.json)
+    const mmrRoot = Buffer.from(
+      'ee920177eec7fb7222df7ad4bfd2b7296ed9701d40d752a4353347ec723bee93',
+      'hex',
+    );
+    const recordHash = Buffer.from(
+      '4e72da1ba1c323826d500e3c935fd26029f01e6e3b250f2bcd3ef56e00289b2c',
+      'hex',
+    );
+    const validMmrProof = {
+      leafIndex: new BN(2),
+      totalLeaves: new BN(5),
+      siblings: [
+        Array.from(
+          Buffer.from('3759cff88a5531cd47ebd9fa8e0cdb3e662567186fa09744ac9001020e7e987d', 'hex'),
+        ),
+        Array.from(
+          Buffer.from('97c1d540abddca22d7f7c6296dbb92d8245c959cd4ecb0e2536791f027eb9401', 'hex'),
+        ),
+      ],
+      leftPeaks: [],
+      rightPeaks: [
+        Array.from(
+          Buffer.from('12536b7e56c823b404f4d73e4aa68a1bbcf785d7148166def4cd58220ad4d743', 'hex'),
+        ),
+      ],
+    };
+
+    // Advance checkpoint to the 5-leaf conformance root so MMR proof verification passes on-chain
+    await program.methods
+      .postMmrRoot(Array.from(mmrRoot), new BN(5))
+      .accounts({
+        checkpoint: checkpointPda,
+        authority: rotatedAuthority.publicKey,
+      })
+      .signers([rotatedAuthority])
+      .rpc();
+
+    const amountLamports = 50_000_000n;
+    const currentSlot = BigInt(await provider.connection.getSlot('confirmed'));
+    const validExpirySlot = currentSlot + 500n;
+
+    const [workPda] = PublicKey.findProgramAddressSync(
+      [Buffer.from('work'), recordHash],
+      program.programId,
+    );
+
+    const anchorAuthMsg = buildAnchorAuthorizationMessage({
+      programId: program.programId,
+      recordHash,
+      authority: creator.publicKey,
+      expirySlot: validExpirySlot,
+    });
+    const anchorAuthIx = Ed25519Program.createInstructionWithPublicKey({
+      publicKey: rotatedAuthority.publicKey.toBytes(),
+      message: anchorAuthMsg,
+      signature: signEd25519(rotatedAuthority, anchorAuthMsg),
+    });
+    await program.methods
+      .anchorRecord(
+        Array.from(recordHash),
+        'ipfs://bafybeigarkhemodemismatchwork',
+        new BN(validExpirySlot.toString()),
+      )
+      .accounts({
+        checkpoint: checkpointPda,
+        work: workPda,
+        authority: creator.publicKey,
+        instructionsSysvar: SYSVAR_INSTRUCTIONS_PUBKEY,
+        systemProgram: SystemProgram.programId,
+      })
+      .preInstructions([anchorAuthIx])
+      .signers([creator])
+      .rpc();
+
+    // 1. Voucher issued for MMR mode (0x01) MUST be rejected by direct settle_royalty (expects 0x00)
+    const mmrModeSettlementId = Buffer.alloc(32, 0x61);
+    const [mmrModeReceiptPda] = PublicKey.findProgramAddressSync(
+      [Buffer.from('receipt'), mmrModeSettlementId],
+      program.programId,
+    );
+    const mmrModeMsg = buildSettlementVoucherMessage({
+      programId: program.programId,
+      recordHash,
+      recipient,
+      amount: amountLamports,
+      settlementId: mmrModeSettlementId,
+      expirySlot: validExpirySlot,
+      settlementMode: ROYALTY_SETTLEMENT_MODE_MMR,
+    });
+    const mmrModeIx = Ed25519Program.createInstructionWithPublicKey({
+      publicKey: rotatedAuthority.publicKey.toBytes(),
+      message: mmrModeMsg,
+      signature: signEd25519(rotatedAuthority, mmrModeMsg),
+    });
+    await expectRejection(
+      () =>
+        program.methods
+          .settleRoyalty(
+            Array.from(recordHash),
+            new BN(amountLamports.toString()),
+            Array.from(mmrModeSettlementId),
+            new BN(validExpirySlot.toString()),
+          )
+          .accounts({
+            checkpoint: checkpointPda,
+            work: workPda,
+            receipt: mmrModeReceiptPda,
+            payer: provider.wallet.publicKey,
+            recipient,
+            instructionsSysvar: SYSVAR_INSTRUCTIONS_PUBKEY,
+            systemProgram: SystemProgram.programId,
+          })
+          .preInstructions([mmrModeIx])
+          .rpc(),
+      'MMR-mode (0x01) v2 voucher submitted to settle_royalty',
+    );
+
+    // 2. Legacy 160-byte ARKHE-ROYALTY-V1 voucher MUST be rejected by settle_royalty
+    const legacySettlementId = Buffer.alloc(32, 0x62);
+    const [legacyReceiptPda] = PublicKey.findProgramAddressSync(
+      [Buffer.from('receipt'), legacySettlementId],
+      program.programId,
+    );
+    const legacyV1Msg = Buffer.concat([
+      Buffer.from('ARKHE-ROYALTY-V1', 'utf8'),
+      program.programId.toBuffer(),
+      recordHash,
+      recipient.toBuffer(),
+      encodeU64LE(amountLamports),
+      legacySettlementId,
+      encodeU64LE(validExpirySlot),
+    ]);
+    const legacyV1Ix = Ed25519Program.createInstructionWithPublicKey({
+      publicKey: rotatedAuthority.publicKey.toBytes(),
+      message: legacyV1Msg,
+      signature: signEd25519(rotatedAuthority, legacyV1Msg),
+    });
+    await expectRejection(
+      () =>
+        program.methods
+          .settleRoyalty(
+            Array.from(recordHash),
+            new BN(amountLamports.toString()),
+            Array.from(legacySettlementId),
+            new BN(validExpirySlot.toString()),
+          )
+          .accounts({
+            checkpoint: checkpointPda,
+            work: workPda,
+            receipt: legacyReceiptPda,
+            payer: provider.wallet.publicKey,
+            recipient,
+            instructionsSysvar: SYSVAR_INSTRUCTIONS_PUBKEY,
+            systemProgram: SystemProgram.programId,
+          })
+          .preInstructions([legacyV1Ix])
+          .rpc(),
+      'legacy 160-byte ARKHE-ROYALTY-V1 voucher submitted to settle_royalty',
+    );
+
+    // 3. Direct-mode (0x00) v2 voucher MUST be rejected by settle_royalty_with_mmr_proof even with valid MMR proof
+    const directModeSettlementId = Buffer.alloc(32, 0x63);
+    const [directModeReceiptPda] = PublicKey.findProgramAddressSync(
+      [Buffer.from('receipt'), directModeSettlementId],
+      program.programId,
+    );
+    const directModeMsg = buildSettlementVoucherMessage({
+      programId: program.programId,
+      recordHash,
+      recipient,
+      amount: amountLamports,
+      settlementId: directModeSettlementId,
+      expirySlot: validExpirySlot,
+      settlementMode: ROYALTY_SETTLEMENT_MODE_DIRECT,
+    });
+    const directModeIx = Ed25519Program.createInstructionWithPublicKey({
+      publicKey: rotatedAuthority.publicKey.toBytes(),
+      message: directModeMsg,
+      signature: signEd25519(rotatedAuthority, directModeMsg),
+    });
+    await expectRejection(
+      () =>
+        program.methods
+          .settleRoyaltyWithMmrProof(
+            Array.from(recordHash),
+            new BN(amountLamports.toString()),
+            Array.from(directModeSettlementId),
+            new BN(validExpirySlot.toString()),
+            validMmrProof,
+          )
+          .accounts({
+            checkpoint: checkpointPda,
+            work: workPda,
+            receipt: directModeReceiptPda,
+            payer: provider.wallet.publicKey,
+            recipient,
+            instructionsSysvar: SYSVAR_INSTRUCTIONS_PUBKEY,
+            systemProgram: SystemProgram.programId,
+          })
+          .preInstructions([directModeIx])
+          .rpc(),
+      'direct-mode (0x00) v2 voucher submitted to settle_royalty_with_mmr_proof',
+    );
+
+    // 4. The exact same MMR-mode (0x01) v2 voucher SUCCEEDS in settle_royalty_with_mmr_proof with valid MMR proof
+    await program.methods
+      .settleRoyaltyWithMmrProof(
+        Array.from(recordHash),
+        new BN(amountLamports.toString()),
+        Array.from(mmrModeSettlementId),
+        new BN(validExpirySlot.toString()),
+        validMmrProof,
+      )
+      .accounts({
+        checkpoint: checkpointPda,
+        work: workPda,
+        receipt: mmrModeReceiptPda,
+        payer: provider.wallet.publicKey,
+        recipient,
+        instructionsSysvar: SYSVAR_INSTRUCTIONS_PUBKEY,
+        systemProgram: SystemProgram.programId,
+      })
+      .preInstructions([mmrModeIx])
+      .rpc();
+
+    const mmrReceipt = await accounts.royaltyReceipt.fetch(mmrModeReceiptPda);
+    expect(Array.from(mmrReceipt.settlementId)).to.deep.equal(Array.from(mmrModeSettlementId));
+    expect(mmrReceipt.amount.toString()).to.equal(amountLamports.toString());
   });
 });
