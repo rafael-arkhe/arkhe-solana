@@ -178,7 +178,7 @@ export function ActivityFeedPanel() {
                 onClick={() => setStatusFilter(option.value)}
                 className={`min-w-6 min-h-6 px-2.5 py-1 rounded-full text-[11px] font-medium border transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-tertiary focus-visible:ring-offset-2 focus-visible:ring-offset-surface-container ${
                   isSelected
-                    ? 'bg-tertiary/15 border-tertiary text-tertiary'
+                    ? 'bg-primary-container border-primary-container text-on-primary-container'
                     : 'bg-surface-container-low border-outline-variant hover:border-outline text-on-surface-variant hover:text-on-surface'
                 }`}
               >
@@ -231,9 +231,11 @@ export function ActivityFeedPanel() {
       {/* Live / Demo Transaction Feed */}
       <div
         role="log"
+        // biome-ignore lint/a11y/noNoninteractiveTabindex: Região rolável (overflow-y-auto) exige tabIndex=0 para rolagem por teclado (WCAG 2.2 SC 2.1.1 scrollable-region-focusable).
+        tabIndex={0}
         aria-live="polite"
         aria-label={t('activity.ariaLabel')}
-        className="divide-y divide-outline-variant/60 max-h-[520px] overflow-y-auto custom-scrollbar"
+        className="divide-y divide-outline-variant/60 max-h-[520px] overflow-y-auto custom-scrollbar focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-tertiary"
       >
         {activities.length === 0 ? (
           <div className="px-6 py-12 text-center flex flex-col items-center justify-center">

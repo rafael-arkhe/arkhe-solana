@@ -105,7 +105,7 @@ export const SOLANA_APP_CATALOG = {
 
   // Activity feed panel
   'activity.title': 'Atividade da Carteira',
-  'activity.ariaLabel': 'Registro de atividades da carteira',
+  'activity.ariaLabel': 'Histórico de atividade da carteira',
   'activity.emptyLive':
     'Nenhuma operação enviada nesta sessão. Suas confirmações de registro e royalties aparecerão aqui.',
   'activity.emptyDemo':
@@ -137,6 +137,10 @@ export const SOLANA_APP_CATALOG = {
   'registration.title': 'Registrar Obra e Comprovar Autoria',
   'registration.subtitle':
     'Calcule a impressão digital criptográfica BLAKE3 localmente no navegador e registre a autoria da sua obra na conta PDA Work via anchor_record com pré-autorização Ed25519 ARKHE-ANCHOR-V1.',
+  'registration.liveIssuerMissingTitle': 'Emissor ARKHE-ANCHOR-V1 não configurado neste ambiente',
+  'registration.liveIssuerMissingDescription':
+    'A ancoragem on-chain (anchor_record) exige uma pré-autorização Ed25519 ARKHE-ANCHOR-V1 assinada por checkpoint.authority (configure VITE_ARKHE_ANCHOR_ISSUER_URL ou importe/cole uma pré-autorização abaixo). Enquanto nenhuma pré-autorização válida for informada, o envio Live permanece desabilitado — ou alterne para o Modo Demo Offline para testar localmente.',
+  'registration.switchToDemoCta': 'Alternar para Demo Offline',
   'registration.walletActionLabel': 'assinar e registrar obras na Solana',
   'registration.step1Heading': '1. Cálculo Local da Impressão Digital (BLAKE3)',
   'registration.step2Heading': '2. Metadados da Obra e Assinatura',
@@ -150,6 +154,7 @@ export const SOLANA_APP_CATALOG = {
   'registration.hashingButton': 'Calculando...',
   'registration.hashComputed': 'BLAKE3 calculado ({backend})',
   'registration.submitLive': 'Assinar e Registrar Obra',
+  'registration.submitLiveUnavailable': 'Ancoragem Live indisponível (sem emissor)',
   'registration.submitDemo': 'Registrar Obra Localmente (Demo)',
   'registration.submitting': 'Aguardando assinatura...',
   'registration.recentHeading': 'Obras Registradas Recentemente ({count})',

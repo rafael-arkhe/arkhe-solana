@@ -5,13 +5,15 @@ use arkhe_provenance_mcp::preflight::{
     VerifiedPreflight,
 };
 use arkhe_provenance_mcp::royalty::{
-    reconcile_with_settlement_port, ReconciliationState, RoyaltyStatus,
+    reconcile_royalty_with_sources, reconcile_with_settlement_port, ReconciliationState,
+    RoyaltyStatus,
 };
 use arkhe_provenance_mcp::settlement::{
     anchor_account_discriminator, anchor_instruction_discriminator, derive_work_pda,
-    deserialize_legacy_transaction, NoopSettlementAnchor, OnChainRoyaltyAccount,
-    PreparedSolanaAnchorTx, RpcSolanaSettlement, SettlementError, SolanaAnchorRequest,
-    SolanaSettlementPort, VerifiedSolanaAnchor, DEFAULT_SOLANA_PROGRAM_ID,
+    deserialize_legacy_transaction, CrossChainReceipt, NoopSettlementAnchor, OnChainRoyaltyAccount,
+    PreparedSolanaAnchorTx, RoyaltyReceiptSource, RpcSolanaSettlement, SettlementError,
+    SettlementProtocol, SolanaAnchorRequest, SolanaSettlementPort, VerifiedSolanaAnchor,
+    DEFAULT_SOLANA_PROGRAM_ID,
 };
 use arkhe_provenance_mcp::tools::provenance::{
     ProvenanceError, ProvenanceService, VerifyProvenanceRequest,
@@ -482,6 +484,146 @@ async fn royalty_reconciliation_reports_unanchored_when_missing_onchain() {
         reconcile_with_settlement_port(sample_db_royalty("pending", "SOL"), &settlement).await;
     assert_eq!(reconciled.reconciliation, ReconciliationState::Unanchored);
     assert!(reconciled.onchain_settlement.is_none());
+}
+
+#[tokio::test]
+async fn mcp_royalty_status_overlaps_rpc_and_batches_sql() {
+    use chrono::Utc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::time::{Duration, Instant};
+
+    struct DelayedSolanaSettlement {
+        delay: Duration,
+    }
+
+    #[async_trait]
+    impl SolanaSettlementPort for DelayedSolanaSettlement {
+        fn is_enabled(&self) -> bool {
+            true
+        }
+
+        async fn prepare_anchor_transaction(
+            &self,
+            _req: SolanaAnchorRequest,
+        ) -> Result<Option<PreparedSolanaAnchorTx>, SettlementError> {
+            Ok(None)
+        }
+
+        async fn verify_anchor_transaction(
+            &self,
+            _tx_signature: &str,
+            _record_hash_hex: &str,
+        ) -> Result<VerifiedSolanaAnchor, SettlementError> {
+            Err(SettlementError::Rpc("unused in test".into()))
+        }
+
+        async fn get_royalty_settlement(
+            &self,
+            work_key: &str,
+        ) -> Result<Option<OnChainRoyaltyAccount>, SettlementError> {
+            tokio::time::sleep(self.delay).await;
+            Ok(Some(OnChainRoyaltyAccount {
+                account_address: "So1anaRoyaltyAccount111111111111111111111111".into(),
+                work_key: work_key.to_owned(),
+                state: "anchored".into(),
+                currency: Some("USDC".into()),
+                authority: Some("4fYNw3dojWmQ4dXtSGE9epjRGy9pFSx62YypT7avPYvA".into()),
+                metadata_uri: Some("https://arkhe.example/c2pa/work-parallel".into()),
+                anchored_at_slot: Some(312_440_200),
+                tx_signature: None,
+                slot: 312_440_200,
+            }))
+        }
+    }
+
+    struct CountingDelayedReceiptSource {
+        delay: Duration,
+        batch_calls: Arc<AtomicUsize>,
+        single_calls: Arc<AtomicUsize>,
+        last_batch_len: Arc<AtomicUsize>,
+    }
+
+    #[async_trait]
+    impl RoyaltyReceiptSource for CountingDelayedReceiptSource {
+        async fn receipts_for_work(&self, work_id: &str) -> Vec<CrossChainReceipt> {
+            self.single_calls.fetch_add(1, Ordering::SeqCst);
+            tokio::time::sleep(self.delay).await;
+            vec![CrossChainReceipt {
+                receipt_id: format!("single-{work_id}"),
+                work_id: work_id.to_owned(),
+                protocol: SettlementProtocol::CircleCctp,
+                status: "settled".into(),
+                amount_minor_units: 100_000,
+                currency: "USDC".into(),
+                solana_tx_signature: format!("sig-{work_id}"),
+                source_tx_hash: Some("0xsingle".into()),
+                recorded_at: Utc::now(),
+            }]
+        }
+
+        async fn receipts_for_work_keys(&self, work_keys: &[String]) -> Vec<CrossChainReceipt> {
+            self.batch_calls.fetch_add(1, Ordering::SeqCst);
+            self.last_batch_len.store(work_keys.len(), Ordering::SeqCst);
+            tokio::time::sleep(self.delay).await;
+            work_keys
+                .iter()
+                .map(|key| CrossChainReceipt {
+                    receipt_id: format!("batch-{key}"),
+                    work_id: key.clone(),
+                    protocol: SettlementProtocol::CircleCctp,
+                    status: "settled".into(),
+                    amount_minor_units: 100_000,
+                    currency: "USDC".into(),
+                    solana_tx_signature: format!("sig-{key}"),
+                    source_tx_hash: Some("0xbatch".into()),
+                    recorded_at: Utc::now(),
+                })
+                .collect()
+        }
+    }
+
+    let delay = Duration::from_millis(50);
+    let settlement = DelayedSolanaSettlement { delay };
+    let batch_calls = Arc::new(AtomicUsize::new(0));
+    let single_calls = Arc::new(AtomicUsize::new(0));
+    let last_batch_len = Arc::new(AtomicUsize::new(0));
+    let receipt_source = CountingDelayedReceiptSource {
+        delay,
+        batch_calls: Arc::clone(&batch_calls),
+        single_calls: Arc::clone(&single_calls),
+        last_batch_len: Arc::clone(&last_batch_len),
+    };
+
+    let work_keys: Vec<String> = (0..10).map(|i| format!("work-key-{i}")).collect();
+    let started = Instant::now();
+    let reconciled = reconcile_royalty_with_sources(
+        sample_db_royalty("pending", "USDC"),
+        &work_keys,
+        &settlement,
+        Some(&receipt_source),
+    )
+    .await;
+    let elapsed = started.elapsed();
+
+    assert!(
+        elapsed < Duration::from_millis(90),
+        "expected concurrent RPC + batched SQL to complete in <90ms, took {elapsed:?}"
+    );
+    assert_eq!(
+        batch_calls.load(Ordering::SeqCst),
+        1,
+        "expected receipts_for_work_keys to be called exactly once"
+    );
+    assert_eq!(
+        single_calls.load(Ordering::SeqCst),
+        0,
+        "expected receipts_for_work not to be called in a sequential loop"
+    );
+    assert_eq!(last_batch_len.load(Ordering::SeqCst), 10);
+    assert!(reconciled.onchain_settlement.is_some());
+    assert_eq!(reconciled.bridge_receipts.len(), 10);
+    assert_eq!(reconciled.reconciled_total_minor_units, 1_000_000);
+    assert_eq!(reconciled.reconciled_state.as_deref(), Some("settled"));
 }
 
 /// Optional live validator test: set `SOLANA_TEST_VALIDATOR_RPC_URL` (e.g. `http://127.0.0.1:8899`)

@@ -12,7 +12,16 @@ import {
 } from '@solana/web3.js';
 import { Buffer } from 'buffer';
 import { bytesToHex, getArkheProgramId, hexToBytes, SPL_MEMO_PROGRAM_ID } from '../solana/config';
-import { IDL } from './arkhe_verify';
+import type { ArkheVerify } from './arkhe_verify';
+
+let cachedIdlPromise: Promise<ArkheVerify> | null = null;
+
+function loadAnchorIdl(): Promise<ArkheVerify> {
+  if (!cachedIdlPromise) {
+    cachedIdlPromise = import('./arkhe_verify').then((mod) => mod.IDL);
+  }
+  return cachedIdlPromise;
+}
 
 export const ARKHE_MEMO_VERSION = 'arkhe-memo-v1' as const;
 export const ROYALTY_VOUCHER_DOMAIN_V2 = 'ARKHE-ROYALTY-V2' as const;
@@ -787,7 +796,7 @@ export async function buildAnchorRecordTx(params: {
   }
 
   const programId = params.programId ?? getArkheProgramId();
-  const idlIx = getIdlInstruction('anchorRecord');
+  const idlIx = await getIdlInstruction('anchorRecord');
   const discriminator = await computeAnchorDiscriminator('global', toSnakeCase(idlIx.name));
   const [checkpointPda] = deriveMmrRootPda(programId);
   const [workPda, bump] = deriveWorkPda(params.recordHash, programId);
@@ -1155,7 +1164,8 @@ export async function encodeMmrRootCheckpointData(checkpoint: {
   starkEmergencyEnabled?: boolean;
 }): Promise<Uint8Array> {
   assertValid32ByteHash(checkpoint.root, 'Raiz MMR');
-  const discriminator = await computeAnchorDiscriminator('account', IDL.accounts[0].name);
+  const idl = await loadAnchorIdl();
+  const discriminator = await computeAnchorDiscriminator('account', idl.accounts[0].name);
   const pendingAuthorityBytes = checkpoint.pendingAuthority
     ? checkpoint.pendingAuthority.toBytes()
     : new Uint8Array(32);
@@ -1205,7 +1215,8 @@ export async function fetchMmrRootCheckpoint(
   if (!info || info.data.length < MMR_ROOT_CHECKPOINT_BYTE_LEN) return null;
 
   const data = new Uint8Array(info.data);
-  const discriminator = await computeAnchorDiscriminator('account', IDL.accounts[0].name);
+  const idl = await loadAnchorIdl();
+  const discriminator = await computeAnchorDiscriminator('account', idl.accounts[0].name);
   for (let i = 0; i < 8; i++) {
     if (data[i] !== discriminator[i]) {
       return null;
@@ -1214,7 +1225,7 @@ export async function fetchMmrRootCheckpoint(
   return decodeMmrRootCheckpointData(checkpointPda, data);
 }
 
-function getIdlInstruction(
+async function getIdlInstruction(
   name:
     | 'initializeCheckpoint'
     | 'proposeAuthority'
@@ -1226,7 +1237,8 @@ function getIdlInstruction(
     | 'settleRoyalty'
     | 'settleRoyaltyWithMmrProof',
 ) {
-  const ix = IDL.instructions.find((item) => item.name === name);
+  const idl = await loadAnchorIdl();
+  const ix = idl.instructions.find((item) => item.name === name);
   if (!ix) {
     throw new Error(`Instrução ${name} não encontrada no IDL arkhe_verify.`);
   }
@@ -1253,7 +1265,7 @@ export async function buildPostMmrRootTx(params: {
   }
 
   const programId = params.programId ?? getArkheProgramId();
-  const idlIx = getIdlInstruction('postMmrRoot');
+  const idlIx = await getIdlInstruction('postMmrRoot');
   const discriminator = await computeAnchorDiscriminator('global', toSnakeCase(idlIx.name));
   const [checkpointPda, bump] = deriveMmrRootPda(programId);
 
@@ -1308,7 +1320,7 @@ export async function buildSettleRoyaltyTx(params: {
   }
 
   const programId = params.programId ?? getArkheProgramId();
-  const idlIx = getIdlInstruction('settleRoyalty');
+  const idlIx = await getIdlInstruction('settleRoyalty');
   const discriminator = await computeAnchorDiscriminator('global', toSnakeCase(idlIx.name));
   const [checkpointPda] = deriveMmrRootPda(programId);
   const [workPda] = deriveWorkPda(params.recordHash, programId);
@@ -1388,7 +1400,7 @@ export async function buildVerifyMmrInclusionTx(params: {
   const encodedProof = encodeMmrInclusionProofArgs(params.proof, MAX_VERIFY_MMR_SINGLE_TX_HASHES);
 
   const programId = params.programId ?? getArkheProgramId();
-  const idlIx = getIdlInstruction('verifyMmrInclusion');
+  const idlIx = await getIdlInstruction('verifyMmrInclusion');
   const discriminator = await computeAnchorDiscriminator('global', toSnakeCase(idlIx.name));
   const [checkpointPda, bump] = deriveMmrRootPda(programId);
 
@@ -1444,7 +1456,7 @@ export async function buildSettleRoyaltyWithMmrProofTx(params: {
   const encodedProof = encodeMmrInclusionProofArgs(params.proof, MAX_SETTLE_MMR_SINGLE_TX_HASHES);
 
   const programId = params.programId ?? getArkheProgramId();
-  const idlIx = getIdlInstruction('settleRoyaltyWithMmrProof');
+  const idlIx = await getIdlInstruction('settleRoyaltyWithMmrProof');
   const discriminator = await computeAnchorDiscriminator('global', toSnakeCase(idlIx.name));
   const [checkpointPda] = deriveMmrRootPda(programId);
   const [workPda] = deriveWorkPda(params.recordHash, programId);

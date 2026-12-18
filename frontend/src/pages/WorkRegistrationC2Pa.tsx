@@ -28,7 +28,12 @@ import { StatusBanner } from '../components/StatusBanner';
 import { ConnectWalletBanner } from '../components/WalletPromptBanner';
 import { computeHash } from '../gpu/hash';
 import { useSolanaCopy } from '../i18n/solanaCopy';
-import { bytesToHex, getArkheProgramId, truncateAddress } from '../solana/config';
+import {
+  bytesToHex,
+  getArkheProgramId,
+  isLiveAnchorIssuerConfigured,
+  truncateAddress,
+} from '../solana/config';
 import { DEMO_AUTHORITY_ADDRESS } from '../solana/demoWorkspace';
 import { useSolanaWorkspace } from '../solana/SolanaWorkspaceContext';
 import { useInputBoundResult } from '../solana/useInputBoundResult';
@@ -37,6 +42,7 @@ export default function WorkRegistrationC2Pa() {
   const { connected, publicKey } = useWallet();
   const {
     mode,
+    setMode,
     works,
     mmrCheckpoint,
     telemetry,
@@ -47,7 +53,8 @@ export default function WorkRegistrationC2Pa() {
   } = useSolanaWorkspace();
   const { t } = useSolanaCopy();
   const isDemo = mode === 'demo';
-  const activeProgramId = programId ?? getArkheProgramId().toBase58();
+  const liveAnchorIssuerAvailable = isLiveAnchorIssuerConfigured();
+  const activeProgramId = programId || getArkheProgramId().toBase58();
   const checkpointAuthority = mmrCheckpoint?.authority ?? null;
   const currentSlot = telemetry?.slot ?? null;
   const effectiveAuthority = useMemo(
@@ -266,6 +273,7 @@ export default function WorkRegistrationC2Pa() {
   };
 
   const isLiveAuthReady = isDemo || Boolean(parsedAnchorAuth?.ok);
+  const showLiveIssuerBanner = !isDemo && !liveAnchorIssuerAvailable && !parsedAnchorAuth?.ok;
 
   return (
     <div className="flex flex-col lg:flex-row gap-5 items-start">
@@ -284,6 +292,28 @@ export default function WorkRegistrationC2Pa() {
             <code className="font-code-sm text-primary">{ANCHOR_AUTH_DOMAIN}</code>.
           </p>
         </div>
+
+        {showLiveIssuerBanner && (
+          <StatusBanner
+            variant="info"
+            dataTestId="live-anchor-issuer-banner"
+            title={t('registration.liveIssuerMissingTitle')}
+            className="rounded-xl p-4 sm:items-center border-solana-warning-border bg-solana-warning-soft"
+            action={
+              <button
+                type="button"
+                onClick={() => setMode('demo')}
+                className="px-3.5 py-2 rounded-lg border border-solana-warning-border bg-surface-container hover:bg-surface-container-high text-solana-warning text-xs font-medium transition-colors whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-tertiary focus-visible:ring-offset-2 focus-visible:ring-offset-surface-container"
+              >
+                {t('registration.switchToDemoCta')}
+              </button>
+            }
+          >
+            <p className="text-xs text-on-surface-variant">
+              {t('registration.liveIssuerMissingDescription')}
+            </p>
+          </StatusBanner>
+        )}
 
         {!isDemo && !connected && (
           <ConnectWalletBanner actionLabel={t('registration.walletActionLabel')} />

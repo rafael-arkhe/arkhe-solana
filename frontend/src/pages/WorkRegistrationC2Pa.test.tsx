@@ -11,6 +11,7 @@ import { disposeWebGPUHasher } from '../gpu/hash';
 import { DEFAULT_ARKHE_PROGRAM_ID } from '../solana/config';
 import WorkRegistrationC2Pa from './WorkRegistrationC2Pa';
 
+const mockSetMode = vi.fn();
 const mockWalletState: {
   connected: boolean;
   publicKey: PublicKey | null;
@@ -25,6 +26,7 @@ const mockGetRecordExplorerUrl = vi.fn(() => null as string | null);
 
 const mockWorkspaceState: {
   mode: 'demo' | 'live';
+  setMode: typeof mockSetMode;
   works: never[];
   network: 'devnet';
   programId: string;
@@ -35,6 +37,7 @@ const mockWorkspaceState: {
   getRecordExplorerUrl: typeof mockGetRecordExplorerUrl;
 } = {
   mode: 'demo',
+  setMode: mockSetMode,
   works: [],
   network: 'devnet',
   programId: DEFAULT_ARKHE_PROGRAM_ID,
@@ -47,6 +50,12 @@ const mockWorkspaceState: {
 
 vi.mock('@solana/wallet-adapter-react', () => ({
   useWallet: () => mockWalletState,
+}));
+
+vi.mock('@solana/wallet-adapter-react-ui', () => ({
+  useWalletModal: () => ({
+    setVisible: vi.fn(),
+  }),
 }));
 
 vi.mock('../components/ActivityFeedPanel', () => ({
@@ -112,6 +121,7 @@ describe('WorkRegistrationC2Pa BLAKE3 consumer seam', () => {
   const originalWebAssembly = globalThis.WebAssembly;
 
   beforeEach(() => {
+    mockSetMode.mockClear();
     mockWalletState.connected = false;
     mockWalletState.publicKey = null;
     mockWorkspaceState.mode = 'demo';
@@ -123,6 +133,10 @@ describe('WorkRegistrationC2Pa BLAKE3 consumer seam', () => {
     mockGetRecordExplorerUrl.mockReturnValue(null);
     disposeWebGPUHasher();
     resetBackendCache();
+    mockWorkspaceState.mode = 'demo';
+    mockWalletState.connected = false;
+    mockWalletState.publicKey = null;
+    mockSetMode.mockReset();
   });
 
   afterEach(() => {
@@ -411,5 +425,50 @@ describe('WorkRegistrationC2Pa BLAKE3 consumer seam', () => {
     expect(builderArgs.authorization.expirySlot).toBe(BigInt(currentSlot + 500));
     expect(builderArgs.authorization.signature).toEqual(new Uint8Array(64).fill(0xab));
     expect(builtTransaction).toBe(fakeTx);
+  });
+
+  it('discloses ARKHE-ANCHOR-V1 prerequisite upfront in Live mode, disables submit without issuer, offers Demo Offline CTA, and never advertises SPL Memo v2', async () => {
+    mockWorkspaceState.mode = 'live';
+    mockWalletState.connected = true;
+    mockWalletState.publicKey = new PublicKey(new Uint8Array(32).fill(7));
+
+    const user = userEvent.setup();
+    const { container } = render(<WorkRegistrationC2Pa />);
+
+    // Prerequisite banner is visible upfront before hashing any file or payload
+    const issuerBanner = screen.getByTestId('live-anchor-issuer-banner');
+    expect(issuerBanner.textContent).toContain('ARKHE-ANCHOR-V1');
+    expect(issuerBanner.textContent).toContain('anchor_record');
+
+    // Page copy aligns with anchor_record and does not advertise SPL Memo v2
+    expect(container.textContent).toContain('anchor_record');
+    expect(container.textContent).not.toContain('SPL Memo v2');
+
+    // Submit button is disabled upfront in Live mode without issuer
+    const submitButton = container.querySelector<HTMLButtonElement>('button[type="submit"]');
+    expect(submitButton).not.toBeNull();
+    expect(submitButton?.disabled).toBe(true);
+
+    // Even after hashing a payload and entering a valid URI, submit remains disabled
+    await user.type(
+      screen.getByLabelText(/calcule o resumo diretamente/i),
+      'obra-live-sem-emissor',
+    );
+    await user.click(screen.getByRole('button', { name: /Calcular BLAKE3/i }));
+    await waitFor(() => {
+      expect(screen.getByText(/BLAKE3 calculado/i)).toBeTruthy();
+    });
+    expect(container.textContent).not.toContain('SPL Memo v2');
+    expect(container.textContent).toContain(mockWorkspaceState.programId);
+
+    await user.type(
+      screen.getByLabelText(/URI de Metadados/i),
+      'ipfs://bafybeigdyrzt5sfp7udm7hu76uh7y26nf3efuylqabf3oclgtqy55fbzdi',
+    );
+    expect(submitButton?.disabled).toBe(true);
+
+    // CTA switches workspace to Demo Offline
+    await user.click(screen.getByRole('button', { name: /Alternar para Demo Offline/i }));
+    expect(mockSetMode).toHaveBeenCalledWith('demo');
   });
 });
