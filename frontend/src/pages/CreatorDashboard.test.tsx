@@ -22,9 +22,16 @@ vi.mock('../components/ActivityFeedPanel', () => ({
   ActivityFeedPanel: () => <aside aria-label="Atividade" />,
 }));
 
+const mockRefreshWorks = vi.fn();
+const mockFailoverToNextHealthyRpc = vi.fn();
+const mockOpenDevnetOnboarding = vi.fn();
+const mockSetMode = vi.fn();
+let mockWorksError: string | null = null;
+
 vi.mock('../solana/SolanaWorkspaceContext', () => ({
   useSolanaWorkspace: () => ({
     mode: 'live' as const,
+    setMode: mockSetMode,
     works: [
       {
         signature: SAMPLE_SIG,
@@ -39,15 +46,29 @@ vi.mock('../solana/SolanaWorkspaceContext', () => ({
       },
     ],
     isLoadingWorks: false,
-    worksError: null,
-    refreshWorks: vi.fn(),
+    worksError: mockWorksError,
+    refreshWorks: mockRefreshWorks,
+    failoverToNextHealthyRpc: mockFailoverToNextHealthyRpc,
+    openDevnetOnboarding: mockOpenDevnetOnboarding,
     network: 'devnet' as const,
+    networkOption: {
+      id: 'devnet' as const,
+      label: 'Solana Devnet',
+      shortLabel: 'Devnet',
+      endpoint: 'https://api.devnet.solana.com',
+      explorerClusterParam: '?cluster=devnet',
+    },
     programId: '85bCURXZaXqGuFG6iwAUVnjexm5FwNZwUj9odzUAJwaY',
   }),
 }));
 
 describe('CreatorDashboard IconAction accessibility', () => {
   afterEach(() => {
+    mockWorksError = null;
+    mockRefreshWorks.mockReset();
+    mockFailoverToNextHealthyRpc.mockReset();
+    mockOpenDevnetOnboarding.mockReset();
+    mockSetMode.mockReset();
     cleanup();
   });
 
@@ -104,5 +125,35 @@ describe('CreatorDashboard IconAction accessibility', () => {
         'Assinatura da transação de Sinfonia C2PA #1 copiada',
       );
     });
+  });
+
+  it('recovers from RPC errors via failover or Demo Offline from RpcErrorBanner', async () => {
+    const user = userEvent.setup();
+    mockWorksError = 'HTTP 429 Too Many Requests no RPC Solana';
+    mockFailoverToNextHealthyRpc.mockResolvedValue('https://rpc-fallback.arkhe.example');
+
+    render(
+      <MemoryRouter>
+        <CreatorDashboard />
+      </MemoryRouter>,
+    );
+
+    const alert = screen.getByRole('alert');
+    expect(alert.textContent).toContain('HTTP 429');
+
+    const failoverBtn = screen.getByTestId('rpc-error-failover-btn');
+    await user.click(failoverBtn);
+    await waitFor(() => {
+      expect(mockFailoverToNextHealthyRpc).toHaveBeenCalledTimes(1);
+      expect(mockRefreshWorks).toHaveBeenCalledTimes(1);
+    });
+
+    const onboardingBtn = screen.getByTestId('rpc-error-onboarding-btn');
+    await user.click(onboardingBtn);
+    expect(mockOpenDevnetOnboarding).toHaveBeenCalledWith(1, onboardingBtn);
+
+    const demoBtn = screen.getByTestId('rpc-error-demo-btn');
+    await user.click(demoBtn);
+    expect(mockSetMode).toHaveBeenCalledWith('demo');
   });
 });
