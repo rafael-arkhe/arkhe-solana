@@ -2,7 +2,6 @@ use crate::settlement::{
     CrossChainReceipt, NoopSolanaSettlement, OnChainRoyaltyAccount, PgCrossChainReceiptStore,
     RoyaltyReceiptSource, SettlementError, SettlementProtocol, SolanaSettlementPort,
 };
-use futures_util::stream::{self, StreamExt};
 use rmcp::schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -238,6 +237,49 @@ pub async fn reconcile_with_settlement_port(
     reconcile_royalty_status(db_status, onchain)
 }
 
+/// Collects deduplicated candidate work keys (requested `work_id`, canonical `work_uuid`,
+/// and `blake3_hash`) preserving insertion order.
+pub fn collect_candidate_work_keys(work_id: &str, db_status: &RoyaltyStatus) -> Vec<String> {
+    let mut keys = Vec::with_capacity(3);
+    if !work_id.is_empty() {
+        keys.push(work_id.to_owned());
+    }
+    if let Some(uuid) = db_status.work_uuid {
+        let uuid_str = uuid.to_string();
+        if !keys.contains(&uuid_str) {
+            keys.push(uuid_str);
+        }
+    }
+    if let Some(hash) = &db_status.blake3_hash {
+        if !hash.is_empty() && !keys.contains(hash) {
+            keys.push(hash.clone());
+        }
+    }
+    keys
+}
+
+/// Reconciles `db_status` against Solana RPC and batched cross-chain receipts concurrently.
+pub async fn reconcile_royalty_with_sources(
+    db_status: RoyaltyStatus,
+    work_keys: &[String],
+    settlement: &dyn SolanaSettlementPort,
+    receipt_source: Option<&dyn RoyaltyReceiptSource>,
+) -> RoyaltyStatus {
+    let receipts_fut = async {
+        match receipt_source {
+            Some(source) if !work_keys.is_empty() => source.receipts_for_work_keys(work_keys).await,
+            _ => Vec::new(),
+        }
+    };
+
+    let (reconciled, receipts) = tokio::join!(
+        reconcile_with_settlement_port(db_status, settlement),
+        receipts_fut,
+    );
+
+    reconcile_cross_chain_receipts(reconciled, receipts)
+}
+
 #[derive(Clone)]
 pub struct RoyaltyStore {
     pool: PgPool,
@@ -367,42 +409,14 @@ impl RoyaltyStore {
             });
         };
 
-        let mut lookup_keys = Vec::with_capacity(3);
-        if self.receipt_source.is_some() {
-            lookup_keys.push(work_id.to_owned());
-            if let Some(uuid) = db_status.work_uuid {
-                let uuid_str = uuid.to_string();
-                if !lookup_keys.contains(&uuid_str) {
-                    lookup_keys.push(uuid_str);
-                }
-            }
-            if let Some(hash) = &db_status.blake3_hash {
-                if !lookup_keys.contains(hash) {
-                    lookup_keys.push(hash.clone());
-                }
-            }
-        }
-
-        let receipts_fut = async {
-            let Some(source) = self.receipt_source.as_ref() else {
-                return Vec::new();
-            };
-            let mut receipts = Vec::new();
-            let mut stream = stream::iter(lookup_keys)
-                .map(|key| async move { source.receipts_for_work(&key).await })
-                .buffer_unordered(4);
-            while let Some(batch) = stream.next().await {
-                receipts.extend(batch);
-            }
-            receipts
-        };
-
-        let (reconciled, receipts) = tokio::join!(
-            reconcile_with_settlement_port(db_status, self.settlement.as_ref()),
-            receipts_fut,
-        );
-
-        Ok(reconcile_cross_chain_receipts(reconciled, receipts))
+        let work_keys = collect_candidate_work_keys(work_id, &db_status);
+        Ok(reconcile_royalty_with_sources(
+            db_status,
+            &work_keys,
+            self.settlement.as_ref(),
+            self.receipt_source.as_deref(),
+        )
+        .await)
     }
 }
 
@@ -477,5 +491,25 @@ mod tests {
         assert_eq!(reconciled.reconciliation, ReconciliationState::Drifted);
         assert_eq!(reconciled.solana_receipts.len(), 1);
         assert_eq!(reconciled.bridge_receipts.len(), 2);
+    }
+
+    #[test]
+    fn collect_candidate_work_keys_deduplicates_aliases_in_order() {
+        let status = pg_pending_status();
+        let uuid_str = status.work_uuid.unwrap().to_string();
+        let hash = status.blake3_hash.clone().unwrap();
+
+        assert_eq!(
+            collect_candidate_work_keys(&uuid_str, &status),
+            vec![uuid_str.clone(), hash.clone()]
+        );
+        assert_eq!(
+            collect_candidate_work_keys(&hash, &status),
+            vec![hash.clone(), uuid_str.clone()]
+        );
+        assert_eq!(
+            collect_candidate_work_keys("custom-alias", &status),
+            vec!["custom-alias".to_owned(), uuid_str, hash]
+        );
     }
 }
