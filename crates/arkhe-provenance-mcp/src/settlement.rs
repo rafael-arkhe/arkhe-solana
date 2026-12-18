@@ -3522,4 +3522,119 @@ mod tests {
             assert!(matches!(err, SettlementError::BridgeDispatchUnsupported(_)));
         }
     }
+
+    #[tokio::test]
+    async fn dispatcher_routes_cctp_and_ntt_without_sol_fallback_or_empty_guardian_set() {
+        let pool = sqlx::postgres::PgPoolOptions::new()
+            .connect_lazy("postgres://postgres:postgres@127.0.0.1:5432/arkhe_seam_unused")
+            .unwrap();
+
+        let signer = Arc::new(SigningKey::from_bytes(&[0x33u8; 32]));
+        let rpc_with_signer = Arc::new(
+            RpcSolanaSettlement::with_signers(
+                "http://127.0.0.1:8899",
+                DEFAULT_SOLANA_PROGRAM_ID,
+                Some(signer),
+                None,
+            )
+            .unwrap(),
+        );
+
+        let mut trusted_emitters = HashMap::new();
+        trusted_emitters.insert(2u16, hex::encode([0x44u8; 32]));
+
+        // 1. Even with a live SOL RpcSolanaSettlement signer, missing native CCTP V2 / NTT
+        //    configs and missing GuardianSetProvider MUST fail closed (no SOL fallback or empty guardian set).
+        let legacy_only_cfg = BridgeRelayerConfig {
+            circle_iris_base_url: Some("https://iris-api.circle.com".into()),
+            cctp_solana_config: None,
+            wormhole_trusted_emitters: trusted_emitters.clone(),
+            wormhole_min_guardian_quorum: Some(2),
+            wormhole_guardian_set_provider: None,
+            wormhole_core_program_id: None,
+            ntt_solana_config: None,
+        };
+        let fail_closed = DurableBridgeSettlementDispatcher::from_config(
+            pool.clone(),
+            Some(Arc::clone(&rpc_with_signer)),
+            &legacy_only_cfg,
+        )
+        .unwrap();
+        assert!(
+            !fail_closed.cctp_enabled(),
+            "CCTP relayer must not fall back to SOL settle_royalty without cctp_solana_config"
+        );
+        assert!(
+            !fail_closed.wormhole_ntt_enabled(),
+            "NTT relayer must not fall back to SOL settle_royalty or empty StaticGuardianSetProvider"
+        );
+
+        // 2. NTT config without GuardianSetProvider / wormhole_core_program_id still fails closed.
+        let ntt_cfg = SolanaNttRpcConfig::new(
+            "http://127.0.0.1:8899",
+            bs58::encode([0x55u8; 32]).into_string(),
+            bs58::encode([0x66u8; 32]).into_string(),
+            bs58::encode([0x67u8; 32]).into_string(),
+            bs58::encode([0x68u8; 32]).into_string(),
+            [0x11u8; 32],
+        );
+        let missing_guardian_cfg = BridgeRelayerConfig {
+            circle_iris_base_url: None,
+            cctp_solana_config: None,
+            wormhole_trusted_emitters: trusted_emitters.clone(),
+            wormhole_min_guardian_quorum: Some(2),
+            wormhole_guardian_set_provider: None,
+            wormhole_core_program_id: None,
+            ntt_solana_config: Some(ntt_cfg.clone()),
+        };
+        let no_guardian = DurableBridgeSettlementDispatcher::from_config(
+            pool.clone(),
+            None,
+            &missing_guardian_cfg,
+        )
+        .unwrap();
+        assert!(
+            !no_guardian.wormhole_ntt_enabled(),
+            "NTT relayer must fail closed when GuardianSetProvider is unconfigured"
+        );
+
+        // 3. Native CCTP V2 and NTT configs + real Wormhole Core GuardianSetProvider enable both
+        //    relayers directly without needing RpcSolanaSettlement (no SOL fallback).
+        let cctp_cfg = SolanaRpcSettlementConfig {
+            rpc_url: "http://127.0.0.1:8899".into(),
+            message_transmitter_program_id: circle_gateway::decode_pubkey_32(
+                circle_gateway::DEFAULT_SOLANA_CCTP_V2_MESSAGE_TRANSMITTER_PROGRAM,
+            )
+            .unwrap(),
+            token_messenger_minter_program_id: circle_gateway::decode_pubkey_32(
+                circle_gateway::DEFAULT_SOLANA_CCTP_V2_TOKEN_MESSENGER_MINTER_PROGRAM,
+            )
+            .unwrap(),
+            usdc_mint: [0x22u8; 32],
+            payer_secret_key: [0x11u8; 32],
+            address_lookup_tables: Vec::new(),
+            commitment: "confirmed".into(),
+            request_timeout: Duration::from_secs(30),
+            confirm_timeout: Duration::from_secs(45),
+            poll_interval: Duration::from_millis(500),
+        };
+        let native_cfg = BridgeRelayerConfig {
+            circle_iris_base_url: Some("https://iris-api.circle.com".into()),
+            cctp_solana_config: Some(cctp_cfg),
+            wormhole_trusted_emitters: trusted_emitters,
+            wormhole_min_guardian_quorum: Some(2),
+            wormhole_guardian_set_provider: None,
+            wormhole_core_program_id: Some(bs58::encode([0x66u8; 32]).into_string()),
+            ntt_solana_config: Some(ntt_cfg),
+        };
+        let live = DurableBridgeSettlementDispatcher::from_config(pool, None, &native_cfg).unwrap();
+        assert!(
+            live.cctp_enabled(),
+            "native CCTP V2 relayer must activate with cctp_solana_config without SOL RpcSolanaSettlement"
+        );
+        assert!(
+            live.wormhole_ntt_enabled(),
+            "native Wormhole NTT relayer must activate with ntt_solana_config + on-chain GuardianSetProvider"
+        );
+    }
 }
