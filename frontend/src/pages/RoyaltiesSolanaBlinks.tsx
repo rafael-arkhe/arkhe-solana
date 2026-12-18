@@ -37,7 +37,15 @@ import { parseSettlementVoucherJson, validateSettlementVoucher } from '../solana
 
 type SettlementStep = 1 | 2 | 3;
 
-export default function RoyaltiesSolanaBlinks() {
+export interface RoyaltiesSolanaBlinksProps {
+  initialStep?: SettlementStep;
+  initialShowManualFields?: boolean;
+}
+
+export default function RoyaltiesSolanaBlinks({
+  initialStep = 1,
+  initialShowManualFields = false,
+}: RoyaltiesSolanaBlinksProps = {}) {
   const { connected, publicKey } = useWallet();
   const {
     mode,
@@ -52,7 +60,7 @@ export default function RoyaltiesSolanaBlinks() {
   const isDemo = mode === 'demo';
 
   // Stepper state
-  const [currentStep, setCurrentStep] = useState<SettlementStep>(1);
+  const [currentStep, setCurrentStep] = useState<SettlementStep>(initialStep);
 
   // Step 1: Work & Amount
   const [recordHashInput, setRecordHashInput] = useState('');
@@ -65,9 +73,10 @@ export default function RoyaltiesSolanaBlinks() {
   const [settlementIdInput, setSettlementIdInput] = useState('');
   const [expirySlotInput, setExpirySlotInput] = useState('');
   const [voucherSignatureInput, setVoucherSignatureInput] = useState('');
+  const [proofHexInput, setProofHexInput] = useState('');
   const [voucherJsonDraft, setVoucherJsonDraft] = useState('');
   const [showPasteArea, setShowPasteArea] = useState(false);
-  const [showManualFields, setShowManualFields] = useState(false);
+  const [showManualFields, setShowManualFields] = useState(initialShowManualFields);
   const [isDraggingFile, setIsDraggingFile] = useState(false);
   const [voucherFileName, setVoucherFileName] = useState<string | null>(null);
   const [voucherParseError, setVoucherParseError] = useState<string | null>(null);
@@ -192,6 +201,15 @@ export default function RoyaltiesSolanaBlinks() {
     setSettlementIdInput(parsed.fields.settlementId);
     setExpirySlotInput(parsed.fields.expirySlot);
     setVoucherSignatureInput(parsed.fields.signature);
+    try {
+      const rawObj = JSON.parse(rawJson) as Record<string, unknown>;
+      const maybeProof = rawObj.inclusionProof ?? rawObj.inclusion_proof ?? rawObj.proof;
+      if (typeof maybeProof === 'string' && maybeProof.trim().length > 0) {
+        setProofHexInput(maybeProof.trim());
+      }
+    } catch {
+      // Optional inclusionProof field; already validated JSON above
+    }
     setVoucherFileName(sourceFileName ?? null);
     setShowPasteArea(false);
   };
@@ -345,6 +363,21 @@ export default function RoyaltiesSolanaBlinks() {
 
     const parsedVoucher = voucherValidation.parsedVoucher;
 
+    let inclusionProof: Uint8Array;
+    try {
+      if (!proofHexInput.trim()) {
+        throw new Error('Informe a prova de inclusão AKG-MMR-v2 serializada em hexadecimal.');
+      }
+      inclusionProof = hexToBytes(proofHexInput);
+      if (inclusionProof.length === 0) {
+        throw new Error('A prova de inclusão AKG-MMR-v2 não pode estar vazia.');
+      }
+    } catch (err) {
+      setFormError(err instanceof Error ? err.message : 'Prova de inclusão AKG-MMR-v2 inválida.');
+      setCurrentStep(2);
+      return;
+    }
+
     setIsSubmitting(true);
     try {
       const result = await executeAnchorTransaction({
@@ -357,7 +390,8 @@ export default function RoyaltiesSolanaBlinks() {
             payer: publicKey,
             recipient,
             amountLamports: lamportsPreview,
-            voucher: parsedVoucher,
+            settlementId: parsedVoucher.settlementId,
+            inclusionProof,
           });
           return transaction;
         },
@@ -816,6 +850,24 @@ export default function RoyaltiesSolanaBlinks() {
                     </div>
                   </StatusBanner>
                 )}
+
+                {/* AKG-MMR-v2 Serialized Inclusion Proof */}
+                <FormField
+                  id="royalty-mmr-proof"
+                  label="Prova de Inclusão AKG-MMR-v2 Serializada (hexadecimal)"
+                >
+                  <textarea
+                    id="royalty-mmr-proof"
+                    rows={3}
+                    value={proofHexInput}
+                    onChange={(e) => setProofHexInput(e.target.value)}
+                    placeholder="Bytes hexadecimais da prova Borsh vinculando (record_hash, recipient)..."
+                    className={getFormControlClassName(
+                      'primary',
+                      'w-full px-3.5 py-2.5 text-xs font-code-sm',
+                    )}
+                  />
+                </FormField>
 
                 {/* Secondary Disclosure for Manual Overrides */}
                 <div>

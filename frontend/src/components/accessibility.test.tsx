@@ -62,6 +62,10 @@ vi.mock('../solana/SolanaWorkspaceContext', () => ({
     executeAnchorTransaction: vi.fn(),
     registerDemoWork: vi.fn(),
     settleDemoRoyalty: vi.fn(),
+    getDemoProofForWork: vi.fn(() => null),
+    getRecordExplorerUrl: vi.fn(({ signature, isDemo }: { signature: string; isDemo?: boolean }) =>
+      isDemo ? null : `https://explorer.solana.com/tx/${signature}?cluster=devnet`,
+    ),
   }),
 }));
 
@@ -323,34 +327,66 @@ describe('WCAG 2.2 border token, text contrast, and focus indicator contrast', (
     },
   );
 
-  it('meets >= 3:1 border contrast for pressed theme-toggle buttons', () => {
-    const containerMatch = indexCssRaw.match(/\[data-slot="theme-toggle"\]\s*\{[^}]*\}/);
-    const pressedMatch = indexCssRaw.match(
-      /\[data-slot="theme-toggle"\]\s*>\s*button\[aria-pressed="true"\]\s*\{[^}]*\}/,
+  it('meets >= 3:1 state contrast for pressed theme-toggle buttons and sets html scroll-padding-top', () => {
+    const baseLayerMatch = indexCssRaw.match(/@layer\s+base\s*\{([\s\S]*?)\n\}/);
+    expect(baseLayerMatch?.[1]).toBeTruthy();
+    expect(baseLayerMatch![1]).toContain('--arkhe-header-height: 4rem;');
+    expect(baseLayerMatch![1]).toContain('--arkhe-header-height: 7.5rem;');
+    expect(baseLayerMatch![1]).toContain('scroll-padding-top: var(--arkhe-header-height, 4rem);');
+
+    const toggleTrackMatch = indexCssRaw.match(/\[data-slot=['"]theme-toggle['"]\]\s*\{([^}]*)\}/);
+    const pressedButtonMatch = indexCssRaw.match(
+      /\[data-slot=['"]theme-toggle['"]\]\s*>\s*button\[aria-pressed=['"]true['"]\]\s*\{([^}]*)\}/,
     );
+    expect(toggleTrackMatch?.[1]).toBeTruthy();
+    expect(pressedButtonMatch?.[1]).toBeTruthy();
+    expect(pressedButtonMatch![1]).not.toContain('var(--border-strong)');
 
-    expect(containerMatch?.[0]).toBeTruthy();
-    expect(pressedMatch?.[0]).toBeTruthy();
-    expect(pressedMatch![0]).not.toContain('var(--border-strong)');
-
-    const containerBgRaw = containerMatch![0].match(/background-color:\s*([^;!]+)/)?.[1]?.trim();
-    const pressedBorderRaw = pressedMatch![0].match(/border-color:\s*([^;!]+)/)?.[1]?.trim();
-
-    expect(containerBgRaw).toBeTruthy();
-    expect(pressedBorderRaw).toBeTruthy();
+    const extractColor = (block: string, prop: string, vars: Record<string, string>) => {
+      const match = block.match(new RegExp(`(?:^|[;\\s])${prop}:\\s*([^;]+);`));
+      return match ? resolveCssColor(match[1], vars) : undefined;
+    };
 
     for (const theme of ['dark', 'light'] as const) {
       const vars = themeVars[theme];
-      const containerBgHex = resolveCssColor(containerBgRaw!, vars);
-      const pressedBorderHex = resolveCssColor(pressedBorderRaw!, vars);
+      const trackBg = extractColor(toggleTrackMatch![1], 'background-color', vars);
+      const pressedBg = extractColor(pressedButtonMatch![1], 'background-color', vars);
+      const pressedBorder = extractColor(pressedButtonMatch![1], 'border-color', vars);
+      const pressedColor = extractColor(pressedButtonMatch![1], 'color', vars);
 
-      expect(containerBgHex).toMatch(/^#[0-9a-fA-F]{6}$/);
-      expect(pressedBorderHex).toMatch(/^#[0-9a-fA-F]{6}$/);
+      expect(trackBg, `Missing theme-toggle background in ${theme}`).toMatch(/^#[0-9a-fA-F]{6}$/);
+      expect(pressedBg, `Missing pressed background in ${theme}`).toMatch(/^#[0-9a-fA-F]{6}$/);
+      expect(pressedBorder, `Missing pressed border in ${theme}`).toMatch(/^#[0-9a-fA-F]{6}$/);
+      expect(pressedColor, `Missing pressed text color in ${theme}`).toMatch(/^#[0-9a-fA-F]{6}$/);
+
       expect(
-        contrastRatio(pressedBorderHex, containerBgHex),
-        `Expected pressed theme-toggle border (${pressedBorderHex}) on ${containerBgHex} in ${theme} >= 3:1`,
+        contrastRatio(pressedBg!, trackBg!),
+        `Expected pressed fill (${pressedBg}) vs track (${trackBg}) in ${theme} >= 3:1`,
       ).toBeGreaterThanOrEqual(3);
+      expect(
+        contrastRatio(pressedBorder!, trackBg!),
+        `Expected pressed border (${pressedBorder}) vs track (${trackBg}) in ${theme} >= 3:1`,
+      ).toBeGreaterThanOrEqual(3);
+      expect(
+        contrastRatio(pressedColor!, pressedBg!),
+        `Expected pressed text (${pressedColor}) on fill (${pressedBg}) in ${theme} >= 4.5:1`,
+      ).toBeGreaterThanOrEqual(4.5);
     }
+
+    const successBannerHtml = renderToStaticMarkup(
+      <StatusBanner variant="success">Operação concluída</StatusBanner>,
+    );
+    expect(successBannerHtml).toContain('bg-secondary-container');
+    expect(successBannerHtml).toContain('border-secondary-fixed');
+    expect(successBannerHtml).toContain('text-on-secondary-container');
+    expect(successBannerHtml).not.toContain('bg-secondary-fixed/10');
+    expect(successBannerHtml).not.toContain('border-secondary-fixed/40');
+
+    const statusBannerHtml = renderToStaticMarkup(
+      <StatusBanner variant="status">Sincronizado</StatusBanner>,
+    );
+    expect(statusBannerHtml).toContain('border-secondary-fixed');
+    expect(statusBannerHtml).not.toContain('border-secondary-fixed/40');
   });
 });
 
@@ -510,22 +546,42 @@ describe('Component and page accessibility integration', () => {
     );
   });
 
-  it('RoyaltiesSolanaBlinks associates explicit labels and upgraded control borders and focus rings on Step 1 inputs', () => {
-    const html = renderToStaticMarkup(
+  it('RoyaltiesSolanaBlinks associates explicit labels and upgraded control borders and focus rings on all inputs including Ed25519 voucher fields', () => {
+    const step1Html = renderToStaticMarkup(
       <MemoryRouter>
         <RoyaltiesSolanaBlinks />
       </MemoryRouter>,
     );
 
-    const step1InputIds = ['royalty-record-hash', 'royalty-recipient', 'royalty-amount'];
-
-    for (const id of step1InputIds) {
-      expect(html).toContain(`for="${id}"`);
-      const inputMatch = html.match(new RegExp(`<input[^>]*id="${id}"[^>]*>`));
+    for (const id of ['royalty-record-hash', 'royalty-recipient', 'royalty-amount']) {
+      expect(step1Html).toContain(`for="${id}"`);
+      expect(step1Html).toContain(`id="${id}"`);
+      const inputMatch = step1Html.match(new RegExp(`<input[^>]*id="${id}"[^>]*>`));
       expect(inputMatch?.[0], `Expected input#${id} to render`).toBeTruthy();
-      expect(inputMatch![0]).toContain('focus:ring-2');
-      expect(inputMatch![0]).toContain('focus:ring-primary');
-      expect(inputMatch![0]).toContain('border-outline-interactive');
+      expect(inputMatch?.[0]).toContain('focus:ring-2');
+      expect(inputMatch?.[0]).toContain('focus:ring-primary');
+      expect(inputMatch?.[0]).toContain('border-outline-interactive');
+    }
+
+    const step2Html = renderToStaticMarkup(
+      <MemoryRouter>
+        <RoyaltiesSolanaBlinks initialStep={2} initialShowManualFields />
+      </MemoryRouter>,
+    );
+
+    for (const voucherId of [
+      'voucher-authority',
+      'voucher-expiry-slot',
+      'voucher-settlement-id',
+      'voucher-signature',
+    ]) {
+      expect(step2Html).toContain(`for="${voucherId}"`);
+      expect(step2Html).toContain(`id="${voucherId}"`);
+      const inputMatch = step2Html.match(new RegExp(`<input[^>]*id="${voucherId}"[^>]*>`));
+      expect(inputMatch?.[0], `missing input #${voucherId}`).toBeTruthy();
+      expect(inputMatch?.[0]).toContain('focus:ring-2');
+      expect(inputMatch?.[0]).toContain('focus:ring-primary');
+      expect(inputMatch?.[0]).toContain('border-outline-interactive');
     }
   });
 

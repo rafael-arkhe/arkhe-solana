@@ -61,6 +61,9 @@ function setupMockWorkspace(overrides: Record<string, unknown> = {}) {
     worksError: null,
     refreshWorks: vi.fn(),
     programId: '85bCURXZaXqGuFG6iwAUVnjexm5FwNZwUj9odzUAJwaY',
+    getDemoProofForWork: vi.fn(() => null),
+    getRecordExplorerUrl: ({ signature, isDemo }: { signature: string; isDemo?: boolean }) =>
+      isDemo ? null : `https://explorer.solana.com/tx/${signature}?cluster=devnet`,
     activities: [],
     isLoadingActivities: false,
     activitiesError: null,

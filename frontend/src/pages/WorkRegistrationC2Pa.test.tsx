@@ -26,6 +26,7 @@ vi.mock('../solana/SolanaWorkspaceContext', () => ({
     network: 'devnet' as const,
     executeAnchorTransaction: vi.fn(),
     registerDemoWork: vi.fn(() => ({ signature: 'demo-sig' })),
+    getRecordExplorerUrl: vi.fn(() => null),
   }),
 }));
 
