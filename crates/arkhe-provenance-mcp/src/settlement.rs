@@ -3664,4 +3664,78 @@ mod tests {
             .expect("managed NTT port should succeed");
         assert_eq!(ntt_sig, "5managedNttSig22222222222222222222222222222");
     }
+
+    #[tokio::test]
+    async fn dispatcher_uses_managed_bridge_ports_and_live_guardian_set() {
+        use wormhole_ntt::GuardianSet;
+
+        struct LiveGuardianProvider;
+
+        #[async_trait]
+        impl GuardianSetProvider for LiveGuardianProvider {
+            async fn get_guardian_set(&self, index: u32) -> Result<GuardianSet, WormholeNttError> {
+                Ok(GuardianSet::new(index, vec![[0x11u8; 20]]))
+            }
+        }
+
+        let pool = sqlx::postgres::PgPoolOptions::new()
+            .connect_lazy("postgres://postgres:postgres@127.0.0.1:5432/arkhe_seam_managed")
+            .unwrap();
+        let ntt_program_id = bs58::encode([0x4Eu8; 32]).into_string();
+        let mut trusted_emitters = HashMap::new();
+        trusted_emitters.insert(23u16, "aa".repeat(32));
+
+        // 1. With managed executor URLs + live GuardianSetProvider and NO SOL signer (`solana_rpc: None`),
+        //    both CCTP and Wormhole NTT relayers must be enabled.
+        let full_config = BridgeRelayerConfig {
+            circle_iris_base_url: Some("https://iris-api.circle.com".into()),
+            circle_executor_base_url: Some("https://cctp-executor.arkhe.test".into()),
+            solana_rpc_url: Some("https://api.mainnet-beta.solana.com".into()),
+            wormhole_executor_base_url: Some("https://wormhole-executor.arkhe.test".into()),
+            wormhole_ntt_manager_program_id: Some(ntt_program_id.clone()),
+            wormhole_trusted_emitters: trusted_emitters.clone(),
+            wormhole_min_guardian_quorum: Some(13),
+            wormhole_guardian_set_provider: Some(Arc::new(LiveGuardianProvider)),
+        };
+        let dispatcher =
+            DurableBridgeSettlementDispatcher::from_config(pool.clone(), None, &full_config)
+                .expect("managed bridge config should initialize without SOL signer");
+        assert!(
+            dispatcher.cctp_enabled(),
+            "CCTP relayer must be enabled via ManagedCctpSolanaPort without SOL signer"
+        );
+        assert!(
+            dispatcher.wormhole_ntt_enabled(),
+            "Wormhole NTT relayer must be enabled via ManagedWormholeExecutorPort + live GuardianSetProvider"
+        );
+
+        // 2. Without a live GuardianSetProvider, Wormhole NTT must fail closed (never fall back to StaticGuardianSetProvider::default()).
+        let missing_guardian_cfg = BridgeRelayerConfig {
+            wormhole_guardian_set_provider: None,
+            ..full_config.clone()
+        };
+        let no_guardian_dispatcher = DurableBridgeSettlementDispatcher::from_config(
+            pool.clone(),
+            None,
+            &missing_guardian_cfg,
+        )
+        .expect("missing guardian set provider should fail closed cleanly");
+        assert!(
+            !no_guardian_dispatcher.wormhole_ntt_enabled(),
+            "Wormhole NTT must fail closed when wormhole_guardian_set_provider is None"
+        );
+
+        // 3. Without a managed CCTP executor URL, CCTP must fail closed.
+        let missing_cctp_exec_cfg = BridgeRelayerConfig {
+            circle_executor_base_url: None,
+            ..full_config
+        };
+        let no_cctp_dispatcher =
+            DurableBridgeSettlementDispatcher::from_config(pool, None, &missing_cctp_exec_cfg)
+                .expect("missing CCTP executor URL should fail closed cleanly");
+        assert!(
+            !no_cctp_dispatcher.cctp_enabled(),
+            "CCTP must fail closed when circle_executor_base_url is None"
+        );
+    }
 }
