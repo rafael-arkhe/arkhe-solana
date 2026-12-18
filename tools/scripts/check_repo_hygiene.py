@@ -5,7 +5,7 @@ orphaned Cargo manifests, forbidden directories, and placeholder submodules.
 Checks all git-tracked files in the repository and fails with exit code 1 if:
 1. Any git-tracked regular file has 0 bytes outside the allowlist (``__init__.py`` is allowed).
 2. Any git-tracked file lives under a forbidden top-level directory
-   (``output/``, ``aegis-main/``, ``vendor/``, ``arkhe-agi-p2p/``) outside the allowlist.
+   (``output/``, ``aegis-main/``, ``vendor/``, ``arkhe-agi-p2p/``, ``arkhe-t0/``) outside the allowlist.
 3. ``.gitmodules`` contains a submodule URL pointing to a placeholder domain or owner.
 4. Any tracked binary/data/signature artifact (``.parquet``, ``.sig``, ``.jsonl``) has invalid
    headers or is a synthetic placeholder.
@@ -47,6 +47,7 @@ FORBIDDEN_TOP_LEVEL_DIRS: frozenset[str] = frozenset(
         "aegis-main",
         "vendor",
         "arkhe-agi-p2p",
+        "arkhe-t0",
     }
 )
 
