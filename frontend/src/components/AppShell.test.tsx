@@ -263,4 +263,13 @@ describe('AppShell accessibility', () => {
     expect(liveModeButton.className).not.toContain('bg-secondary-fixed/15');
     expect(liveModeButton.className).not.toContain('border-secondary-fixed/40');
   });
+
+  it('formats telemetry slot with pt-BR thousands separators', () => {
+    const { container } = render(<StatefulAppShellHarness />);
+
+    const header = container.querySelector('header');
+    expect(header).not.toBeNull();
+    expect(header?.textContent).toContain('#312.450.000');
+    expect(header?.textContent).not.toContain('#312,450,000');
+  });
 });
