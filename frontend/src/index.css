@@ -117,6 +117,17 @@
 }
 
 @layer base {
+  html {
+    --arkhe-header-height: 4rem;
+    scroll-padding-top: var(--arkhe-header-height, 4rem);
+  }
+
+  @media (max-width: 639px) {
+    html {
+      --arkhe-header-height: 7.5rem;
+    }
+  }
+
   html,
   body {
     background-color: var(--surface);
@@ -201,9 +212,9 @@
 }
 
 [data-slot="theme-toggle"] > button[aria-pressed="true"] {
-  background-color: var(--arkhe-surface-lowest);
-  border-color: var(--border-control-strong);
-  color: var(--arkhe-on-surface);
+  background-color: var(--brand);
+  border-color: var(--brand);
+  color: var(--on-brand);
   font-weight: 600;
   box-shadow: var(--arkhe-shadow-sm);
 }

@@ -12,8 +12,7 @@ use axum::{Json, Router};
 use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
 use base64::Engine;
 use circle_gateway::{
-    encode_receive_message_instruction, receive_message_discriminator, AttestationProvider,
-    CctpBurnEvent, CctpDomain, CctpError, CircleAttestation,
+    AttestationProvider, CctpBurnEvent, CctpDomain, CctpError, CircleAttestation,
 };
 use k256::ecdsa::SigningKey;
 use postgresql_embedded::{PostgreSQL, SettingsBuilder, VersionReq};
@@ -26,10 +25,9 @@ use std::time::Duration;
 use tokio::net::TcpListener;
 use tokio::sync::{Barrier, RwLock};
 use wormhole_ntt::{
-    guardian_address_from_signing_key, parse_and_verify_vaa_async_at,
-    receive_wormhole_message_discriminator, sign_vaa, GuardianSet, GuardianSetProvider, NttMode,
-    NttRoyaltyPayload, StaticGuardianSetProvider, VaaEnvelopeParams, WormholeChainId,
-    WormholeNttError,
+    guardian_address_from_signing_key, parse_and_verify_vaa_async_at, sign_vaa, GuardianSet,
+    GuardianSetProvider, NttMode, NttRoyaltyPayload, StaticGuardianSetProvider, VaaEnvelopeParams,
+    WormholeChainId, WormholeNttError,
 };
 
 struct MockSolanaRpcState {
@@ -210,10 +208,16 @@ struct ReadyAttestations;
 
 #[async_trait]
 impl AttestationProvider for ReadyAttestations {
-    async fn fetch_attestation(&self, _message_hash: &str) -> Result<CircleAttestation, CctpError> {
+    async fn fetch_attestation(
+        &self,
+        _source_domain: u32,
+        _source_tx_hash: &str,
+        _message_hash: &str,
+    ) -> Result<CircleAttestation, CctpError> {
         Ok(CircleAttestation {
             status: "complete".into(),
             attestation: Some(format!("0x{}", "ab".repeat(65))),
+            message: None,
         })
     }
 }
@@ -702,7 +706,12 @@ struct FailingAttestations;
 
 #[async_trait]
 impl AttestationProvider for FailingAttestations {
-    async fn fetch_attestation(&self, _message_hash: &str) -> Result<CircleAttestation, CctpError> {
+    async fn fetch_attestation(
+        &self,
+        _source_domain: u32,
+        _source_tx_hash: &str,
+        _message_hash: &str,
+    ) -> Result<CircleAttestation, CctpError> {
         Err(CctpError::AttestationFailed(
             "simulated Circle Iris outage".into(),
         ))
@@ -1051,11 +1060,23 @@ async fn canonical_cctp_and_ntt_instruction_builders_and_packet_size_guard() -> 
         &attestation_hex,
         &"cc".repeat(32),
     )?;
-    assert_eq!(cctp_ix.data[..8], receive_message_discriminator());
-    assert_eq!(
-        cctp_ix.data,
-        encode_receive_message_instruction(&event.message_bytes, &attestation_bytes)?
-    );
+    let expected_cctp_disc = {
+        use sha2::{Digest, Sha256};
+        let mut h = Sha256::new();
+        h.update(b"global:receive_message");
+        let digest = h.finalize();
+        let mut disc = [0u8; 8];
+        disc.copy_from_slice(&digest[..8]);
+        disc
+    };
+    assert_eq!(cctp_ix.data[..8], expected_cctp_disc);
+    let mut expected_cctp_data = Vec::new();
+    expected_cctp_data.extend_from_slice(&expected_cctp_disc);
+    expected_cctp_data.extend_from_slice(&(event.message_bytes.len() as u32).to_le_bytes());
+    expected_cctp_data.extend_from_slice(&event.message_bytes);
+    expected_cctp_data.extend_from_slice(&(attestation_bytes.len() as u32).to_le_bytes());
+    expected_cctp_data.extend_from_slice(&attestation_bytes);
+    assert_eq!(cctp_ix.data, expected_cctp_data);
     assert_eq!(
         cctp_ix.accounts.len(),
         1 + cctp_config().receive_message_accounts.len()
@@ -1073,7 +1094,16 @@ async fn canonical_cctp_and_ntt_instruction_builders_and_packet_size_guard() -> 
     let ntt_builder = NttInstructionBuilder::new(ntt_config())?;
     let ntt_ix =
         ntt_builder.build_complete_settlement_instruction(payer, &verified, &"dd".repeat(32))?;
-    assert_eq!(ntt_ix.data, receive_wormhole_message_discriminator());
+    let expected_ntt_disc = {
+        use sha2::{Digest, Sha256};
+        let mut h = Sha256::new();
+        h.update(b"global:receive_wormhole_message");
+        let digest = h.finalize();
+        let mut disc = [0u8; 8];
+        disc.copy_from_slice(&digest[..8]);
+        disc
+    };
+    assert_eq!(ntt_ix.data, expected_ntt_disc);
     assert!(
         ntt_ix
             .accounts

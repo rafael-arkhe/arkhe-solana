@@ -1,15 +1,8 @@
 use async_trait::async_trait;
-use axum::{
-    routing::{get, post},
-    Json, Router,
-};
-use base64::Engine as _;
-use ed25519_dalek::{
-    Signature as Ed25519Signature, Verifier as _, VerifyingKey as Ed25519VerifyingKey,
-};
+use axum::{routing::get, Json, Router};
 use k256::ecdsa::{Signature, SigningKey};
 use postgresql_embedded::{PostgreSQL, SettingsBuilder, VersionReq};
-use serde_json::{json, Value};
+use serde_json::json;
 use sha3::{Digest, Keccak256};
 use sqlx::PgPool;
 use std::collections::HashMap;
@@ -20,12 +13,11 @@ use tokio::net::TcpListener;
 use wormhole_ntt::{
     arkhe_ntt_payload_v1_tag, compute_vaa_digest, decode_arkhe_ntt_payload_v1_raw,
     encode_arkhe_ntt_payload_v1_with_nonce, encode_vaa, ethereum_address_from_verifying_key,
-    parse_and_verify_vaa, parse_and_verify_vaa_at, parse_gateway_abi,
-    receive_wormhole_message_discriminator, sign_vaa, sign_vaa_raw_payload, GuardianSet,
-    InMemoryVaaStore, NttMode, NttRoyaltyPayload, NttTransferRequest, PostgresVaaStore,
-    SolanaNttPort, SolanaNttRpcConfig, SolanaRpcNttPort, StaticGuardianSetProvider,
+    parse_and_verify_vaa, parse_and_verify_vaa_at, parse_gateway_abi, sign_vaa,
+    sign_vaa_raw_payload, GuardianSet, InMemoryVaaStore, NttMode, NttRoyaltyPayload,
+    NttTransferRequest, PostgresVaaStore, SolanaNttPort, StaticGuardianSetProvider,
     VaaEnvelopeParams, VaaProvider, VaaReplayStore, VerifiedVaa, WormholeChainId, WormholeNttError,
-    WormholeNttRelayer, WormholescanClient, ARKHE_NTT_PAYLOAD_V1_LEN, SOLANA_TX_PACKET_LIMIT_BYTES,
+    WormholeNttRelayer, WormholescanClient, ARKHE_NTT_PAYLOAD_V1_LEN,
 };
 
 #[derive(Default)]
@@ -548,147 +540,6 @@ async fn postgres_vaa_store_prevents_replay_across_instances_and_recovers_stale_
 }
 
 #[tokio::test]
-async fn solana_rpc_ntt_port_submits_signed_tx_and_confirms() {
-    let signer_secret = [0x11u8; 32];
-    let signer_vk = ed25519_dalek::SigningKey::from_bytes(&signer_secret).verifying_key();
-    let expected_blockhash = [0x22u8; 32];
-    let blockhash_b58 = bs58::encode(expected_blockhash).into_string();
-    let poll_count = Arc::new(AtomicUsize::new(0));
-    let submitted_tx_count = Arc::new(AtomicUsize::new(0));
-
-    let poll_count_srv = poll_count.clone();
-    let submitted_srv = submitted_tx_count.clone();
-    let blockhash_srv = blockhash_b58.clone();
-
-    let app = Router::new().route(
-        "/",
-        post(move |Json(req): Json<Value>| {
-            let poll_count_srv = poll_count_srv.clone();
-            let submitted_srv = submitted_srv.clone();
-            let blockhash_srv = blockhash_srv.clone();
-            async move {
-                let method = req.get("method").and_then(Value::as_str).unwrap_or("");
-                match method {
-                    "getLatestBlockhash" => Json(json!({
-                        "jsonrpc": "2.0",
-                        "id": 1,
-                        "result": {
-                            "context": { "slot": 100 },
-                            "value": { "blockhash": blockhash_srv, "lastValidBlockHeight": 200 }
-                        }
-                    })),
-                    "sendTransaction" => {
-                        let tx_b64 = req["params"][0].as_str().expect("tx base64");
-                        let raw = base64::engine::general_purpose::STANDARD
-                            .decode(tx_b64)
-                            .expect("valid base64");
-                        assert_eq!(raw[0], 1, "expected 1 signature");
-                        let sig_bytes: [u8; 64] = raw[1..65].try_into().unwrap();
-                        let msg_bytes = &raw[65..];
-                        let sig = Ed25519Signature::from_bytes(&sig_bytes);
-                        let vk = Ed25519VerifyingKey::from_bytes(&signer_vk.to_bytes()).unwrap();
-                        vk.verify(msg_bytes, &sig).expect(
-                            "submitted Solana transaction must carry valid Ed25519 signature",
-                        );
-                        assert!(
-                            raw.len() <= SOLANA_TX_PACKET_LIMIT_BYTES,
-                            "submitted NTT transaction must fit within 1232-byte packet limit"
-                        );
-                        let disc = receive_wormhole_message_discriminator();
-                        assert!(
-                            msg_bytes.windows(disc.len()).any(|w| w == disc),
-                            "transaction must carry canonical global:receive_wormhole_message discriminator"
-                        );
-                        let posted_vaa_bytes = [0x68u8; 32];
-                        assert!(
-                            msg_bytes.windows(32).any(|w| w == posted_vaa_bytes),
-                            "transaction must include the on-chain PostedVaa account"
-                        );
-                        submitted_srv.fetch_add(1, Ordering::SeqCst);
-                        let sig_b58 = bs58::encode(sig_bytes).into_string();
-                        Json(json!({
-                            "jsonrpc": "2.0",
-                            "id": 1,
-                            "result": sig_b58
-                        }))
-                    }
-                    "getSignatureStatuses" => {
-                        let n = poll_count_srv.fetch_add(1, Ordering::SeqCst);
-                        let status = if n == 0 {
-                            json!(null)
-                        } else {
-                            json!({
-                                "slot": 101,
-                                "confirmations": 1,
-                                "err": null,
-                                "confirmationStatus": "confirmed"
-                            })
-                        };
-                        Json(json!({
-                            "jsonrpc": "2.0",
-                            "id": 1,
-                            "result": {
-                                "context": { "slot": 101 },
-                                "value": [status]
-                            }
-                        }))
-                    }
-                    other => panic!("unexpected RPC method: {other}"),
-                }
-            }
-        }),
-    );
-
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
-    let server = tokio::spawn(async move {
-        axum::serve(listener, app).await.unwrap();
-    });
-
-    let mut cfg = SolanaNttRpcConfig::new(
-        format!("http://{addr}"),
-        bs58::encode([0x55u8; 32]).into_string(),
-        bs58::encode([0x66u8; 32]).into_string(),
-        bs58::encode([0x67u8; 32]).into_string(),
-        bs58::encode([0x68u8; 32]).into_string(),
-        bs58::encode([0x69u8; 32]).into_string(),
-        bs58::encode([0x6au8; 32]).into_string(),
-        bs58::encode([0x6bu8; 32]).into_string(),
-        bs58::encode([0x6cu8; 32]).into_string(),
-        bs58::encode([0x6du8; 32]).into_string(),
-        signer_secret,
-    );
-    cfg.poll_interval = Duration::from_millis(10);
-    cfg.confirmation_timeout = Duration::from_secs(5);
-
-    let port = SolanaRpcNttPort::new(cfg).expect("valid SolanaRpcNttPort config");
-    let vaa = VerifiedVaa {
-        version: 1,
-        guardian_set_index: 4,
-        signature_count: 13,
-        timestamp: 1_700_000_000,
-        nonce: 1,
-        emitter_chain: WormholeChainId::Ethereum.id(),
-        emitter_address: hex::encode(emitter_bytes()),
-        sequence: 77,
-        consistency_level: 15,
-        vaa_hash: "cd".repeat(32),
-        payload: sample_payload(),
-    };
-    let sig = port
-        .complete_ntt_settlement(&vaa, &"ef".repeat(32))
-        .await
-        .expect("SolanaRpcNttPort must submit and confirm transaction");
-
-    assert!(!sig.is_empty());
-    assert_eq!(bs58::decode(&sig).into_vec().unwrap().len(), 64);
-    assert_eq!(submitted_tx_count.load(Ordering::SeqCst), 1);
-    assert!(poll_count.load(Ordering::SeqCst) >= 2);
-
-    server.abort();
-}
-
-#[tokio::test]
 async fn wormholescan_client_times_out_on_stalled_socket() {
     assert!(matches!(
         WormholescanClient::with_timeouts(
@@ -711,7 +562,7 @@ async fn wormholescan_client_times_out_on_stalled_socket() {
         "/api/v1/vaas/{chain}/{emitter}/{sequence}",
         get(|| async {
             tokio::time::sleep(Duration::from_secs(3)).await;
-            Json(json!({ "vaaBytes": "0x01" }))
+            Json(json!({ "vaaBytes": "AQ==" }))
         }),
     );
 

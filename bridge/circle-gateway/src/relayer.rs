@@ -1,6 +1,5 @@
 use crate::client::{AttestationProvider, CircleIrisClient};
 use crate::error::CctpError;
-use crate::solana_rpc::SolanaRpcSettlementPort;
 use crate::types::{
     deterministic_settlement_nonce, parse_cctp_nonce_bytes32, CctpBurnEvent, CctpSettlementReceipt,
 };
@@ -341,10 +340,10 @@ impl CctpRelayer {
         }
     }
 
-    /// Production constructor requiring `CircleIrisClient`, `SolanaRpcSettlementPort`, and `PostgresNonceStore`.
+    /// Production constructor requiring `CircleIrisClient`, a `SolanaSettlementPort`, and `PostgresNonceStore`.
     pub fn with_postgres_store(
         attestations: Arc<CircleIrisClient>,
-        solana: Arc<SolanaRpcSettlementPort>,
+        solana: Arc<dyn SolanaSettlementPort>,
         store: Arc<PostgresNonceStore>,
     ) -> Self {
         Self::new(attestations, solana, store)
@@ -402,7 +401,11 @@ impl CctpRelayer {
     ) -> Result<CctpSettlementReceipt, CctpError> {
         let att = self
             .attestations
-            .fetch_attestation(&event.message_hash)
+            .fetch_attestation(
+                event.source_domain,
+                &event.source_tx_hash,
+                &event.message_hash,
+            )
             .await?;
 
         if att.status != "complete" {

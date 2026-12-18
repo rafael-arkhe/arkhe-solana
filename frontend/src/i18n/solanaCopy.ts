@@ -140,8 +140,7 @@ export const SOLANA_APP_CATALOG = {
   'registration.walletActionLabel': 'assinar e registrar obras na Solana',
   'registration.step1Heading': '1. Cálculo Local da Impressão Digital (BLAKE3)',
   'registration.step2Heading': '2. Metadados da Obra e Assinatura',
-  'registration.dropzoneEmpty':
-    'Clique para selecionar um arquivo (imagem, áudio, modelo ou documento)',
+  'registration.dropzoneEmpty': 'Clique ou arraste um arquivo (imagem, áudio, modelo ou documento)',
   'registration.dropzoneSelected': 'Selecionado: {fileName}',
   'registration.dropzoneDescription':
     'O arquivo não sai do seu dispositivo — apenas a impressão digital BLAKE3 de 32 bytes é registrada.',
@@ -159,6 +158,7 @@ export const SOLANA_APP_CATALOG = {
     'O registro da obra não foi confirmado. Consulte o painel Atividade da Carteira ao lado para detalhes ou tentar novamente.',
   'registration.successDemo': 'Obra registrada localmente em Modo Demo! Referência: ',
   'registration.successLive': 'Obra registrada com sucesso! Assinatura: ',
+  'registration.localRecordBadge': 'Registro local (Demo)',
   'registration.localSimulationBadge': 'Simulação local',
 
   // WormGraph page (/wormgraph)
@@ -180,19 +180,31 @@ export const SOLANA_APP_CATALOG = {
   'wormgraph.verifyRootLabel': 'Raiz MMR Esperada (Checkpoint Ativo ou Hex de 64 caracteres)',
   'wormgraph.verifyUseCheckpointRoot': 'Usar raiz do checkpoint ativo',
   'wormgraph.verifyProofLabel': 'Prova de Inclusão (JSON obrigatório)',
+  'wormgraph.proofDropzoneEmpty': 'Clique ou arraste um arquivo de prova .json (AKG-MMR-v2)',
+  'wormgraph.proofDropzoneSelected': 'Arquivo de prova carregado: {fileName}',
+  'wormgraph.proofDropzoneDescription':
+    'Importe o arquivo .json da prova AKG-MMR-v2 ou cole o conteúdo manualmente abaixo.',
+  'wormgraph.verifyLoadDemoProof': 'Carregar prova local (Demo)',
+  'wormgraph.verifyDemoProofReady':
+    'Prova AKG-MMR-v2 local carregada automaticamente para esta obra no Modo Demo Offline.',
+  'wormgraph.demoRecordBadge': 'Simulado localmente (Demo)',
   'wormgraph.verifyProofLoadFileButton': 'Carregar arquivo .json',
   'wormgraph.verifyProofFileLoadedStatus':
     'Arquivo de prova {fileName} carregado. Pronto para verificação local.',
   'wormgraph.verifyProofFileReadError':
     'Não foi possível ler o arquivo de prova .json selecionado.',
   'wormgraph.verifyProofFileEmptyError': 'O arquivo de prova .json selecionado está vazio.',
-  'wormgraph.demoSampleButton': 'Carregar prova de exemplo',
-  'wormgraph.demoSampleLoading': 'Gerando exemplo...',
+  'wormgraph.loadDemoProofButton': 'Carregar prova de exemplo',
+  'wormgraph.loadingDemoProofButton': 'Gerando prova de exemplo...',
   'wormgraph.demoSampleLoadedStatus':
     'Prova de exemplo AKG-MMR-v2 carregada localmente. Pronta para verificação.',
-  'wormgraph.demoSampleError': 'Não foi possível gerar a prova de exemplo AKG-MMR-v2 localmente.',
+  'wormgraph.loadDemoProofError': 'Não foi possível gerar a prova de exemplo no Modo Demo Offline.',
   'wormgraph.demoSampleNoWorksError':
     'Nenhuma obra disponível no Modo Demo Offline para gerar a prova de exemplo.',
+  'wormgraph.copyReceiptButton': 'Copiar recibo JSON',
+  'wormgraph.receiptCopiedButton': 'Recibo copiado!',
+  'wormgraph.downloadReceiptButton': 'Baixar recibo .json',
+  'wormgraph.copyReceiptError': 'Não foi possível copiar o recibo para a área de transferência.',
   'wormgraph.verifyButton': 'Verificar Inclusão',
   'wormgraph.verifyingButton': 'Verificando...',
   'wormgraph.localSimulationBadge': 'Simulação local (Demo)',
@@ -207,15 +219,8 @@ export function useSolanaCopy() {
 
 const INSTRUCTION_PLAIN_LABELS: Record<AnchorInstructionName, string> = {
   anchorMemo: 'Registro de Obra',
-  anchorRecord: 'Registro de Obra',
-  initializeCheckpoint: 'Inicialização de Checkpoint',
-  proposeAuthority: 'Proposta de Autoridade',
-  acceptAuthority: 'Aceite de Autoridade',
   postMmrRoot: 'Atualização de Checkpoint',
-  setSlhDsaCommitment: 'Compromisso SLH-DSA',
-  verifyMmrInclusion: 'Verificação de Inclusão MMR',
   settleRoyalty: 'Liquidação de Royalty',
-  settleRoyaltyWithMmrProof: 'Liquidação de Royalty com Prova MMR',
 };
 
 export const ANCHOR_INSTRUCTION_NAMES = Object.keys(
