@@ -374,4 +374,13 @@ describe('AppShell accessibility', () => {
     expect(screen.queryByTestId('edit-custom-rpc-btn')).toBeNull();
     expect((trigger as HTMLButtonElement).disabled).toBe(true);
   });
+
+  it('formats telemetry slot with pt-BR thousands separators', () => {
+    const { container } = render(<StatefulAppShellHarness />);
+
+    const header = container.querySelector('header');
+    expect(header).not.toBeNull();
+    expect(header?.textContent).toContain('#312.450.000');
+    expect(header?.textContent).not.toContain('#312,450,000');
+  });
 });
