@@ -25,9 +25,12 @@ import {
   type MmrRootCheckpointAccount,
 } from '../anchor/client';
 import {
+  type DevnetOnboardingStep,
   getArkheProgramId,
   getNetworkOptions,
   type NetworkOption,
+  type RpcEndpointHealth,
+  type RpcPoolState,
   type SolanaNetworkId,
 } from './config';
 import {
@@ -48,6 +51,12 @@ import {
   writeSessionWorkspaceMode,
 } from './demoWorkspace';
 
+export type {
+  DevnetOnboardingModalProps,
+  DevnetOnboardingStep,
+  RpcEndpointHealth,
+  RpcPoolState,
+} from './config';
 export type { WorkspaceMode, WorkspaceWorkRecord } from './demoWorkspace';
 
 export type ActivityStatus = 'pending' | 'confirmed' | 'error';
@@ -95,9 +104,20 @@ export interface SolanaWorkspaceContextValue {
   network: SolanaNetworkId;
   networkOption: NetworkOption;
   setNetwork: (network: SolanaNetworkId) => void;
+  rpcPool?: RpcPoolState;
+  probeRpcEndpoint?: (endpoint?: string) => Promise<RpcEndpointHealth | null>;
+  failoverToNextHealthyRpc?: (reason?: string) => Promise<string | null>;
+  setCustomRpcUrl?: (url: string | null) => { ok: boolean; error?: string };
+  selectRpcEndpoint?: (endpoint: string) => void;
+  isTransactionInFlight?: boolean;
+  onboardingOpen?: boolean;
+  onboardingStep?: DevnetOnboardingStep;
+  openDevnetOnboarding?: (step?: DevnetOnboardingStep, trigger?: HTMLElement | null) => void;
+  closeDevnetOnboarding?: () => void;
   programId: string;
   telemetry: RpcTelemetry;
   refreshTelemetry: () => Promise<void>;
+  refreshBalance?: () => Promise<void>;
   balanceSol: number | null;
   works: WorkspaceWorkRecord[];
   isLoadingWorks: boolean;

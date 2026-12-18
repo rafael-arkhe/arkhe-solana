@@ -1055,6 +1055,29 @@ export async function buildSettleRoyaltyWithMmrProofTx(params: {
   };
 }
 
+export type SolanaErrorCategory =
+  | 'rate_limited'
+  | 'insufficient_funds'
+  | 'rpc_unreachable'
+  | 'user_rejected'
+  | 'program_missing'
+  | 'unknown';
+
+export type SolanaErrorRecoveryAction =
+  | 'failover_rpc'
+  | 'open_faucet'
+  | 'open_rpc_wizard'
+  | 'retry'
+  | 'none';
+
+export interface ClassifiedSolanaError {
+  category: SolanaErrorCategory;
+  message: string;
+  rawMessage: string;
+  recoveryAction: SolanaErrorRecoveryAction;
+  onboardingStep?: 1 | 2 | 3;
+}
+
 /**
  * Normalizes Solana wallet and RPC errors into actionable pt-BR messages.
  */

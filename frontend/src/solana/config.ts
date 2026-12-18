@@ -1,6 +1,41 @@
 import { PublicKey } from '@solana/web3.js';
+import type { RefObject } from 'react';
 
 export type SolanaNetworkId = 'devnet' | 'localnet';
+
+export type RpcEndpointStatus = 'unknown' | 'probing' | 'healthy' | 'degraded' | 'unreachable';
+
+export interface RpcEndpointHealth {
+  url: string;
+  label: string;
+  network: SolanaNetworkId;
+  source: 'env_primary' | 'env_fallback' | 'default' | 'custom';
+  status: RpcEndpointStatus;
+  slot: number | null;
+  latencyMs: number | null;
+  lastCheckedAt: number | null;
+  cooldownUntil: number | null;
+  lastError: string | null;
+}
+
+export interface RpcPoolState {
+  network: SolanaNetworkId;
+  activeEndpoint: string;
+  customEndpoint: string | null;
+  endpoints: RpcEndpointHealth[];
+  isFailoverBlocked: boolean;
+  lastFailoverAt: number | null;
+  lastFailoverReason: string | null;
+}
+
+export type DevnetOnboardingStep = 1 | 2 | 3;
+
+export interface DevnetOnboardingModalProps {
+  isOpen: boolean;
+  onClose: () => void;
+  initialStep?: DevnetOnboardingStep;
+  triggerRef?: RefObject<HTMLElement | null>;
+}
 
 export interface NetworkOption {
   id: SolanaNetworkId;
@@ -10,8 +45,8 @@ export interface NetworkOption {
   explorerClusterParam: string;
 }
 
-const DEFAULT_DEVNET_RPC = 'https://api.devnet.solana.com';
-const DEFAULT_LOCALNET_RPC = 'http://127.0.0.1:8899';
+export const DEFAULT_DEVNET_RPC = 'https://api.devnet.solana.com';
+export const DEFAULT_LOCALNET_RPC = 'http://127.0.0.1:8899';
 
 /**
  * Valid base58 default program ID matching `programs/arkhe-verify/src/lib.rs` (`declare_id!`)
