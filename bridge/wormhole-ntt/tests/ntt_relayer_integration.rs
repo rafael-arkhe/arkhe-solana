@@ -1,5 +1,8 @@
 use async_trait::async_trait;
-use axum::{routing::post, Json, Router};
+use axum::{
+    routing::{get, post},
+    Json, Router,
+};
 use base64::Engine as _;
 use ed25519_dalek::{
     Signature as Ed25519Signature, Verifier as _, VerifyingKey as Ed25519VerifyingKey,
@@ -12,7 +15,7 @@ use sqlx::PgPool;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tokio::net::TcpListener;
 use wormhole_ntt::{
     arkhe_ntt_payload_v1_tag, compute_vaa_digest, decode_arkhe_ntt_payload_v1_raw,
@@ -21,8 +24,8 @@ use wormhole_ntt::{
     receive_wormhole_message_discriminator, sign_vaa, sign_vaa_raw_payload, GuardianSet,
     InMemoryVaaStore, NttMode, NttRoyaltyPayload, NttTransferRequest, PostgresVaaStore,
     SolanaNttPort, SolanaNttRpcConfig, SolanaRpcNttPort, StaticGuardianSetProvider,
-    VaaEnvelopeParams, VaaReplayStore, VerifiedVaa, WormholeChainId, WormholeNttError,
-    WormholeNttRelayer, ARKHE_NTT_PAYLOAD_V1_LEN, SOLANA_TX_PACKET_LIMIT_BYTES,
+    VaaEnvelopeParams, VaaProvider, VaaReplayStore, VerifiedVaa, WormholeChainId, WormholeNttError,
+    WormholeNttRelayer, WormholescanClient, ARKHE_NTT_PAYLOAD_V1_LEN, SOLANA_TX_PACKET_LIMIT_BYTES,
 };
 
 #[derive(Default)]
@@ -681,6 +684,68 @@ async fn solana_rpc_ntt_port_submits_signed_tx_and_confirms() {
     assert_eq!(bs58::decode(&sig).into_vec().unwrap().len(), 64);
     assert_eq!(submitted_tx_count.load(Ordering::SeqCst), 1);
     assert!(poll_count.load(Ordering::SeqCst) >= 2);
+
+    server.abort();
+}
+
+#[tokio::test]
+async fn wormholescan_client_times_out_on_stalled_socket() {
+    assert!(matches!(
+        WormholescanClient::with_timeouts(
+            "http://127.0.0.1:1",
+            Duration::ZERO,
+            Duration::from_secs(1),
+        ),
+        Err(WormholeNttError::InvalidRequest(_))
+    ));
+    assert!(matches!(
+        WormholescanClient::with_timeouts(
+            "http://127.0.0.1:1",
+            Duration::from_secs(1),
+            Duration::ZERO,
+        ),
+        Err(WormholeNttError::InvalidRequest(_))
+    ));
+
+    let app = Router::new().route(
+        "/api/v1/vaas/{chain}/{emitter}/{sequence}",
+        get(|| async {
+            tokio::time::sleep(Duration::from_secs(3)).await;
+            Json(json!({ "vaaBytes": "0x01" }))
+        }),
+    );
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        axum::serve(listener, app).await.unwrap();
+    });
+
+    let client = WormholescanClient::with_timeouts(
+        format!("http://{addr}"),
+        Duration::from_millis(150),
+        Duration::from_millis(150),
+    )
+    .expect("valid WormholescanClient with bounded timeouts");
+
+    let started = Instant::now();
+    let err = tokio::time::timeout(
+        Duration::from_secs(1),
+        client.fetch_vaa(WormholeChainId::Ethereum.id(), "0x44", 77),
+    )
+    .await
+    .expect("WormholescanClient must time out before outer 1s guard")
+    .unwrap_err();
+
+    assert!(
+        matches!(err, WormholeNttError::Transport(_)),
+        "expected Transport timeout error, got {err:?}"
+    );
+    assert!(
+        started.elapsed() < Duration::from_secs(1),
+        "request should abort promptly near configured 150ms timeout, took {:?}",
+        started.elapsed()
+    );
 
     server.abort();
 }

@@ -44,6 +44,8 @@ function setupWorkspace(mode: 'demo' | 'live' = 'demo') {
     mmrCheckpoint,
     isLoadingCheckpoint: false,
     refreshMmrCheckpoint: vi.fn().mockResolvedValue(undefined),
+    getDemoProofForWork: vi.fn(() => null),
+    getRecordExplorerUrl: vi.fn(() => null),
   });
 
   return { demoState, works, mmrCheckpoint };

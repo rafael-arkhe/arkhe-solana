@@ -1,12 +1,16 @@
 use async_trait::async_trait;
-use axum::{routing::post, Json, Router};
+use axum::{
+    routing::{get, post},
+    Json, Router,
+};
 use base64::Engine as _;
 use circle_gateway::{
     deterministic_settlement_nonce, encode_receive_message_instruction, parse_gateway_abi,
     receive_message_discriminator, AttestationProvider, CctpBurnEvent, CctpBurnRequest, CctpDomain,
-    CctpError, CctpRelayer, CircleAttestation, InMemoryNonceStore, PostgresNonceStore,
-    RoyaltySplit, SettlementNonceStore, SolanaAccountMeta, SolanaRpcSettlementConfig,
-    SolanaRpcSettlementPort, SolanaSettlementPort, SOLANA_TX_PACKET_LIMIT_BYTES,
+    CctpError, CctpRelayer, CircleAttestation, CircleIrisClient, InMemoryNonceStore,
+    PostgresNonceStore, RoyaltySplit, SettlementNonceStore, SolanaAccountMeta,
+    SolanaRpcSettlementConfig, SolanaRpcSettlementPort, SolanaSettlementPort,
+    SOLANA_TX_PACKET_LIMIT_BYTES,
 };
 use ed25519_dalek::{
     Signature as Ed25519Signature, Verifier as _, VerifyingKey as Ed25519VerifyingKey,
@@ -16,7 +20,7 @@ use serde_json::{json, Value};
 use sqlx::PgPool;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tokio::net::TcpListener;
 
 struct MockAttestations {
@@ -431,6 +435,68 @@ async fn solana_rpc_settlement_port_submits_signed_tx_and_confirms() {
         submitted_tx_count.load(Ordering::SeqCst),
         1,
         "oversized tx must never reach sendTransaction"
+    );
+
+    server.abort();
+}
+
+#[tokio::test]
+async fn circle_iris_client_times_out_on_stalled_socket() {
+    assert!(matches!(
+        CircleIrisClient::with_timeouts(
+            "http://127.0.0.1:1",
+            Duration::ZERO,
+            Duration::from_secs(1),
+        ),
+        Err(CctpError::InvalidRequest(_))
+    ));
+    assert!(matches!(
+        CircleIrisClient::with_timeouts(
+            "http://127.0.0.1:1",
+            Duration::from_secs(1),
+            Duration::ZERO,
+        ),
+        Err(CctpError::InvalidRequest(_))
+    ));
+
+    let app = Router::new().route(
+        "/v1/attestations/{message_hash}",
+        get(|| async {
+            tokio::time::sleep(Duration::from_secs(3)).await;
+            Json(json!({ "status": "complete", "attestation": "0x01" }))
+        }),
+    );
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        axum::serve(listener, app).await.unwrap();
+    });
+
+    let client = CircleIrisClient::with_timeouts(
+        format!("http://{addr}"),
+        Duration::from_millis(150),
+        Duration::from_millis(150),
+    )
+    .expect("valid CircleIrisClient with bounded timeouts");
+
+    let started = Instant::now();
+    let err = tokio::time::timeout(
+        Duration::from_secs(1),
+        client.fetch_attestation(&"b".repeat(64)),
+    )
+    .await
+    .expect("CircleIrisClient must time out before outer 1s guard")
+    .unwrap_err();
+
+    assert!(
+        matches!(err, CctpError::Transport(_)),
+        "expected Transport timeout error, got {err:?}"
+    );
+    assert!(
+        started.elapsed() < Duration::from_secs(1),
+        "request should abort promptly near configured 150ms timeout, took {:?}",
+        started.elapsed()
     );
 
     server.abort();
