@@ -3526,4 +3526,142 @@ mod tests {
             assert!(matches!(err, SettlementError::BridgeDispatchUnsupported(_)));
         }
     }
+
+    #[tokio::test]
+    async fn managed_bridge_ports_delegate_to_executors_and_confirm_on_solana_rpc() {
+        use axum::routing::post;
+        use axum::{Json, Router};
+        use circle_gateway::{ManagedCctpSolanaConfig, ManagedCctpSolanaPort};
+        use serde_json::{json, Value};
+        use tokio::net::TcpListener;
+        use wormhole_ntt::{
+            ManagedWormholeExecutorConfig, ManagedWormholeExecutorPort, NttRoyaltyPayload,
+        };
+
+        let ntt_program_id = bs58::encode([0x4Eu8; 32]).into_string();
+        let ntt_program_id_for_rpc = ntt_program_id.clone();
+
+        let app = Router::new()
+            .route(
+                "/v2/cctp/execute",
+                post(|Json(body): Json<Value>| async move {
+                    assert_eq!(body["source_domain"], json!(3));
+                    assert_eq!(body["destination_domain"], json!(5));
+                    Json::<Value>(json!({
+                        "solana_tx_signature": "5managedCctpSig1111111111111111111111111111"
+                    }))
+                }),
+            )
+            .route(
+                "/v1/ntt/execute",
+                post(|Json(body): Json<Value>| async move {
+                    assert_eq!(body["emitter_chain"], json!(23));
+                    Json::<Value>(json!({
+                        "solana_tx_signature": "5managedNttSig22222222222222222222222222222",
+                        "ntt_state_account": "NttState11111111111111111111111111111111111"
+                    }))
+                }),
+            )
+            .route(
+                "/solana-rpc",
+                post(move |Json(req): Json<Value>| {
+                    let owner = ntt_program_id_for_rpc.clone();
+                    async move {
+                        let id = req.get("id").cloned().unwrap_or(json!(1));
+                        match req.get("method").and_then(Value::as_str).unwrap_or("") {
+                            "getSignatureStatuses" => Json::<Value>(json!({
+                                "jsonrpc": "2.0",
+                                "id": id,
+                                "result": {
+                                    "context": { "slot": 100 },
+                                    "value": [{
+                                        "slot": 100,
+                                        "confirmations": 1,
+                                        "err": null,
+                                        "confirmationStatus": "confirmed"
+                                    }]
+                                }
+                            })),
+                            "getAccountInfo" => Json::<Value>(json!({
+                                "jsonrpc": "2.0",
+                                "id": id,
+                                "result": {
+                                    "context": { "slot": 100 },
+                                    "value": {
+                                        "data": ["", "base64"],
+                                        "executable": false,
+                                        "lamports": 1_000_000,
+                                        "owner": owner,
+                                        "rentEpoch": 0
+                                    }
+                                }
+                            })),
+                            other => panic!("unexpected Solana RPC method: {other}"),
+                        }
+                    }
+                }),
+            );
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            axum::serve(listener, app).await.unwrap();
+        });
+
+        let base = format!("http://{addr}");
+        let rpc_url = format!("{base}/solana-rpc");
+
+        let cctp_port = ManagedCctpSolanaPort::new(
+            ManagedCctpSolanaConfig::new(&base, &rpc_url)
+                .with_polling(Duration::from_millis(5), 3),
+        )
+        .unwrap();
+        let burn_event = CctpBurnEvent {
+            work_id: "work-contract-cctp".into(),
+            provenance_hash: "aa".repeat(32),
+            source_domain: 3,
+            destination_domain: 5,
+            cctp_nonce: "11".repeat(32),
+            source_tx_hash: "0xdeadbeef".into(),
+            amount_minor_units: 500_000,
+            mint_recipient: "So11111111111111111111111111111111111111112".into(),
+            message_bytes: vec![1, 2, 3, 4],
+            message_hash: "0x22".into(),
+        };
+        let cctp_sig = cctp_port
+            .mint_and_settle(&burn_event, "0xabcd", "nonce-cctp-1")
+            .await
+            .expect("managed CCTP port should succeed");
+        assert_eq!(cctp_sig, "5managedCctpSig1111111111111111111111111111");
+
+        let ntt_port = ManagedWormholeExecutorPort::new(
+            ManagedWormholeExecutorConfig::new(&base, &rpc_url, &ntt_program_id)
+                .with_polling(Duration::from_millis(5), 3),
+        )
+        .unwrap();
+        let vaa = VerifiedVaa {
+            version: 1,
+            guardian_set_index: 4,
+            signature_count: 13,
+            timestamp: 1_700_000_000,
+            nonce: 1,
+            emitter_chain: 23,
+            emitter_address: "bb".repeat(32),
+            sequence: 9,
+            consistency_level: 1,
+            vaa_hash: "cc".repeat(32),
+            payload: NttRoyaltyPayload {
+                work_id: "work-contract-ntt".into(),
+                provenance_hash: "aa".repeat(32),
+                amount_minor_units: 750_000,
+                recipient: "So11111111111111111111111111111111111111112".into(),
+                mode: NttMode::Locking,
+            },
+        };
+        let ntt_sig = ntt_port
+            .complete_ntt_settlement(&vaa, "nonce-ntt-1")
+            .await
+            .expect("managed NTT port should succeed");
+        assert_eq!(ntt_sig, "5managedNttSig22222222222222222222222222222");
+    }
 }
