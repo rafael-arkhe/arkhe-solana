@@ -4,6 +4,7 @@ use chrono::{DateTime, Utc};
 use circle_gateway::{CctpError, CctpSettlementReceipt, SettlementNonceStore};
 use serde::{Deserialize, Serialize};
 use sqlx::{PgPool, Row};
+use std::time::Duration;
 use wormhole_ntt::{NttSettlementReceipt, VaaReplayStore, WormholeNttError};
 
 /// Cross-chain bridge protocol key stored in `bridge_settlement_replay.protocol`.
@@ -66,11 +67,28 @@ pub struct ReconciliationReceipt {
 #[derive(Clone)]
 pub struct PgBridgeReplayStore {
     pool: PgPool,
+    in_flight_lease_ttl: Duration,
 }
 
 impl PgBridgeReplayStore {
+    /// Default TTL for `in_flight` settlement leases (5 minutes), exceeding total
+    /// attestation timeout plus Solana confirmation retry budget.
+    pub const DEFAULT_IN_FLIGHT_LEASE_TTL: Duration = Duration::from_secs(300);
+
     pub fn new(pool: PgPool) -> Self {
-        Self { pool }
+        Self {
+            pool,
+            in_flight_lease_ttl: Self::DEFAULT_IN_FLIGHT_LEASE_TTL,
+        }
+    }
+
+    pub fn with_in_flight_lease_ttl(mut self, in_flight_lease_ttl: Duration) -> Self {
+        self.in_flight_lease_ttl = in_flight_lease_ttl;
+        self
+    }
+
+    pub fn in_flight_lease_ttl(&self) -> Duration {
+        self.in_flight_lease_ttl
     }
 
     pub fn pool(&self) -> &PgPool {

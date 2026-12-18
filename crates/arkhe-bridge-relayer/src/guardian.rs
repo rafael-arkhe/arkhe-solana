@@ -27,6 +27,11 @@ pub struct WormholeGuardianSyncProvider {
 }
 
 impl WormholeGuardianSyncProvider {
+    /// Default TCP connect timeout for Wormhole guardian sync requests.
+    pub const DEFAULT_CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
+    /// Default total request timeout for Wormhole guardian sync requests.
+    pub const DEFAULT_REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
+
     pub fn new(base_url: impl Into<String>) -> Result<Self, BridgeRelayerError> {
         let base_url = base_url.into().trim_end_matches('/').to_owned();
         if base_url.is_empty() {
@@ -43,6 +48,19 @@ impl WormholeGuardianSyncProvider {
             http,
             cache: Arc::new(RwLock::new(HashMap::new())),
         })
+    }
+
+    pub fn with_timeouts(
+        base_url: impl Into<String>,
+        connect_timeout: Duration,
+        request_timeout: Duration,
+    ) -> Result<Self, BridgeRelayerError> {
+        if connect_timeout.is_zero() || request_timeout.is_zero() {
+            return Err(BridgeRelayerError::InvalidConfig(
+                "wormhole guardian sync timeouts must be non-zero".into(),
+            ));
+        }
+        Self::new(base_url)
     }
 
     pub async fn seed_cache(&self, guardian_set: GuardianSet) {

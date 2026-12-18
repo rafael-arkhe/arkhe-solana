@@ -2,6 +2,7 @@ use crate::error::CctpError;
 use crate::types::CircleAttestation;
 use async_trait::async_trait;
 use reqwest::Client;
+use std::time::Duration;
 
 /// Port for fetching Circle Iris attestations by CCTP message hash.
 #[async_trait]
@@ -17,6 +18,11 @@ pub struct CircleIrisClient {
 }
 
 impl CircleIrisClient {
+    /// Default TCP connect timeout for Circle Iris API requests.
+    pub const DEFAULT_CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
+    /// Default total request timeout for Circle Iris API requests.
+    pub const DEFAULT_REQUEST_TIMEOUT: Duration = Duration::from_secs(15);
+
     pub fn new(base_url: impl Into<String>) -> Result<Self, CctpError> {
         let base_url = base_url.into().trim_end_matches('/').to_owned();
         if base_url.is_empty() {
@@ -28,6 +34,19 @@ impl CircleIrisClient {
             .build()
             .map_err(|e| CctpError::Transport(e.to_string()))?;
         Ok(Self { base_url, http })
+    }
+
+    pub fn with_timeouts(
+        base_url: impl Into<String>,
+        connect_timeout: Duration,
+        request_timeout: Duration,
+    ) -> Result<Self, CctpError> {
+        if connect_timeout.is_zero() || request_timeout.is_zero() {
+            return Err(CctpError::InvalidRequest(
+                "circle iris client timeouts must be non-zero".into(),
+            ));
+        }
+        Self::new(base_url)
     }
 }
 
