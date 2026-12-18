@@ -370,6 +370,7 @@ describe('RoyaltiesSolanaBlinks guided 3-step settlement stepper', () => {
       settlementId: SETTLEMENT_ID,
       expirySlot: CURRENT_SLOT + 142,
       signature: SIGNATURE_HEX,
+      inclusionProof: 'aa'.repeat(32),
     });
     fireEvent.paste(screen.getByTestId('voucher-dropzone'), {
       clipboardData: { getData: () => validVoucherJson },
@@ -402,21 +403,21 @@ describe('RoyaltiesSolanaBlinks guided 3-step settlement stepper', () => {
     expect(screen.queryByText('settled-sig-123456')).toBeNull();
   });
 
-  it('renders opaque high-contrast step badges', async () => {
+  it('renders WCAG AA semantic tokens on active and completed settlement step badges', async () => {
     const user = userEvent.setup();
     render(<RoyaltiesSolanaBlinks />);
 
-    // Step 1 active badge uses opaque primary classes
     const step1Button = screen.getByRole('button', { name: /1\. Obra e Valor/i });
     const step1Badge = step1Button.querySelector('span');
     expect(step1Badge).not.toBeNull();
+    expect(step1Button.getAttribute('aria-current')).toBe('step');
     expect(step1Badge?.className).toContain('bg-primary');
     expect(step1Badge?.className).toContain('border-primary');
     expect(step1Badge?.className).toContain('text-on-primary');
     expect(step1Badge?.className).not.toContain('bg-[#7c3aed]/20');
     expect(step1Badge?.className).not.toContain('border-[#7c3aed]');
 
-    // Advance to Step 2 so Step 1 is completed and Step 2 is active
+    // Advance to Step 2 so Step 1 becomes completed and Step 2 becomes active
     await user.click(screen.getByRole('button', { name: 'Sinfonia Criptográfica #014' }));
     await user.click(screen.getByRole('button', { name: 'Continuar para Voucher' }));
 
@@ -429,9 +430,9 @@ describe('RoyaltiesSolanaBlinks guided 3-step settlement stepper', () => {
     expect(completedStep1Badge?.className).not.toContain('bg-secondary-fixed/15');
     expect(completedStep1Badge?.className).not.toContain('border-secondary-fixed/40');
 
-    const activeStep2Badge = screen
-      .getByRole('button', { name: /2\. Voucher/i })
-      .querySelector('span');
+    const activeStep2Button = screen.getByRole('button', { name: /2\. Voucher/i });
+    const activeStep2Badge = activeStep2Button.querySelector('span');
+    expect(activeStep2Button.getAttribute('aria-current')).toBe('step');
     expect(activeStep2Badge?.className).toContain('bg-primary');
     expect(activeStep2Badge?.className).toContain('border-primary');
     expect(activeStep2Badge?.className).toContain('text-on-primary');
