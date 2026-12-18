@@ -3,6 +3,7 @@ use crate::http_config::{build_bridge_http_client, send_with_transient_retries, 
 use crate::types::CircleAttestation;
 use async_trait::async_trait;
 use reqwest::Client;
+use std::time::Duration;
 
 /// Port for fetching Circle Iris attestations by CCTP message hash.
 #[async_trait]
@@ -19,8 +20,26 @@ pub struct CircleIrisClient {
 }
 
 impl CircleIrisClient {
+    pub const DEFAULT_CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
+    pub const DEFAULT_REQUEST_TIMEOUT: Duration = Duration::from_secs(15);
+
     pub fn new(base_url: impl Into<String>) -> Result<Self, CctpError> {
         Self::with_http_config(base_url, BridgeHttpConfig::default())
+    }
+
+    pub fn with_timeouts(
+        base_url: impl Into<String>,
+        connect_timeout: Duration,
+        request_timeout: Duration,
+    ) -> Result<Self, CctpError> {
+        Self::with_http_config(
+            base_url,
+            BridgeHttpConfig {
+                connect_timeout,
+                request_timeout,
+                max_transient_retries: 0,
+            },
+        )
     }
 
     pub fn with_http_config(

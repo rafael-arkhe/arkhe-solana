@@ -163,8 +163,26 @@ pub struct WormholeGuardianSyncProvider {
 }
 
 impl WormholeGuardianSyncProvider {
+    pub const DEFAULT_CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
+    pub const DEFAULT_REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
+
     pub fn new(base_url: impl Into<String>) -> Result<Self, BridgeRelayerError> {
         Self::with_http_config(base_url, BridgeHttpConfig::default())
+    }
+
+    pub fn with_timeouts(
+        base_url: impl Into<String>,
+        connect_timeout: Duration,
+        request_timeout: Duration,
+    ) -> Result<Self, BridgeRelayerError> {
+        Self::with_http_config(
+            base_url,
+            BridgeHttpConfig {
+                connect_timeout,
+                request_timeout,
+                max_transient_retries: 0,
+            },
+        )
     }
 
     pub fn with_http_config(
