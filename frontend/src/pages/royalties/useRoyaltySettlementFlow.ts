@@ -12,6 +12,65 @@ import {
 import { useInputBoundResult } from '../../solana/useInputBoundResult';
 import type { SettlementStep } from './RoyaltyStepperHeader';
 
+export type RoyaltySettlementBranch =
+  | {
+      mode: 'direct';
+      instruction: 'settleRoyalty';
+    }
+  | {
+      mode: 'mmr_proof';
+      instruction: 'settleRoyaltyWithMmrProof';
+      proofHex: string;
+    };
+
+export type ResolveSettlementBranchResult =
+  | {
+      ok: true;
+      branch: RoyaltySettlementBranch;
+    }
+  | {
+      ok: false;
+      error: string;
+    };
+
+/**
+ * Resolves the royalty settlement execution branch (`direct` vs `mmr_proof`)
+ * and validates hexadecimal formatting before submission when `proofHexInput` is provided.
+ */
+export function resolveRoyaltySettlementBranch(
+  proofHexInput: string,
+): ResolveSettlementBranchResult {
+  const trimmed = proofHexInput.trim();
+  if (!trimmed) {
+    return {
+      ok: true,
+      branch: {
+        mode: 'direct',
+        instruction: 'settleRoyalty',
+      },
+    };
+  }
+
+  try {
+    hexToBytes(trimmed);
+  } catch {
+    return {
+      ok: false,
+      error:
+        'A prova de inclusão AKG-MMR-v2 deve estar em formato hexadecimal válido (número par de caracteres 0-9, a-f).',
+    };
+  }
+
+  return {
+    ok: true,
+    branch: {
+      mode: 'mmr_proof',
+      instruction: 'settleRoyaltyWithMmrProof',
+      proofHex: trimmed,
+    },
+  };
+}
+
 export function useRoyaltySettlementFlow(initialStep: SettlementStep = 1) {
   const { connected, publicKey } = useWallet();
   const {
