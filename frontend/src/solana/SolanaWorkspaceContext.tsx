@@ -34,22 +34,17 @@ import {
   type SolanaNetworkId,
 } from './config';
 import {
-  appendDemoRoyaltyActivity,
-  appendDemoWork,
   buildUrlWithWorkspaceMode,
-  clearDemoWorkspaceState,
-  computeDemoMmrRootHex,
-  loadDemoWorkspaceState,
   type PersistedDemoWorkspaceState,
   parseExplicitWorkspaceModeFromSearch,
   resolveWorkspaceMode,
-  saveDemoWorkspaceState,
   toDemoMmrCheckpoint,
   toWorkspaceWorkRecords,
   type WorkspaceMode,
   type WorkspaceWorkRecord,
   writeSessionWorkspaceMode,
 } from './demoWorkspace';
+import { DemoWorkspaceAdapter, type ExplorerRecordRef } from './demoWorkspaceAdapter';
 
 export type {
   DevnetOnboardingModalProps,
@@ -101,6 +96,8 @@ export interface SolanaWorkspaceContextValue {
     signature: string;
     slot: number;
   };
+  getDemoProofForWork: (recordHashHexOrSignature: string) => string | null;
+  getRecordExplorerUrl: (record: ExplorerRecordRef) => string | null;
   network: SolanaNetworkId;
   networkOption: NetworkOption;
   setNetwork: (network: SolanaNetworkId) => void;
@@ -240,40 +237,28 @@ function SolanaWorkspaceProviderInner({
   const [isLoadingLiveCheckpoint, setIsLoadingLiveCheckpoint] = useState(false);
   const [liveActivities, setLiveActivities] = useState<ActivityItem[]>([]);
 
-  // Strictly isolated localStorage-backed demo state
+  // Strictly isolated localStorage-backed demo adapter held in a ref
+  const demoAdapterRef = useRef<DemoWorkspaceAdapter | null>(null);
+  if (!demoAdapterRef.current) {
+    demoAdapterRef.current = new DemoWorkspaceAdapter();
+  }
+  const demoAdapter = demoAdapterRef.current;
+
   const [demoState, setDemoState] = useState<PersistedDemoWorkspaceState>(() =>
-    loadDemoWorkspaceState(),
+    demoAdapter.getState(),
   );
-  const demoStateRef = useRef<PersistedDemoWorkspaceState>(demoState);
+  const [demoRevision, setDemoRevision] = useState(0);
 
   useEffect(() => {
-    demoStateRef.current = demoState;
-  }, [demoState]);
-
-  // Keep the local Demo MMR checkpoint root synchronized with the real AKG-MMR-v2 root of demo works.
-  useEffect(() => {
-    if (mode !== 'demo' || demoState.works.length === 0) return;
-    let cancelled = false;
-    void computeDemoMmrRootHex(demoState.works)
-      .then((computedRootHex) => {
-        if (cancelled || !computedRootHex) return;
-        const current = demoStateRef.current;
-        if (current.mmrRootHex === computedRootHex) return;
-        const nextState: PersistedDemoWorkspaceState = {
-          ...current,
-          mmrRootHex: computedRootHex,
-        };
-        demoStateRef.current = nextState;
-        saveDemoWorkspaceState(nextState);
-        setDemoState(nextState);
-      })
-      .catch(() => {
-        // Keep existing root if WASM initialization is unavailable in the current environment
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [mode, demoState.works]);
+    const unsubscribe = demoAdapter.subscribe((nextState) => {
+      setDemoState(nextState);
+      setDemoRevision((rev) => rev + 1);
+    });
+    if (mode === 'demo') {
+      void demoAdapter.ensureMmrProofs();
+    }
+    return unsubscribe;
+  }, [demoAdapter, mode]);
 
   const setMode = useCallback(
     (nextMode: WorkspaceMode) => {
@@ -474,10 +459,9 @@ function SolanaWorkspaceProviderInner({
   }, [mode, refreshBalance, refreshWorks, refreshMmrCheckpoint]);
 
   const resetDemoWorkspace = useCallback(() => {
-    const fresh = clearDemoWorkspaceState();
-    demoStateRef.current = fresh;
+    const fresh = demoAdapter.reset();
     setDemoState(fresh);
-  }, []);
+  }, [demoAdapter]);
 
   const registerDemoWork = useCallback(
     (params: {
@@ -486,24 +470,20 @@ function SolanaWorkspaceProviderInner({
       title?: string;
       royaltyPercent?: number;
     }) => {
-      const appended = appendDemoWork(demoStateRef.current, params);
-      demoStateRef.current = appended.nextState;
-      saveDemoWorkspaceState(appended.nextState);
-      setDemoState(appended.nextState);
-      return { signature: appended.signature, slot: appended.slot };
+      const result = demoAdapter.registerWork(params);
+      setDemoState(demoAdapter.getState());
+      return result;
     },
-    [],
+    [demoAdapter],
   );
 
   const settleDemoRoyalty = useCallback(
     (params: { summary: string; recordHashHex?: string; amountLamports?: string }) => {
-      const appended = appendDemoRoyaltyActivity(demoStateRef.current, params);
-      demoStateRef.current = appended.nextState;
-      saveDemoWorkspaceState(appended.nextState);
-      setDemoState(appended.nextState);
-      return { signature: appended.signature, slot: appended.slot };
+      const result = demoAdapter.settleRoyalty(params);
+      setDemoState(demoAdapter.getState());
+      return result;
     },
-    [],
+    [demoAdapter],
   );
 
   const executeAnchorTransaction = useCallback(
@@ -624,14 +604,29 @@ function SolanaWorkspaceProviderInner({
 
   const clearActivities = useCallback(() => {
     if (mode === 'demo') {
-      const next: PersistedDemoWorkspaceState = { ...demoStateRef.current, activities: [] };
-      demoStateRef.current = next;
-      saveDemoWorkspaceState(next);
-      setDemoState(next);
+      setDemoState(demoAdapter.clearActivities());
       return;
     }
     setLiveActivities([]);
-  }, [mode]);
+  }, [mode, demoAdapter]);
+
+  const getDemoProofForWork = useCallback(
+    (recordHashHexOrSignature: string): string | null => {
+      void demoRevision;
+      return demoAdapter.getProofForWork(recordHashHexOrSignature);
+    },
+    [demoAdapter, demoRevision],
+  );
+
+  const getRecordExplorerUrl = useCallback(
+    (record: ExplorerRecordRef): string | null => {
+      if (mode === 'demo' || record.isDemo) {
+        return null;
+      }
+      return demoAdapter.getExplorerUrl(record, network, networkOption.endpoint);
+    },
+    [demoAdapter, mode, network, networkOption.endpoint],
+  );
 
   const demoWorks = useMemo(() => toWorkspaceWorkRecords(demoState.works), [demoState.works]);
 
@@ -644,6 +639,8 @@ function SolanaWorkspaceProviderInner({
       resetDemoWorkspace,
       registerDemoWork,
       settleDemoRoyalty,
+      getDemoProofForWork,
+      getRecordExplorerUrl,
       network,
       networkOption,
       setNetwork,
@@ -679,6 +676,8 @@ function SolanaWorkspaceProviderInner({
       resetDemoWorkspace,
       registerDemoWork,
       settleDemoRoyalty,
+      getDemoProofForWork,
+      getRecordExplorerUrl,
       network,
       networkOption,
       setNetwork,

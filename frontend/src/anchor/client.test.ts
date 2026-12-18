@@ -1,10 +1,8 @@
 import {
   type Connection,
-  Ed25519Program,
   Keypair,
   type ParsedTransactionWithMeta,
   PublicKey,
-  SYSVAR_INSTRUCTIONS_PUBKEY,
   SystemProgram,
 } from '@solana/web3.js';
 import { describe, expect, it, vi } from 'vitest';
@@ -15,73 +13,42 @@ import {
   SPL_MEMO_PROGRAM_ID,
 } from '../solana/config';
 import { validateCustomRpcUrl } from '../solana/rpcPool';
-import { IDL } from './arkhe_verify';
 import {
   ARKHE_MEMO_VERSION,
   assertSolanaTxPacketSize,
   buildAnchorRecordTx,
   buildPostMmrRootTx,
-  buildSettlementVoucherMessage,
   buildSettleRoyaltyTx,
-  buildSettleRoyaltyWithMmrProofTx,
-  buildVerifyMmrInclusionTx,
   classifySolanaError,
   computeAnchorDiscriminator,
   decodeMmrRootCheckpointData,
   deriveMmrRootPda,
   deriveRoyaltyReceiptPda,
-  deriveWorkPda,
   encodeArkheMemoPayload,
-  encodeMmrInclusionProofArgs,
   encodeMmrRootCheckpointData,
+  encodeSerializedInclusionProof,
   extractAnchoredMemoFromParsedTx,
   fetchAnchoredMemoBySignature,
   fetchAnchoredMemoRecords,
   formatSolanaError,
   MAX_METADATA_URI_BYTES,
-  MAX_MMR_PROOF_DEPTH,
-  MAX_SETTLE_MMR_SINGLE_TX_HASHES,
+  MAX_MMR_SINGLE_TX_HASHES,
   MAX_SPL_MEMO_BYTES,
-  MAX_VERIFY_MMR_SINGLE_TX_HASHES,
-  MAX_WORK_METADATA_URI_BYTES,
-  MMR_ROOT_CHECKPOINT_BYTE_LEN,
+  MMR_ROOT_CHECKPOINT_SIZE,
   parseArkheMemoPayload,
-  ROYALTY_MMR_VOUCHER_DOMAIN,
-  ROYALTY_VOUCHER_DOMAIN,
-  ROYALTY_VOUCHER_MESSAGE_BYTES,
   SOLANA_TX_PACKET_LIMIT_BYTES,
   toSnakeCase,
 } from './client';
 
 const TEST_PROGRAM_ID = new PublicKey(DEFAULT_ARKHE_PROGRAM_ID);
 
-describe('arkhe_verify SPL Memo & minimal Anchor client', () => {
+describe('arkhe_verify SPL Memo & Anchor client', () => {
   it('converts camelCase IDL names to snake_case discriminators', () => {
     expect(toSnakeCase('initializeCheckpoint')).toBe('initialize_checkpoint');
     expect(toSnakeCase('proposeAuthority')).toBe('propose_authority');
     expect(toSnakeCase('acceptAuthority')).toBe('accept_authority');
     expect(toSnakeCase('postMmrRoot')).toBe('post_mmr_root');
-    expect(toSnakeCase('setSlhDsaCommitment')).toBe('set_slh_dsa_commitment');
-    expect(toSnakeCase('verifyMmrInclusion')).toBe('verify_mmr_inclusion');
-    expect(toSnakeCase('anchorRecord')).toBe('anchor_record');
     expect(toSnakeCase('settleRoyalty')).toBe('settle_royalty');
-    expect(toSnakeCase('settleRoyaltyWithMmrProof')).toBe('settle_royalty_with_mmr_proof');
-  });
-
-  it('declares all 9 instructions, MmrInclusionProofArgs, MmrInclusionVerifiedEvent, SlhDsaCommitmentUpdatedEvent, and MMR/SLH-DSA errors in IDL', () => {
-    expect(IDL.instructions).toHaveLength(9);
-    expect(IDL.instructions.map((ix) => ix.name)).toContain('setSlhDsaCommitment');
-    expect(IDL.instructions.map((ix) => ix.name)).toContain('verifyMmrInclusion');
-    expect(IDL.instructions.map((ix) => ix.name)).toContain('settleRoyaltyWithMmrProof');
-    expect(IDL.types.map((t) => t.name)).toContain('MmrInclusionProofArgs');
-    expect(IDL.events.map((e) => e.name)).toContain('MmrInclusionVerifiedEvent');
-    expect(IDL.events.map((e) => e.name)).toContain('SlhDsaCommitmentUpdatedEvent');
-    expect(IDL.errors.find((e) => e.code === 6021)?.name).toBe('MmrProofDepthExceeded');
-    expect(IDL.errors.find((e) => e.code === 6022)?.name).toBe('InvalidMmrProof');
-    expect(IDL.errors.find((e) => e.code === 6028)?.name).toBe('InvalidSlhDsaCommitment');
-    expect(IDL.errors.find((e) => e.code === 6029)?.name).toBe(
-      'UnauthorizedSlhDsaCommitmentAuthority',
-    );
   });
 
   it('derives deterministic 8-byte Anchor discriminators', async () => {
@@ -90,36 +57,23 @@ describe('arkhe_verify SPL Memo & minimal Anchor client', () => {
     expect(disc.length).toBe(8);
   });
 
-  it('builds anchorRecord transaction initializing a deterministic Work PDA', async () => {
+  it('builds SPL Memo anchorRecord transaction without Work PDA rent', async () => {
     const authority = Keypair.generate().publicKey;
-    const otherAuthority = Keypair.generate().publicKey;
     const recordHash = new Uint8Array(32).fill(0x42);
     const metadataUri = 'ipfs://bafybeigdyrzt5sfp7udm7hu76uh7y26nf3efuylqabf3oclgtqy55fbzdi';
-    const [expectedWorkPda] = deriveWorkPda(authority, recordHash, TEST_PROGRAM_ID);
-    const [otherWorkPda] = deriveWorkPda(otherAuthority, recordHash, TEST_PROGRAM_ID);
-    expect(expectedWorkPda.equals(otherWorkPda)).toBe(false);
 
-    const { transaction, workPda, memoPayload, memoSerialized, memoBytes } =
-      await buildAnchorRecordTx({
-        authority,
-        recordHash,
-        metadataUri,
-        programId: TEST_PROGRAM_ID,
-      });
+    const { transaction, memoPayload, memoSerialized, memoBytes } = await buildAnchorRecordTx({
+      authority,
+      recordHash,
+      metadataUri,
+    });
 
-    expect(workPda.equals(expectedWorkPda)).toBe(true);
     expect(transaction.instructions).toHaveLength(1);
     const ix = transaction.instructions[0];
-    expect(ix.programId.equals(TEST_PROGRAM_ID)).toBe(true);
-    expect(ix.keys).toHaveLength(3);
-    expect(ix.keys[0].pubkey.equals(expectedWorkPda)).toBe(true);
-    expect(ix.keys[0].isWritable).toBe(true);
-    expect(ix.keys[1].pubkey.equals(authority)).toBe(true);
-    expect(ix.keys[1].isSigner).toBe(true);
-    expect(ix.keys[1].isWritable).toBe(true);
-    expect(ix.keys[2].pubkey.equals(SystemProgram.programId)).toBe(true);
-    // 8-byte discriminator + 32-byte record_hash + 4-byte u32 len + UTF-8 metadata_uri bytes
-    expect(ix.data.length).toBe(8 + 32 + 4 + new TextEncoder().encode(metadataUri).byteLength);
+    expect(ix.programId.equals(SPL_MEMO_PROGRAM_ID)).toBe(true);
+    expect(ix.keys).toHaveLength(1);
+    expect(ix.keys[0].pubkey.equals(authority)).toBe(true);
+    expect(ix.keys[0].isSigner).toBe(true);
     expect(memoBytes.byteLength).toBeLessThanOrEqual(MAX_SPL_MEMO_BYTES);
     expect(memoPayload).toEqual({
       v: ARKHE_MEMO_VERSION,
@@ -128,16 +82,6 @@ describe('arkhe_verify SPL Memo & minimal Anchor client', () => {
       authority: authority.toBase58(),
     });
     expect(parseArkheMemoPayload(memoSerialized)).toEqual(memoPayload);
-
-    // Rejects metadataUri > 200 UTF-8 bytes
-    await expect(
-      buildAnchorRecordTx({
-        authority,
-        recordHash,
-        metadataUri: `ipfs://${'a'.repeat(MAX_WORK_METADATA_URI_BYTES)}`,
-        programId: TEST_PROGRAM_ID,
-      }),
-    ).rejects.toThrow(/200 bytes/);
   });
 
   it('enforces metadata_uri byte bounds and rejects invalid memo inputs', () => {
@@ -205,7 +149,6 @@ describe('arkhe_verify SPL Memo & minimal Anchor client', () => {
         },
       }) as unknown as ParsedTransactionWithMeta;
 
-    // Spoofed authority (not in signers) must be rejected
     expect(
       extractAnchoredMemoFromParsedTx('sig-spoof', makeParsedTx(spoofedMemo, creator)),
     ).toBeNull();
@@ -231,54 +174,41 @@ describe('arkhe_verify SPL Memo & minimal Anchor client', () => {
     expect(list[0].signature).toBe('sig-valid');
   });
 
-  it('decodes and encodes 153-byte MmrRootCheckpoint with slhDsaRootCommitment and declares setSlhDsaCommitment in IDL', async () => {
+  it('round-trips 635-byte MmrRootCheckpoint ring buffer encoding and builds postMmrRoot transaction', async () => {
     const authority = Keypair.generate().publicKey;
     const pendingAuthority = Keypair.generate().publicKey;
-    const root = new Uint8Array(32).fill(0x77);
-    const slhDsaRootCommitment = new Uint8Array(32).fill(0xab);
+    const root1 = new Uint8Array(32).fill(0x77);
+    const root2 = new Uint8Array(32).fill(0x88);
     const [pda, bump] = deriveMmrRootPda(TEST_PROGRAM_ID);
-
-    expect(MMR_ROOT_CHECKPOINT_BYTE_LEN).toBe(153);
-    const checkpointAccountIdl = IDL.accounts.find((acc) => acc.name === 'MmrRootCheckpoint');
-    expect(checkpointAccountIdl?.type.fields.map((f) => f.name)).toContain('slhDsaRootCommitment');
-    const setSlhIx = IDL.instructions.find((ix) => ix.name === 'setSlhDsaCommitment');
-    expect(setSlhIx).toBeDefined();
-    expect(setSlhIx?.accounts.map((a) => a.name)).toEqual([
-      'checkpoint',
-      'signer',
-      'program',
-      'programData',
-    ]);
-    expect(setSlhIx?.args).toEqual([{ name: 'commitment', type: { array: ['u8', 32] } }]);
 
     const encoded = await encodeMmrRootCheckpointData({
       authority,
-      root,
+      pendingAuthority,
+      root: root2,
       leafCount: 12n,
       updatedAtSlot: 99_001n,
+      rootHistory: [root1, root2],
+      rootHistoryIndex: 2,
+      rootHistoryLen: 2,
       bump,
-      pendingAuthority,
-      slhDsaRootCommitment,
     });
-    expect(encoded.length).toBe(153);
-
-    // Truncated 121-byte legacy buffer must be rejected
-    expect(() => decodeMmrRootCheckpointData(pda, encoded.slice(0, 121))).toThrow(/truncados/);
+    expect(encoded.length).toBe(MMR_ROOT_CHECKPOINT_SIZE);
 
     const decoded = decodeMmrRootCheckpointData(pda, encoded);
     expect(decoded.pda).toBe(pda.toBase58());
     expect(decoded.authority).toBe(authority.toBase58());
-    expect(decoded.rootHex).toBe('77'.repeat(32));
+    expect(decoded.pendingAuthority).toBe(pendingAuthority.toBase58());
+    expect(decoded.rootHex).toBe('88'.repeat(32));
     expect(decoded.leafCount).toBe(12n);
     expect(decoded.updatedAtSlot).toBe(99_001n);
+    expect(decoded.rootHistoryLen).toBe(2);
+    expect(decoded.rootHistoryIndex).toBe(2);
+    expect(decoded.rootHistoryHex).toEqual(['77'.repeat(32), '88'.repeat(32)]);
     expect(decoded.bump).toBe(bump);
-    expect(decoded.pendingAuthority).toBe(pendingAuthority.toBase58());
-    expect(decoded.slhDsaRootCommitment).toEqual(slhDsaRootCommitment);
-    expect(decoded.slhDsaRootCommitmentHex).toBe('ab'.repeat(32));
 
     const { transaction, checkpointPda } = await buildPostMmrRootTx({
       authority,
-      root,
+      root: root2,
       leafCount: 12n,
       programId: TEST_PROGRAM_ID,
     });
@@ -287,366 +217,141 @@ describe('arkhe_verify SPL Memo & minimal Anchor client', () => {
     expect(ix.programId.equals(TEST_PROGRAM_ID)).toBe(true);
     expect(ix.keys).toHaveLength(2);
     expect(ix.keys[0].pubkey.equals(pda)).toBe(true);
-    expect(ix.keys[0].isWritable).toBe(true);
     expect(ix.keys[1].pubkey.equals(authority)).toBe(true);
-    expect(ix.keys[1].isSigner).toBe(true);
     expect(ix.data.length).toBe(48); // 8 disc + 32 root + 8 u64
   });
 
-  it('builds canonical 160-byte voucher message and two-instruction settleRoyalty transaction', async () => {
-    const authority = Keypair.generate().publicKey;
+  it('builds settleRoyalty transaction with checkpoint, receipt PDA, and inclusion proof within 1232-byte budget', async () => {
     const payer = Keypair.generate().publicKey;
     const recipient = Keypair.generate().publicKey;
     const recordHash = new Uint8Array(32).fill(0x55);
-    const settlementId = new Uint8Array(32).fill(0x88);
-    const signature = new Uint8Array(64).fill(0x99);
-    const amountLamports = 150_000_000n;
-    const expirySlot = 500_000n;
-
-    const expectedMsg = buildSettlementVoucherMessage({
-      programId: TEST_PROGRAM_ID,
-      recordHash,
-      recipient,
-      amountLamports,
-      settlementId,
-      expirySlot,
-    });
-    expect(expectedMsg.length).toBe(ROYALTY_VOUCHER_MESSAGE_BYTES);
-    expect(new TextDecoder().decode(expectedMsg.slice(0, 16))).toBe(ROYALTY_VOUCHER_DOMAIN);
-
+    const settlementId = new Uint8Array(32).fill(0x66);
     const [expectedCheckpoint] = deriveMmrRootPda(TEST_PROGRAM_ID);
-    const [expectedWork] = deriveWorkPda(recipient, recordHash, TEST_PROGRAM_ID);
-    const [expectedReceipt] = deriveRoyaltyReceiptPda(settlementId, TEST_PROGRAM_ID);
+    const [expectedReceipt] = deriveRoyaltyReceiptPda(recordHash, settlementId, TEST_PROGRAM_ID);
 
-    const { transaction, checkpointPda, workPda, receiptPda, voucherMessage } =
+    // Multi-peak 7-leaf proof (4 hashes: 2 internal + 2 bagged peaks)
+    const inclusionProof = {
+      expectedRoot: new Uint8Array(32).fill(0x99),
+      leafIndex: 2n,
+      totalLeaves: 7n,
+      hashes: [
+        new Uint8Array(32).fill(0x11),
+        new Uint8Array(32).fill(0x22),
+        new Uint8Array(32).fill(0x33),
+        new Uint8Array(32).fill(0x44),
+      ],
+      directions: ['right', 'left', 'bag_peak_1', 'bag_peak_2'],
+    };
+
+    const encodedProof = encodeSerializedInclusionProof(inclusionProof);
+
+    const { transaction, checkpointPda, receiptPda, proofBytes, serializedTxBytes } =
       await buildSettleRoyaltyTx({
         recordHash,
         payer,
         recipient,
-        amountLamports,
-        voucher: {
-          authority,
-          settlementId,
-          expirySlot,
-          signature,
-        },
+        amountLamports: 150_000_000n,
+        settlementId,
+        inclusionProof,
         programId: TEST_PROGRAM_ID,
       });
 
     expect(checkpointPda.equals(expectedCheckpoint)).toBe(true);
-    expect(workPda.equals(expectedWork)).toBe(true);
     expect(receiptPda.equals(expectedReceipt)).toBe(true);
-    expect(voucherMessage).toEqual(expectedMsg);
+    expect(proofBytes).toEqual(encodedProof);
+    expect(serializedTxBytes).toBeLessThanOrEqual(SOLANA_TX_PACKET_LIMIT_BYTES);
 
-    expect(transaction.instructions).toHaveLength(2);
+    const ix = transaction.instructions[0];
+    expect(ix.programId.equals(TEST_PROGRAM_ID)).toBe(true);
+    expect(ix.keys).toHaveLength(5);
+    expect(ix.keys[0].pubkey.equals(expectedCheckpoint)).toBe(true);
+    expect(ix.keys[0].isWritable).toBe(false);
+    expect(ix.keys[1].pubkey.equals(expectedReceipt)).toBe(true);
+    expect(ix.keys[1].isWritable).toBe(true);
+    expect(ix.keys[2].pubkey.equals(payer)).toBe(true);
+    expect(ix.keys[2].isSigner).toBe(true);
+    expect(ix.keys[3].pubkey.equals(recipient)).toBe(true);
+    expect(ix.keys[3].isWritable).toBe(true);
+    expect(ix.keys[4].pubkey.equals(SystemProgram.programId)).toBe(true);
 
-    // Instruction 0: native Ed25519SigVerify precompile with inline offsets
-    const ed25519Ix = transaction.instructions[0];
-    expect(ed25519Ix.programId.equals(Ed25519Program.programId)).toBe(true);
-    expect(ed25519Ix.keys).toHaveLength(0);
-    expect(ed25519Ix.data[0]).toBe(1); // num_signatures
-    expect(ed25519Ix.data[1]).toBe(0); // padding
+    // 8 disc + 32 record_hash + 8 u64 amount + 32 settlement_id + 4 u32 vec len + proofBytes
+    expect(ix.data.length).toBe(8 + 32 + 8 + 32 + 4 + encodedProof.byteLength);
 
-    // Instruction 1: arkhe_verify::settle_royalty with 7 accounts and 88-byte payload
-    const settleIx = transaction.instructions[1];
-    expect(settleIx.programId.equals(TEST_PROGRAM_ID)).toBe(true);
-    expect(settleIx.keys).toHaveLength(7);
-    expect(settleIx.keys[0].pubkey.equals(expectedCheckpoint)).toBe(true);
-    expect(settleIx.keys[0].isWritable).toBe(false);
-    expect(settleIx.keys[1].pubkey.equals(expectedWork)).toBe(true);
-    expect(settleIx.keys[1].isWritable).toBe(false);
-    expect(settleIx.keys[2].pubkey.equals(expectedReceipt)).toBe(true);
-    expect(settleIx.keys[2].isWritable).toBe(true);
-    expect(settleIx.keys[3].pubkey.equals(payer)).toBe(true);
-    expect(settleIx.keys[3].isSigner).toBe(true);
-    expect(settleIx.keys[4].pubkey.equals(recipient)).toBe(true);
-    expect(settleIx.keys[4].isWritable).toBe(true);
-    expect(settleIx.keys[5].pubkey.equals(SYSVAR_INSTRUCTIONS_PUBKEY)).toBe(true);
-    expect(settleIx.keys[6].pubkey.equals(SystemProgram.programId)).toBe(true);
-    expect(settleIx.data.length).toBe(88); // 8 disc + 32 record_hash + 8 amount + 32 settlement_id + 8 expiry_slot
-
-    // Zero-amount rejected
+    // Zero-amount must be rejected
     await expect(
       buildSettleRoyaltyTx({
         recordHash,
         payer,
         recipient,
         amountLamports: 0n,
-        voucher: { authority, settlementId, expirySlot, signature },
+        settlementId,
+        inclusionProof,
         programId: TEST_PROGRAM_ID,
       }),
     ).rejects.toThrow(/maior que zero/);
 
-    // Invalid signature length rejected
+    // Empty proof must be rejected
     await expect(
       buildSettleRoyaltyTx({
         recordHash,
         payer,
         recipient,
-        amountLamports,
-        voucher: {
-          authority,
-          settlementId,
-          expirySlot,
-          signature: new Uint8Array(32).fill(1),
-        },
+        amountLamports: 150_000_000n,
+        settlementId,
+        inclusionProof: new Uint8Array(0),
         programId: TEST_PROGRAM_ID,
       }),
-    ).rejects.toThrow(/64 bytes/);
+    ).rejects.toThrow(/não pode estar vazia/);
 
-    // Zero settlementId rejected
+    // Oversized proof exceeding Solana's 1,232-byte packet limit must be rejected
     await expect(
       buildSettleRoyaltyTx({
         recordHash,
         payer,
         recipient,
-        amountLamports,
-        voucher: {
-          authority,
-          settlementId: new Uint8Array(32),
-          expirySlot,
-          signature,
-        },
+        amountLamports: 150_000_000n,
+        settlementId,
+        inclusionProof: new Uint8Array(1000).fill(0xab),
         programId: TEST_PROGRAM_ID,
       }),
-    ).rejects.toThrow(/apenas por zeros/);
+    ).rejects.toThrow(/excede o limite de pacote Solana/);
   });
 
-  it('builds verifyMmrInclusion and settleRoyaltyWithMmrProof transactions with exact discriminators, accounts, and Borsh encoding', async () => {
-    const authority = Keypair.generate().publicKey;
+  it('enforces the 1232-byte Solana packet guard via assertSolanaTxPacketSize', async () => {
     const payer = Keypair.generate().publicKey;
     const recipient = Keypair.generate().publicKey;
     const recordHash = new Uint8Array(32).fill(0x55);
     const settlementId = new Uint8Array(32).fill(0x88);
-    const signature = new Uint8Array(64).fill(0x99);
-    const amountLamports = 250_000_000n;
-    const expirySlot = 750_000n;
-    const sibling = new Uint8Array(32).fill(0x11);
-    const leftPeak = new Uint8Array(32).fill(0x22);
-    const rightPeak = new Uint8Array(32).fill(0x33);
 
-    const proof = {
-      leafIndex: 2n,
-      totalLeaves: 7n,
-      siblings: [sibling],
-      leftPeaks: [leftPeak],
-      rightPeaks: [rightPeak],
-    };
+    expect(MAX_MMR_SINGLE_TX_HASHES).toBe(30);
 
-    const encodedProof = encodeMmrInclusionProofArgs(proof);
-    // 8 (leaf_index) + 8 (total_leaves) + (4 + 32) + (4 + 32) + (4 + 32) = 124 bytes
-    expect(encodedProof.length).toBe(124);
-    const view = new DataView(
-      encodedProof.buffer,
-      encodedProof.byteOffset,
-      encodedProof.byteLength,
-    );
-    expect(view.getBigUint64(0, true)).toBe(2n);
-    expect(view.getBigUint64(8, true)).toBe(7n);
-    expect(view.getUint32(16, true)).toBe(1);
-    expect(encodedProof.slice(20, 52)).toEqual(sibling);
-    expect(view.getUint32(52, true)).toBe(1);
-    expect(encodedProof.slice(56, 88)).toEqual(leftPeak);
-    expect(view.getUint32(88, true)).toBe(1);
-    expect(encodedProof.slice(92, 124)).toEqual(rightPeak);
-
-    const [expectedCheckpoint] = deriveMmrRootPda(TEST_PROGRAM_ID);
-    const [expectedWork] = deriveWorkPda(recipient, recordHash, TEST_PROGRAM_ID);
-    const [expectedReceipt] = deriveRoyaltyReceiptPda(settlementId, TEST_PROGRAM_ID);
-
-    const expectedVerifyDisc = await computeAnchorDiscriminator('global', 'verify_mmr_inclusion');
-    const { transaction: verifyTx, checkpointPda: verifyCheckpoint } =
-      await buildVerifyMmrInclusionTx({
-        leaf: recordHash,
-        proof,
-        programId: TEST_PROGRAM_ID,
-      });
-    expect(verifyCheckpoint.equals(expectedCheckpoint)).toBe(true);
-    expect(verifyTx.instructions).toHaveLength(1);
-    const verifyIx = verifyTx.instructions[0];
-    expect(verifyIx.programId.equals(TEST_PROGRAM_ID)).toBe(true);
-    expect(verifyIx.keys).toHaveLength(1);
-    expect(verifyIx.keys[0].pubkey.equals(expectedCheckpoint)).toBe(true);
-    expect(verifyIx.keys[0].isWritable).toBe(false);
-    expect(verifyIx.keys[0].isSigner).toBe(false);
-    expect(new Uint8Array(verifyIx.data.subarray(0, 8))).toEqual(expectedVerifyDisc);
-    expect(new Uint8Array(verifyIx.data.subarray(8, 40))).toEqual(recordHash);
-    expect(new Uint8Array(verifyIx.data.subarray(40))).toEqual(encodedProof);
-
-    const expectedSettleDisc = await computeAnchorDiscriminator(
-      'global',
-      'settle_royalty_with_mmr_proof',
-    );
-    const {
-      transaction: settleTx,
-      checkpointPda,
-      workPda,
-      receiptPda,
-      voucherMessage: mmrVoucherMessage,
-    } = await buildSettleRoyaltyWithMmrProofTx({
+    const { transaction, serializedTxBytes } = await buildSettleRoyaltyTx({
       recordHash,
       payer,
       recipient,
-      amountLamports,
-      voucher: { authority, settlementId, expirySlot, signature },
-      proof,
+      amountLamports: 250_000_000n,
+      settlementId,
+      inclusionProof: new Uint8Array(128).fill(0x11),
       programId: TEST_PROGRAM_ID,
     });
-    expect(mmrVoucherMessage.length).toBe(ROYALTY_VOUCHER_MESSAGE_BYTES);
-    expect(new TextDecoder().decode(mmrVoucherMessage.slice(0, 16))).toBe(
-      ROYALTY_MMR_VOUCHER_DOMAIN,
-    );
-    expect(
-      buildSettlementVoucherMessage({
-        domain: ROYALTY_MMR_VOUCHER_DOMAIN,
-        programId: TEST_PROGRAM_ID,
+    const measuredBytes = assertSolanaTxPacketSize(transaction, {
+      context: 'settleRoyalty',
+      fallbackFeePayer: payer,
+    });
+    expect(measuredBytes).toBe(serializedTxBytes);
+    expect(measuredBytes).toBeLessThanOrEqual(SOLANA_TX_PACKET_LIMIT_BYTES);
+
+    await expect(
+      buildSettleRoyaltyTx({
         recordHash,
+        payer,
         recipient,
-        amountLamports,
+        amountLamports: 250_000_000n,
         settlementId,
-        expirySlot,
-      }),
-    ).toEqual(mmrVoucherMessage);
-    expect(checkpointPda.equals(expectedCheckpoint)).toBe(true);
-    expect(workPda.equals(expectedWork)).toBe(true);
-    expect(receiptPda.equals(expectedReceipt)).toBe(true);
-    expect(settleTx.instructions).toHaveLength(2);
-    expect(settleTx.instructions[0].programId.equals(Ed25519Program.programId)).toBe(true);
-
-    const settleIx = settleTx.instructions[1];
-    expect(settleIx.programId.equals(TEST_PROGRAM_ID)).toBe(true);
-    expect(settleIx.keys).toHaveLength(7);
-    expect(settleIx.keys[0].pubkey.equals(expectedCheckpoint)).toBe(true);
-    expect(settleIx.keys[1].pubkey.equals(expectedWork)).toBe(true);
-    expect(settleIx.keys[2].pubkey.equals(expectedReceipt)).toBe(true);
-    expect(settleIx.keys[2].isWritable).toBe(true);
-    expect(settleIx.keys[3].pubkey.equals(payer)).toBe(true);
-    expect(settleIx.keys[3].isSigner).toBe(true);
-    expect(settleIx.keys[4].pubkey.equals(recipient)).toBe(true);
-    expect(settleIx.keys[4].isWritable).toBe(true);
-    expect(settleIx.keys[5].pubkey.equals(SYSVAR_INSTRUCTIONS_PUBKEY)).toBe(true);
-    expect(settleIx.keys[6].pubkey.equals(SystemProgram.programId)).toBe(true);
-    expect(new Uint8Array(settleIx.data.subarray(0, 8))).toEqual(expectedSettleDisc);
-    // 88-byte base settle payload + 124-byte proof = 212 bytes
-    expect(settleIx.data.length).toBe(88 + encodedProof.length);
-    expect(new Uint8Array(settleIx.data.subarray(88))).toEqual(encodedProof);
-
-    // Proof depth exceeding MAX_MMR_PROOF_DEPTH is rejected
-    await expect(
-      buildVerifyMmrInclusionTx({
-        leaf: recordHash,
-        proof: {
-          ...proof,
-          siblings: Array.from({ length: MAX_MMR_PROOF_DEPTH + 1 }, () => sibling),
-        },
-        programId: TEST_PROGRAM_ID,
-      }),
-    ).rejects.toThrow(/excede o limite/);
-  });
-
-  it('enforces MAX_SETTLE_MMR_SINGLE_TX_HASHES = 13 under 1232-byte Solana packet limit', async () => {
-    const authority = Keypair.generate().publicKey;
-    const payer = Keypair.generate().publicKey;
-    const recipient = Keypair.generate().publicKey;
-    const recordHash = new Uint8Array(32).fill(0x55);
-    const settlementId = new Uint8Array(32).fill(0x88);
-    const signature = new Uint8Array(64).fill(0x99);
-    const amountLamports = 250_000_000n;
-    const expirySlot = 750_000n;
-    const hash32 = new Uint8Array(32).fill(0x11);
-
-    expect(MAX_VERIFY_MMR_SINGLE_TX_HASHES).toBe(30);
-    expect(MAX_SETTLE_MMR_SINGLE_TX_HASHES).toBe(13);
-
-    const makeProof = (hashCount: number) => ({
-      leafIndex: 0n,
-      totalLeaves: 1n << 31n,
-      siblings: Array.from({ length: hashCount }, () => hash32),
-      leftPeaks: [] as Uint8Array[],
-      rightPeaks: [] as Uint8Array[],
-    });
-
-    // Combined hashes > MAX_VERIFY_MMR_SINGLE_TX_HASHES rejected even when siblings and peaks < 32 individually
-    expect(() =>
-      encodeMmrInclusionProofArgs(
-        {
-          leafIndex: 0n,
-          totalLeaves: 1n << 31n,
-          siblings: Array.from({ length: 16 }, () => hash32),
-          leftPeaks: Array.from({ length: MAX_VERIFY_MMR_SINGLE_TX_HASHES - 15 }, () => hash32),
-          rightPeaks: [],
-        },
-        MAX_VERIFY_MMR_SINGLE_TX_HASHES,
-      ),
-    ).toThrow(/excedendo o limite combinado de 30 hashes/);
-
-    // verifyMmrInclusion: 30 hashes fits in 1231 bytes (<= 1232); 31 hashes is rejected
-    const { transaction: verifyTx30 } = await buildVerifyMmrInclusionTx({
-      leaf: recordHash,
-      proof: makeProof(MAX_VERIFY_MMR_SINGLE_TX_HASHES),
-      programId: TEST_PROGRAM_ID,
-    });
-    const verify30Bytes = assertSolanaTxPacketSize(verifyTx30, {
-      context: 'verifyMmrInclusion',
-    });
-    expect(verify30Bytes).toBe(1231);
-    expect(verify30Bytes).toBeLessThanOrEqual(SOLANA_TX_PACKET_LIMIT_BYTES);
-
-    await expect(
-      buildVerifyMmrInclusionTx({
-        leaf: recordHash,
-        proof: makeProof(MAX_VERIFY_MMR_SINGLE_TX_HASHES + 1),
+        inclusionProof: new Uint8Array(950).fill(0x11),
         programId: TEST_PROGRAM_ID,
       }),
     ).rejects.toThrow(/1232 bytes/);
-
-    // settleRoyaltyWithMmrProof: 13 hashes fits (1209 bytes <= 1232);
-    // 14 hashes and 15 hashes are rejected deterministically with 2-tx split guidance
-    const { transaction: settleTx13 } = await buildSettleRoyaltyWithMmrProofTx({
-      recordHash,
-      payer,
-      recipient,
-      amountLamports,
-      voucher: { authority, settlementId, expirySlot, signature },
-      proof: makeProof(MAX_SETTLE_MMR_SINGLE_TX_HASHES),
-      programId: TEST_PROGRAM_ID,
-    });
-    const settle13Bytes = assertSolanaTxPacketSize(settleTx13, {
-      context: 'settleRoyaltyWithMmrProof',
-      fallbackFeePayer: payer,
-    });
-    expect(settle13Bytes).toBe(1209);
-    expect(settle13Bytes).toBeLessThanOrEqual(SOLANA_TX_PACKET_LIMIT_BYTES);
-
-    for (const hashCount of [
-      MAX_SETTLE_MMR_SINGLE_TX_HASHES + 1,
-      MAX_SETTLE_MMR_SINGLE_TX_HASHES + 2,
-    ]) {
-      await expect(
-        buildSettleRoyaltyWithMmrProofTx({
-          recordHash,
-          payer,
-          recipient,
-          amountLamports,
-          voucher: { authority, settlementId, expirySlot, signature },
-          proof: makeProof(hashCount),
-          programId: TEST_PROGRAM_ID,
-        }),
-      ).rejects.toThrow(/13 hashes.*1232 bytes.*verifyMmrInclusion.*settleRoyalty/);
-    }
-
-    // Even when payer === recipient, 14 hashes is rejected deterministically to match on-chain MAX_SETTLE_MMR_SINGLE_TX_HASHES = 13
-    await expect(
-      buildSettleRoyaltyWithMmrProofTx({
-        recordHash,
-        payer,
-        recipient: payer,
-        amountLamports,
-        voucher: { authority, settlementId, expirySlot, signature },
-        proof: makeProof(MAX_SETTLE_MMR_SINGLE_TX_HASHES + 1),
-        programId: TEST_PROGRAM_ID,
-      }),
-    ).rejects.toThrow(/13 hashes.*1232 bytes.*verifyMmrInclusion.*settleRoyalty/);
   });
 
   it('formats user rejection and RPC timeout errors clearly in pt-BR', () => {

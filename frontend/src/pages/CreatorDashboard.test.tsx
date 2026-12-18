@@ -49,6 +49,8 @@ const mockDashboardState = {
     explorerClusterParam: '?cluster=devnet',
   },
   programId: AUTHORITY_ADDR,
+  getRecordExplorerUrl: ({ signature, isDemo }: { signature: string; isDemo?: boolean }) =>
+    isDemo ? null : `https://explorer.solana.com/tx/${signature}?cluster=devnet`,
 };
 
 vi.mock('@solana/wallet-adapter-react', () => ({

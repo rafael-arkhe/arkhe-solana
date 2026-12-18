@@ -8,4 +8,4 @@ dependencies = [
 ]
 
 [tool.uv.sources]
-arkhe-ecosystem = { git = "https://github.com/rafael-arkhe/arkhe-chain.git", tag = "v0.1.0" }
+arkhe-ecosystem = { git = "https://github.com/rafael-arkhe/arkhe-chain.git", rev = "9bec1318f54ec7c3583da385bb09c257c3e6e184" }

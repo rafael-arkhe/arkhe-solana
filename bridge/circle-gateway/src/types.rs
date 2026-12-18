@@ -127,6 +127,8 @@ pub struct CctpBurnEvent {
 pub struct CircleAttestation {
     pub status: String,
     pub attestation: Option<String>,
+    #[serde(default)]
+    pub message: Option<String>,
 }
 
 /// Completed Solana-side settlement receipt produced by the CCTP relayer.

@@ -70,6 +70,7 @@ export function AppShell({ defaultMobileNavOpen = false }: AppShellProps = {}) {
   const [localOnboardingOpen, setLocalOnboardingOpen] = useState(false);
   const [localOnboardingStep, setLocalOnboardingStep] = useState<DevnetOnboardingStep>(1);
   const [prevPathname, setPrevPathname] = useState(location.pathname);
+  const headerRef = useRef<HTMLElement>(null);
   const mainRef = useRef<HTMLElement>(null);
   const mobileToggleRef = useRef<HTMLButtonElement>(null);
   const onboardingTriggerRef = useRef<HTMLElement | null>(null);
@@ -114,6 +115,44 @@ export function AppShell({ defaultMobileNavOpen = false }: AppShellProps = {}) {
   const isDemo = mode === 'demo';
   const activeRpcHealth = rpcPool?.endpoints.find((ep) => ep.url === rpcPool.activeEndpoint);
   const isZeroBalance = !isDemo && connected && balanceSol !== null && balanceSol <= 0;
+
+  useEffect(() => {
+    const header = headerRef.current;
+    if (!header) return;
+
+    const updateHeaderHeight = (measuredHeight?: number) => {
+      const height = measuredHeight ?? header.getBoundingClientRect().height;
+      if (height > 0) {
+        document.documentElement.style.setProperty(
+          '--arkhe-header-height',
+          `${Math.ceil(height)}px`,
+        );
+      }
+    };
+
+    updateHeaderHeight();
+
+    if (typeof ResizeObserver === 'undefined') {
+      return () => {
+        document.documentElement.style.removeProperty('--arkhe-header-height');
+      };
+    }
+
+    const observer = new ResizeObserver((entries) => {
+      const entry = entries[0];
+      const height =
+        entry?.borderBoxSize?.[0]?.blockSize ??
+        entry?.contentRect?.height ??
+        header.getBoundingClientRect().height;
+      updateHeaderHeight(height);
+    });
+    observer.observe(header);
+
+    return () => {
+      observer.disconnect();
+      document.documentElement.style.removeProperty('--arkhe-header-height');
+    };
+  }, []);
 
   useEffect(() => {
     if (!mobileNavOpen) return;
@@ -182,7 +221,10 @@ export function AppShell({ defaultMobileNavOpen = false }: AppShellProps = {}) {
       </a>
 
       {/* Shared Top Navigation Bar */}
-      <header className="bg-surface-container/95 backdrop-blur-md border-b border-outline-variant/40">
+      <header
+        ref={headerRef}
+        className="sticky top-0 z-50 bg-surface-container/95 backdrop-blur-md border-b border-outline-variant/40"
+      >
         <div className="max-w-[1440px] mx-auto px-4 sm:px-5 py-2 sm:py-0 sm:h-16 flex flex-wrap sm:flex-nowrap items-center justify-between gap-2 sm:gap-2.5">
           {/* Left: Brand & Horizontal Route Links */}
           <div className="flex items-center gap-2 xl:gap-3 min-w-0 order-1 sm:order-none">
@@ -230,7 +272,7 @@ export function AppShell({ defaultMobileNavOpen = false }: AppShellProps = {}) {
               onClick={() => handleSelectMode('live')}
               className={`px-2.5 py-1 rounded-full text-xs font-medium transition-colors duration-150 inline-flex items-center justify-center gap-1.5 whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-tertiary ${
                 !isDemo
-                  ? 'bg-secondary-container text-on-secondary-container border border-secondary-fixed'
+                  ? 'bg-secondary-container border border-secondary-fixed text-on-secondary-container'
                   : 'text-on-surface-variant hover:text-on-surface border border-transparent'
               }`}
             >
