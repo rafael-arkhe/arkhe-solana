@@ -5,6 +5,7 @@ pub mod cctp_adapter;
 pub mod error;
 pub mod guardian;
 pub mod ntt_adapter;
+pub mod outbox;
 pub mod service;
 pub mod solana;
 pub mod store;
@@ -13,6 +14,7 @@ pub use cctp_adapter::{CctpInstructionBuilder, CctpSolanaConfig, SolanaCctpAdapt
 pub use error::BridgeRelayerError;
 pub use guardian::{GuardianSyncHandle, WormholeGuardianSyncProvider};
 pub use ntt_adapter::{NttInstructionBuilder, NttSolanaConfig, SolanaNttAdapter};
+pub use outbox::{OutboxJob, OutboxStepOutcome, OutboxWorkerConfig, PgBridgeOutboxWorker};
 pub use service::UnifiedBridgeRelayerService;
 pub use solana::{
     SolanaAccountMeta, SolanaInstruction, SolanaPubkey, SolanaSubmitterConfig, SolanaTxSubmitter,
