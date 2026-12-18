@@ -6,6 +6,7 @@ use arkhe_bridge_relayer::{
 };
 use async_trait::async_trait;
 use axum::extract::{Path, State};
+use axum::http::StatusCode;
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
@@ -772,28 +773,71 @@ async fn canonical_cctp_and_ntt_instruction_builders_and_packet_size_guard() -> 
 
 #[tokio::test]
 async fn concurrent_guardian_set_misses_coalesce_to_single_http_fetch() -> anyhow::Result<()> {
-    let (_keys, expected_set) = deterministic_guardian_set(7, 41, 4);
+    assert!(matches!(
+        WormholeGuardianSyncProvider::with_timeouts(
+            "http://127.0.0.1:1",
+            Duration::ZERO,
+            Duration::from_secs(1),
+        ),
+        Err(BridgeRelayerError::InvalidConfig(_))
+    ));
+    assert!(matches!(
+        WormholeGuardianSyncProvider::with_timeouts(
+            "http://127.0.0.1:1",
+            Duration::from_secs(1),
+            Duration::ZERO,
+        ),
+        Err(BridgeRelayerError::InvalidConfig(_))
+    ));
+
+    let (_keys, expected_set) = deterministic_guardian_set(9, 44, 4);
     let keys_hex: Vec<String> = expected_set
         .keys
         .iter()
         .map(|k| format!("0x{}", hex::encode(k)))
         .collect();
-    let http_fetches = Arc::new(AtomicUsize::new(0));
-    let http_fetches_srv = http_fetches.clone();
+    let hit_counter = Arc::new(AtomicUsize::new(0));
+    let retry_counter = Arc::new(AtomicUsize::new(0));
 
-    let guardian_app = Router::new().route(
+    let hits_srv = hit_counter.clone();
+    let retry_srv = retry_counter.clone();
+    let keys_srv = keys_hex.clone();
+
+    let app = Router::new().route(
         "/v1/guardianset/{idx}",
         get(move |Path(idx): Path<u32>| {
-            let keys_hex = keys_hex.clone();
-            let http_fetches_srv = http_fetches_srv.clone();
+            let hits_srv = hits_srv.clone();
+            let retry_srv = retry_srv.clone();
+            let keys_srv = keys_srv.clone();
             async move {
-                http_fetches_srv.fetch_add(1, Ordering::SeqCst);
-                tokio::time::sleep(Duration::from_millis(80)).await;
-                Json(json!({
-                    "index": idx,
-                    "keys": keys_hex,
-                    "expiration_time": null
-                }))
+                if idx == 10 {
+                    let attempt = retry_srv.fetch_add(1, Ordering::SeqCst);
+                    tokio::time::sleep(Duration::from_millis(80)).await;
+                    if attempt == 0 {
+                        return (
+                            StatusCode::SERVICE_UNAVAILABLE,
+                            Json(json!({ "error": "temporary upstream outage" })),
+                        );
+                    }
+                    return (
+                        StatusCode::OK,
+                        Json(json!({
+                            "index": idx,
+                            "keys": keys_srv,
+                            "expiration_time": null
+                        })),
+                    );
+                }
+                hits_srv.fetch_add(1, Ordering::SeqCst);
+                tokio::time::sleep(Duration::from_millis(120)).await;
+                (
+                    StatusCode::OK,
+                    Json(json!({
+                        "index": idx,
+                        "keys": keys_srv,
+                        "expiration_time": null
+                    })),
+                )
             }
         }),
     );
@@ -801,7 +845,7 @@ async fn concurrent_guardian_set_misses_coalesce_to_single_http_fetch() -> anyho
     let listener = TcpListener::bind("127.0.0.1:0").await?;
     let addr = listener.local_addr()?;
     let server = tokio::spawn(async move {
-        axum::serve(listener, guardian_app).await.unwrap();
+        axum::serve(listener, app).await.unwrap();
     });
 
     let provider = Arc::new(WormholeGuardianSyncProvider::with_timeouts(
@@ -810,52 +854,78 @@ async fn concurrent_guardian_set_misses_coalesce_to_single_http_fetch() -> anyho
         Duration::from_secs(5),
     )?);
 
-    // 1. Concurrent cold cache misses on guardian set 7 must coalesce to 1 upstream HTTP GET
-    let concurrency = 8;
-    let barrier = Arc::new(Barrier::new(concurrency));
-    let mut handles = Vec::with_capacity(concurrency);
-    for _ in 0..concurrency {
-        let provider = provider.clone();
-        let barrier = barrier.clone();
+    // 1. 16 concurrent misses for the same guardian_set_index coalesce to 1 HTTP GET
+    let barrier = Arc::new(Barrier::new(16));
+    let mut handles = Vec::with_capacity(16);
+    for _ in 0..16 {
+        let p = provider.clone();
+        let b = barrier.clone();
         handles.push(tokio::spawn(async move {
-            barrier.wait().await;
-            provider.get_guardian_set(7).await
+            b.wait().await;
+            p.get_guardian_set(9).await
         }));
     }
 
     for handle in handles {
-        let fetched = handle.await??;
-        assert_eq!(fetched.index, expected_set.index);
-        assert_eq!(fetched.keys, expected_set.keys);
+        let set = handle.await??;
+        assert_eq!(set.index, 9);
+        assert_eq!(set.keys, expected_set.keys);
     }
     assert_eq!(
-        http_fetches.load(Ordering::SeqCst),
+        hit_counter.load(Ordering::SeqCst),
         1,
-        "concurrent cache misses for the same guardian_set_index must coalesce into 1 HTTP request"
+        "16 concurrent guardian set misses must coalesce to a single HTTP fetch"
     );
 
-    // 2. Concurrent explicit refreshes on guardian set 7 must also coalesce to 1 additional HTTP GET
-    let refresh_barrier = Arc::new(Barrier::new(concurrency));
-    let mut refresh_handles = Vec::with_capacity(concurrency);
-    for _ in 0..concurrency {
-        let provider = provider.clone();
-        let refresh_barrier = refresh_barrier.clone();
+    // 2. Concurrent explicit refreshes on guardian set 9 also coalesce to 1 additional HTTP GET
+    let refresh_barrier = Arc::new(Barrier::new(8));
+    let mut refresh_handles = Vec::with_capacity(8);
+    for _ in 0..8 {
+        let p = provider.clone();
+        let b = refresh_barrier.clone();
         refresh_handles.push(tokio::spawn(async move {
-            refresh_barrier.wait().await;
-            provider.refresh_guardian_set(7).await
+            b.wait().await;
+            p.refresh_guardian_set(9).await
         }));
     }
-
     for handle in refresh_handles {
         let refreshed = handle.await??;
-        assert_eq!(refreshed.index, expected_set.index);
+        assert_eq!(refreshed.index, 9);
         assert_eq!(refreshed.keys, expected_set.keys);
     }
     assert_eq!(
-        http_fetches.load(Ordering::SeqCst),
+        hit_counter.load(Ordering::SeqCst),
         2,
         "concurrent refresh_guardian_set calls for the same index must coalesce into 1 HTTP request"
     );
+
+    // 3. Failed single-flight fetch removes the in-flight slot cleanly so subsequent callers retry
+    let fail_barrier = Arc::new(Barrier::new(4));
+    let mut fail_handles = Vec::with_capacity(4);
+    for _ in 0..4 {
+        let p = provider.clone();
+        let b = fail_barrier.clone();
+        fail_handles.push(tokio::spawn(async move {
+            b.wait().await;
+            p.get_guardian_set(10).await
+        }));
+    }
+    for handle in fail_handles {
+        let err = handle.await?.unwrap_err();
+        assert!(matches!(
+            err,
+            WormholeNttError::GuardianSetSync {
+                guardian_set_index: 10,
+                ..
+            }
+        ));
+    }
+    assert_eq!(retry_counter.load(Ordering::SeqCst), 1);
+
+    let recovered = provider.get_guardian_set(10).await?;
+    assert_eq!(recovered.index, 10);
+    assert_eq!(recovered.keys, expected_set.keys);
+    assert_eq!(retry_counter.load(Ordering::SeqCst), 2);
 
     server.abort();
     Ok(())

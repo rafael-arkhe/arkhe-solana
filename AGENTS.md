@@ -86,9 +86,9 @@ cargo clippy --workspace -- -D warnings
 cargo fmt --all --check
 ```
 
-### Python (Ruff em toda a árvore e workflow reutilizável)
+### Python (Ruff em toda a árvore e com escopo de diff)
 
-Workflows de CI: job `python-ruff` em `.github/workflows/python-lint.yml` (toda a árvore) e job `python-ruff` em `.github/workflows/python-ruff.yml` (fixado por SHA em `rafael-arkhe/arkhe/.github/workflows/reusable-python-ruff.yml`, com configuração canônica na raiz em `ruff.toml`, mirando Python 3.10). Os hooks `ruff-check` e `ruff-format` em `.pre-commit-config.yaml` validam todos os arquivos `.py` em stage.
+Workflow de CI: job `python-ruff` em `.github/workflows/python-ruff.yml` (fixado por SHA em `rafael-arkhe/arkhe/.github/workflows/reusable-python-ruff.yml`, executando verificação em toda a árvore via `strict_paths: "."` e com escopo de diff, com configuração canônica na raiz em `ruff.toml`, mirando Python 3.10). Os hooks `ruff-check` e `ruff-format` em `.pre-commit-config.yaml` validam todos os arquivos `.py` em stage.
 
 ```bash
 pip install ruff==0.17.6

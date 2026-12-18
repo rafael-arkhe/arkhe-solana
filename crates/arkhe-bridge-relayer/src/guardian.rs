@@ -97,9 +97,14 @@ impl WormholeGuardianSyncProvider {
                 "wormhole guardian sync base_url must not be empty".into(),
             ));
         }
-        if connect_timeout.is_zero() || request_timeout.is_zero() {
+        if connect_timeout.is_zero() {
             return Err(BridgeRelayerError::InvalidConfig(
-                "wormhole guardian sync timeouts must be non-zero".into(),
+                "wormhole guardian sync connect_timeout must be greater than zero".into(),
+            ));
+        }
+        if request_timeout.is_zero() {
+            return Err(BridgeRelayerError::InvalidConfig(
+                "wormhole guardian sync request_timeout must be greater than zero".into(),
             ));
         }
         let http = Client::builder()

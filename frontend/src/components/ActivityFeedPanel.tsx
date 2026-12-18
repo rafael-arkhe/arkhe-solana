@@ -1,5 +1,6 @@
 import {
   CheckCircle2,
+  Download,
   ExternalLink,
   Loader2,
   PauseCircle,
@@ -8,8 +9,20 @@ import {
   XCircle,
   Zap,
 } from 'lucide-react';
-import { useState } from 'react';
-import { getInstructionPlainLabel, useSolanaCopy } from '../i18n/solanaCopy';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import type { AnchorInstructionName } from '../anchor/client';
+import {
+  ANCHOR_INSTRUCTION_NAMES,
+  getInstructionPlainLabel,
+  useSolanaCopy,
+} from '../i18n/solanaCopy';
+import {
+  type ActivityStatusFilter,
+  filterActivities,
+  serializeActivitiesToCsv,
+  serializeActivitiesToJson,
+  triggerBlobDownload,
+} from '../solana/catalogExport';
 import { getSolanaExplorerUrl, truncateAddress } from '../solana/config';
 import { useSolanaWorkspace } from '../solana/SolanaWorkspaceContext';
 
@@ -35,8 +48,67 @@ export function ActivityFeedPanel() {
   } = useSolanaWorkspace();
   const { t } = useSolanaCopy();
   const [showTechnicalDetails, setShowTechnicalDetails] = useState(false);
+  const [statusFilter, setStatusFilter] = useState<ActivityStatusFilter>('all');
+  const [instructionFilter, setInstructionFilter] = useState<'all' | AnchorInstructionName>('all');
+  const [exportAnnouncement, setExportAnnouncement] = useState('');
+  const exportTimerRef = useRef<number | null>(null);
 
   const isDemo = mode === 'demo';
+
+  const filteredActivities = useMemo(
+    () =>
+      filterActivities(activities, {
+        status: statusFilter,
+        instruction: instructionFilter,
+      }),
+    [activities, statusFilter, instructionFilter],
+  );
+
+  useEffect(() => {
+    return () => {
+      if (exportTimerRef.current !== null) {
+        window.clearTimeout(exportTimerRef.current);
+      }
+    };
+  }, []);
+
+  const announceExport = (message: string) => {
+    if (exportTimerRef.current !== null) {
+      window.clearTimeout(exportTimerRef.current);
+    }
+    setExportAnnouncement(message);
+    exportTimerRef.current = window.setTimeout(() => {
+      setExportAnnouncement('');
+      exportTimerRef.current = null;
+    }, 1800);
+  };
+
+  const handleExportCsv = () => {
+    if (filteredActivities.length === 0) return;
+    triggerBlobDownload(
+      serializeActivitiesToCsv(filteredActivities),
+      'arkhe-atividades-solana.csv',
+      'text/csv;charset=utf-8',
+    );
+    announceExport(t('activity.exportCsvSuccess', { count: filteredActivities.length }));
+  };
+
+  const handleExportJson = () => {
+    if (filteredActivities.length === 0) return;
+    triggerBlobDownload(
+      serializeActivitiesToJson(filteredActivities),
+      'arkhe-atividades-solana.json',
+      'application/json;charset=utf-8',
+    );
+    announceExport(t('activity.exportJsonSuccess', { count: filteredActivities.length }));
+  };
+
+  const statusOptions: ReadonlyArray<{ value: ActivityStatusFilter; label: string }> = [
+    { value: 'all', label: t('activity.filterStatusAll') },
+    { value: 'confirmed', label: t('activity.statusConfirmed') },
+    { value: 'pending', label: t('activity.statusPending') },
+    { value: 'error', label: t('activity.statusError') },
+  ];
 
   const handleRefreshAll = () => {
     if (isDemo) return;
@@ -87,6 +159,75 @@ export function ActivityFeedPanel() {
         )}
       </div>
 
+      {/* Filter & Export Controls */}
+      <div className="px-4 py-3 border-b border-outline-variant bg-surface-container/50 flex flex-col gap-2.5">
+        <div role="status" aria-live="polite" aria-atomic="true" className="sr-only">
+          {exportAnnouncement}
+        </div>
+        <fieldset
+          aria-label={t('activity.filterStatusGroupLabel')}
+          className="border-0 p-0 m-0 flex flex-wrap items-center gap-1.5"
+        >
+          {statusOptions.map((option) => {
+            const isSelected = statusFilter === option.value;
+            return (
+              <button
+                key={option.value}
+                type="button"
+                aria-pressed={isSelected}
+                onClick={() => setStatusFilter(option.value)}
+                className={`min-w-6 min-h-6 px-2.5 py-1 rounded-full text-[11px] font-medium border transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-tertiary focus-visible:ring-offset-2 focus-visible:ring-offset-surface-container ${
+                  isSelected
+                    ? 'bg-tertiary/15 border-tertiary text-tertiary'
+                    : 'bg-surface-container-low border-outline-variant hover:border-outline text-on-surface-variant hover:text-on-surface'
+                }`}
+              >
+                {option.label}
+              </button>
+            );
+          })}
+        </fieldset>
+        <div className="flex flex-wrap items-center gap-2">
+          <select
+            value={instructionFilter}
+            onChange={(event) =>
+              setInstructionFilter(event.target.value as 'all' | AnchorInstructionName)
+            }
+            aria-label={t('activity.filterInstructionLabel')}
+            className="flex-1 min-w-[140px] min-h-7 px-2.5 py-1 rounded-lg bg-surface-container-low border border-outline-interactive hover:border-outline text-xs text-on-surface focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-tertiary focus-visible:ring-offset-2 focus-visible:ring-offset-surface-container"
+          >
+            <option value="all">{t('activity.filterInstructionAll')}</option>
+            {ANCHOR_INSTRUCTION_NAMES.map((instructionName) => (
+              <option key={instructionName} value={instructionName}>
+                {getInstructionPlainLabel(instructionName)}
+              </option>
+            ))}
+          </select>
+          <div className="flex items-center gap-1.5 shrink-0">
+            <button
+              type="button"
+              onClick={handleExportCsv}
+              disabled={filteredActivities.length === 0}
+              aria-label={t('activity.exportCsvAriaLabel')}
+              className="min-w-6 min-h-6 px-2.5 py-1 rounded-lg bg-surface-container-low border border-outline-interactive hover:border-outline text-on-surface text-xs font-medium transition-colors duration-150 inline-flex items-center gap-1 disabled:opacity-50 disabled:cursor-not-allowed focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-tertiary focus-visible:ring-offset-2 focus-visible:ring-offset-surface-container"
+            >
+              <Download className="w-3 h-3 text-tertiary" aria-hidden="true" />
+              <span>{t('activity.exportCsv')}</span>
+            </button>
+            <button
+              type="button"
+              onClick={handleExportJson}
+              disabled={filteredActivities.length === 0}
+              aria-label={t('activity.exportJsonAriaLabel')}
+              className="min-w-6 min-h-6 px-2.5 py-1 rounded-lg bg-surface-container-low border border-outline-interactive hover:border-outline text-on-surface text-xs font-medium transition-colors duration-150 inline-flex items-center gap-1 disabled:opacity-50 disabled:cursor-not-allowed focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-tertiary focus-visible:ring-offset-2 focus-visible:ring-offset-surface-container"
+            >
+              <Download className="w-3 h-3 text-secondary-fixed" aria-hidden="true" />
+              <span>{t('activity.exportJson')}</span>
+            </button>
+          </div>
+        </div>
+      </div>
+
       {/* Live / Demo Transaction Feed */}
       <div
         role="log"
@@ -100,8 +241,25 @@ export function ActivityFeedPanel() {
               {isDemo ? t('activity.emptyDemo') : t('activity.emptyLive')}
             </p>
           </div>
+        ) : filteredActivities.length === 0 ? (
+          <div className="px-6 py-10 text-center flex flex-col items-center justify-center gap-3">
+            <p className="text-xs sm:text-sm text-on-surface-variant leading-relaxed max-w-[260px]">
+              {t('activity.filteredEmpty')}
+            </p>
+            <button
+              type="button"
+              onClick={() => {
+                setStatusFilter('all');
+                setInstructionFilter('all');
+              }}
+              className="min-w-6 min-h-6 px-3 py-1.5 rounded-lg bg-surface-container border border-outline-interactive hover:border-outline text-on-surface text-xs font-medium transition-colors duration-150 inline-flex items-center gap-1.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-tertiary focus-visible:ring-offset-2 focus-visible:ring-offset-surface-container-low"
+            >
+              <RotateCcw className="w-3.5 h-3.5" aria-hidden="true" />
+              <span>{t('activity.resetFilters')}</span>
+            </button>
+          </div>
         ) : (
-          activities.map((item) => {
+          filteredActivities.map((item) => {
             const statusLabel = item.isDemo
               ? t('activity.statusSimulated')
               : item.status === 'confirmed'

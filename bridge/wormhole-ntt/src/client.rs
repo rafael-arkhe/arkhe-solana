@@ -53,9 +53,14 @@ impl WormholescanClient {
                 "wormholescan_api_base_url must not be empty".into(),
             ));
         }
-        if connect_timeout.is_zero() || request_timeout.is_zero() {
+        if connect_timeout.is_zero() {
             return Err(WormholeNttError::InvalidRequest(
-                "wormholescan client timeouts must be non-zero".into(),
+                "wormholescan connect_timeout must be greater than zero".into(),
+            ));
+        }
+        if request_timeout.is_zero() {
+            return Err(WormholeNttError::InvalidRequest(
+                "wormholescan request_timeout must be greater than zero".into(),
             ));
         }
         let http = Client::builder()

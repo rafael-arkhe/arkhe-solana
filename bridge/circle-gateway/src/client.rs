@@ -42,9 +42,14 @@ impl CircleIrisClient {
                 "iris_api_base_url must not be empty".into(),
             ));
         }
-        if connect_timeout.is_zero() || request_timeout.is_zero() {
+        if connect_timeout.is_zero() {
             return Err(CctpError::InvalidRequest(
-                "circle iris client timeouts must be non-zero".into(),
+                "iris connect_timeout must be greater than zero".into(),
+            ));
+        }
+        if request_timeout.is_zero() {
+            return Err(CctpError::InvalidRequest(
+                "iris request_timeout must be greater than zero".into(),
             ));
         }
         let http = Client::builder()

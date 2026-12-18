@@ -439,6 +439,23 @@ async fn solana_rpc_settlement_port_submits_signed_tx_and_confirms() {
 
 #[tokio::test]
 async fn circle_iris_client_times_out_on_stalled_socket() {
+    assert!(matches!(
+        CircleIrisClient::with_timeouts(
+            "http://127.0.0.1:1",
+            Duration::ZERO,
+            Duration::from_secs(1),
+        ),
+        Err(CctpError::InvalidRequest(_))
+    ));
+    assert!(matches!(
+        CircleIrisClient::with_timeouts(
+            "http://127.0.0.1:1",
+            Duration::from_secs(1),
+            Duration::ZERO,
+        ),
+        Err(CctpError::InvalidRequest(_))
+    ));
+
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let server = tokio::spawn(async move {
