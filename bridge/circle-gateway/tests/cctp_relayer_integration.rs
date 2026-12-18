@@ -4,9 +4,10 @@ use base64::Engine as _;
 use circle_gateway::{
     deterministic_settlement_nonce, encode_receive_message_instruction, parse_gateway_abi,
     receive_message_discriminator, AttestationProvider, CctpBurnEvent, CctpBurnRequest, CctpDomain,
-    CctpError, CctpRelayer, CircleAttestation, InMemoryNonceStore, PostgresNonceStore,
-    RoyaltySplit, SettlementNonceStore, SolanaAccountMeta, SolanaRpcSettlementConfig,
-    SolanaRpcSettlementPort, SolanaSettlementPort, SOLANA_TX_PACKET_LIMIT_BYTES,
+    CctpError, CctpRelayer, CircleAttestation, CircleIrisClient, InMemoryNonceStore,
+    PostgresNonceStore, RoyaltySplit, SettlementNonceStore, SolanaAccountMeta,
+    SolanaRpcSettlementConfig, SolanaRpcSettlementPort, SolanaSettlementPort,
+    SOLANA_TX_PACKET_LIMIT_BYTES,
 };
 use ed25519_dalek::{
     Signature as Ed25519Signature, Verifier as _, VerifyingKey as Ed25519VerifyingKey,
@@ -16,7 +17,7 @@ use serde_json::{json, Value};
 use sqlx::PgPool;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tokio::net::TcpListener;
 
 struct MockAttestations {
@@ -432,6 +433,61 @@ async fn solana_rpc_settlement_port_submits_signed_tx_and_confirms() {
         1,
         "oversized tx must never reach sendTransaction"
     );
+
+    server.abort();
+}
+
+#[tokio::test]
+async fn circle_iris_client_times_out_on_stalled_socket() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        let mut held_streams = Vec::new();
+        while let Ok((stream, _)) = listener.accept().await {
+            held_streams.push(stream);
+        }
+    });
+
+    let client = Arc::new(
+        CircleIrisClient::with_timeouts(
+            format!("http://{addr}"),
+            Duration::from_secs(1),
+            Duration::from_millis(150),
+        )
+        .expect("valid CircleIrisClient timeouts"),
+    );
+
+    let start = Instant::now();
+    let err = client
+        .fetch_attestation(&format!("0x{}", "a".repeat(64)))
+        .await
+        .expect_err("stalled socket must fail with timeout error");
+    let elapsed = start.elapsed();
+
+    assert!(
+        matches!(err, CctpError::Transport(_)),
+        "expected Transport error on stalled socket, got {err:?}"
+    );
+    assert!(
+        elapsed >= Duration::from_millis(100) && elapsed < Duration::from_secs(2),
+        "expected request to time out near 150ms, elapsed={elapsed:?}"
+    );
+
+    // Verify that when wired into CctpRelayer, a timed-out attestation fetch releases
+    // the in-flight nonce so a subsequent attempt is not blocked by DuplicateNonce.
+    let solana = Arc::new(MockSolanaPort::default());
+    let store = Arc::new(InMemoryNonceStore::default());
+    let relayer = CctpRelayer::new(client, solana.clone(), store);
+    let event = sample_event();
+
+    let first_err = relayer.relay_burn_event(&event).await.unwrap_err();
+    assert!(matches!(first_err, CctpError::Transport(_)));
+    let second_err = relayer.relay_burn_event(&event).await.unwrap_err();
+    assert!(
+        matches!(second_err, CctpError::Transport(_)),
+        "timed-out attempt must release in-flight nonce rather than stranding DuplicateNonce, got {second_err:?}"
+    );
+    assert_eq!(solana.calls.load(Ordering::SeqCst), 0);
 
     server.abort();
 }

@@ -12,12 +12,12 @@ use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
 use base64::Engine;
 use circle_gateway::{
     encode_receive_message_instruction, receive_message_discriminator, AttestationProvider,
-    CctpBurnEvent, CctpDomain, CctpError, CircleAttestation,
+    CctpBurnEvent, CctpDomain, CctpError, CircleAttestation, SettlementNonceStore,
 };
 use k256::ecdsa::SigningKey;
 use postgresql_embedded::{PostgreSQL, SettingsBuilder, VersionReq};
 use serde_json::{json, Value};
-use sqlx::PgPool;
+use sqlx::{PgPool, Row};
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::Arc;
@@ -26,8 +26,9 @@ use tokio::net::TcpListener;
 use tokio::sync::{Barrier, RwLock};
 use wormhole_ntt::{
     guardian_address_from_signing_key, parse_and_verify_vaa_async_at,
-    receive_wormhole_message_discriminator, sign_vaa, GuardianSet, NttMode, NttRoyaltyPayload,
-    StaticGuardianSetProvider, VaaEnvelopeParams, WormholeChainId, WormholeNttError,
+    receive_wormhole_message_discriminator, sign_vaa, GuardianSet, GuardianSetProvider, NttMode,
+    NttRoyaltyPayload, StaticGuardianSetProvider, VaaEnvelopeParams, VaaReplayStore,
+    WormholeChainId, WormholeNttError,
 };
 
 struct MockSolanaRpcState {
@@ -766,5 +767,250 @@ async fn canonical_cctp_and_ntt_instruction_builders_and_packet_size_guard() -> 
         assert!(raw.len() <= SOLANA_TX_PACKET_LIMIT_BYTES);
     }
 
+    Ok(())
+}
+
+#[tokio::test]
+async fn concurrent_guardian_set_misses_coalesce_to_single_http_fetch() -> anyhow::Result<()> {
+    let (_keys, expected_set) = deterministic_guardian_set(7, 41, 4);
+    let keys_hex: Vec<String> = expected_set
+        .keys
+        .iter()
+        .map(|k| format!("0x{}", hex::encode(k)))
+        .collect();
+    let http_fetches = Arc::new(AtomicUsize::new(0));
+    let http_fetches_srv = http_fetches.clone();
+
+    let guardian_app = Router::new().route(
+        "/v1/guardianset/{idx}",
+        get(move |Path(idx): Path<u32>| {
+            let keys_hex = keys_hex.clone();
+            let http_fetches_srv = http_fetches_srv.clone();
+            async move {
+                http_fetches_srv.fetch_add(1, Ordering::SeqCst);
+                tokio::time::sleep(Duration::from_millis(80)).await;
+                Json(json!({
+                    "index": idx,
+                    "keys": keys_hex,
+                    "expiration_time": null
+                }))
+            }
+        }),
+    );
+
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let addr = listener.local_addr()?;
+    let server = tokio::spawn(async move {
+        axum::serve(listener, guardian_app).await.unwrap();
+    });
+
+    let provider = Arc::new(WormholeGuardianSyncProvider::with_timeouts(
+        format!("http://{addr}"),
+        Duration::from_secs(2),
+        Duration::from_secs(5),
+    )?);
+
+    // 1. Concurrent cold cache misses on guardian set 7 must coalesce to 1 upstream HTTP GET
+    let concurrency = 8;
+    let barrier = Arc::new(Barrier::new(concurrency));
+    let mut handles = Vec::with_capacity(concurrency);
+    for _ in 0..concurrency {
+        let provider = provider.clone();
+        let barrier = barrier.clone();
+        handles.push(tokio::spawn(async move {
+            barrier.wait().await;
+            provider.get_guardian_set(7).await
+        }));
+    }
+
+    for handle in handles {
+        let fetched = handle.await??;
+        assert_eq!(fetched.index, expected_set.index);
+        assert_eq!(fetched.keys, expected_set.keys);
+    }
+    assert_eq!(
+        http_fetches.load(Ordering::SeqCst),
+        1,
+        "concurrent cache misses for the same guardian_set_index must coalesce into 1 HTTP request"
+    );
+
+    // 2. Concurrent explicit refreshes on guardian set 7 must also coalesce to 1 additional HTTP GET
+    let refresh_barrier = Arc::new(Barrier::new(concurrency));
+    let mut refresh_handles = Vec::with_capacity(concurrency);
+    for _ in 0..concurrency {
+        let provider = provider.clone();
+        let refresh_barrier = refresh_barrier.clone();
+        refresh_handles.push(tokio::spawn(async move {
+            refresh_barrier.wait().await;
+            provider.refresh_guardian_set(7).await
+        }));
+    }
+
+    for handle in refresh_handles {
+        let refreshed = handle.await??;
+        assert_eq!(refreshed.index, expected_set.index);
+        assert_eq!(refreshed.keys, expected_set.keys);
+    }
+    assert_eq!(
+        http_fetches.load(Ordering::SeqCst),
+        2,
+        "concurrent refresh_guardian_set calls for the same index must coalesce into 1 HTTP request"
+    );
+
+    server.abort();
+    Ok(())
+}
+
+#[tokio::test]
+async fn stale_in_flight_replay_row_is_reclaimed_after_lease_expiry() -> anyhow::Result<()> {
+    let (pg, pool) = temporary_postgres().await?;
+    let store =
+        PgBridgeReplayStore::new(pool.clone()).with_in_flight_lease_ttl(Duration::from_secs(30));
+
+    // 1. Insert an expired in_flight CCTP row simulating a crashed worker
+    let expired_cctp_nonce = "stale-cctp-nonce-001";
+    sqlx::query(
+        r#"
+        INSERT INTO bridge_settlement_replay (
+            protocol, deterministic_nonce, status, attempt_count, updated_at
+        )
+        VALUES ('circle_cctp', $1, 'in_flight', 1, NOW() - INTERVAL '60 seconds')
+        "#,
+    )
+    .bind(expired_cctp_nonce)
+    .execute(&pool)
+    .await?;
+
+    // Reclaiming the expired in_flight row succeeds and increments attempt_count
+    SettlementNonceStore::try_reserve(&store, expired_cctp_nonce)
+        .await
+        .expect("expired in_flight row must be atomically reclaimed");
+
+    let reclaimed_row = sqlx::query(
+        r#"
+        SELECT status, attempt_count, (updated_at > NOW() - INTERVAL '10 seconds') AS refreshed
+        FROM bridge_settlement_replay
+        WHERE protocol = 'circle_cctp' AND deterministic_nonce = $1
+        "#,
+    )
+    .bind(expired_cctp_nonce)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(reclaimed_row.try_get::<String, _>("status")?, "in_flight");
+    assert_eq!(reclaimed_row.try_get::<i32, _>("attempt_count")?, 2);
+    assert!(
+        reclaimed_row.try_get::<bool, _>("refreshed")?,
+        "updated_at must be refreshed to NOW() on lease takeover"
+    );
+
+    // While the refreshed lease is still active, a second attempt is rejected
+    let active_conflict = SettlementNonceStore::try_reserve(&store, expired_cctp_nonce)
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(active_conflict, CctpError::DuplicateNonce { .. }),
+        "active in_flight lease must not be reclaimed early, got {active_conflict:?}"
+    );
+
+    // 2. Expired in_flight Wormhole NTT row is also atomically reclaimed
+    let expired_ntt_hash = "stale-ntt-vaa-hash-001";
+    sqlx::query(
+        r#"
+        INSERT INTO bridge_settlement_replay (
+            protocol, deterministic_nonce, status, attempt_count, updated_at
+        )
+        VALUES ('wormhole_ntt', $1, 'in_flight', 1, NOW() - INTERVAL '60 seconds')
+        "#,
+    )
+    .bind(expired_ntt_hash)
+    .execute(&pool)
+    .await?;
+
+    VaaReplayStore::try_reserve(&store, expired_ntt_hash)
+        .await
+        .expect("expired wormhole_ntt in_flight row must be reclaimed");
+    let ntt_attempts: i32 = sqlx::query(
+        r#"
+        SELECT attempt_count
+        FROM bridge_settlement_replay
+        WHERE protocol = 'wormhole_ntt' AND deterministic_nonce = $1
+        "#,
+    )
+    .bind(expired_ntt_hash)
+    .fetch_one(&pool)
+    .await?
+    .try_get("attempt_count")?;
+    assert_eq!(ntt_attempts, 2);
+
+    // 3. Replay safety invariant: old settled rows are NEVER overwritten or reclaimed
+    let settled_nonce = "settled-cctp-nonce-001";
+    sqlx::query(
+        r#"
+        INSERT INTO bridge_settlement_replay (
+            protocol, deterministic_nonce, status, attempt_count, updated_at, settled_at
+        )
+        VALUES (
+            'circle_cctp', $1, 'settled', 1,
+            NOW() - INTERVAL '1 hour', NOW() - INTERVAL '1 hour'
+        )
+        "#,
+    )
+    .bind(settled_nonce)
+    .execute(&pool)
+    .await?;
+
+    let settled_err = SettlementNonceStore::try_reserve(&store, settled_nonce)
+        .await
+        .unwrap_err();
+    assert!(matches!(settled_err, CctpError::DuplicateNonce { .. }));
+    let settled_row = sqlx::query(
+        r#"
+        SELECT status, attempt_count
+        FROM bridge_settlement_replay
+        WHERE protocol = 'circle_cctp' AND deterministic_nonce = $1
+        "#,
+    )
+    .bind(settled_nonce)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(settled_row.try_get::<String, _>("status")?, "settled");
+    assert_eq!(settled_row.try_get::<i32, _>("attempt_count")?, 1);
+
+    // 4. Replay safety invariant: old dead_letter rows are NEVER overwritten or reclaimed
+    let dead_letter_nonce = "dead-letter-cctp-nonce-001";
+    sqlx::query(
+        r#"
+        INSERT INTO bridge_settlement_replay (
+            protocol, deterministic_nonce, status, attempt_count, updated_at, dead_lettered_at
+        )
+        VALUES (
+            'circle_cctp', $1, 'dead_letter', 1,
+            NOW() - INTERVAL '1 hour', NOW() - INTERVAL '1 hour'
+        )
+        "#,
+    )
+    .bind(dead_letter_nonce)
+    .execute(&pool)
+    .await?;
+
+    let dead_letter_err = SettlementNonceStore::try_reserve(&store, dead_letter_nonce)
+        .await
+        .unwrap_err();
+    assert!(matches!(dead_letter_err, CctpError::DuplicateNonce { .. }));
+    let dl_row = sqlx::query(
+        r#"
+        SELECT status, attempt_count
+        FROM bridge_settlement_replay
+        WHERE protocol = 'circle_cctp' AND deterministic_nonce = $1
+        "#,
+    )
+    .bind(dead_letter_nonce)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(dl_row.try_get::<String, _>("status")?, "dead_letter");
+    assert_eq!(dl_row.try_get::<i32, _>("attempt_count")?, 1);
+
+    pool.close().await;
+    pg.stop().await?;
     Ok(())
 }

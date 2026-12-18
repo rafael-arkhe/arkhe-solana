@@ -12,7 +12,7 @@ use sqlx::PgPool;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tokio::net::TcpListener;
 use wormhole_ntt::{
     arkhe_ntt_payload_v1_tag, compute_vaa_digest, decode_arkhe_ntt_payload_v1_raw,
@@ -21,8 +21,8 @@ use wormhole_ntt::{
     receive_wormhole_message_discriminator, sign_vaa, sign_vaa_raw_payload, GuardianSet,
     InMemoryVaaStore, NttMode, NttRoyaltyPayload, NttTransferRequest, PostgresVaaStore,
     SolanaNttPort, SolanaNttRpcConfig, SolanaRpcNttPort, StaticGuardianSetProvider,
-    VaaEnvelopeParams, VaaReplayStore, VerifiedVaa, WormholeChainId, WormholeNttError,
-    WormholeNttRelayer, ARKHE_NTT_PAYLOAD_V1_LEN, SOLANA_TX_PACKET_LIMIT_BYTES,
+    VaaEnvelopeParams, VaaProvider, VaaReplayStore, VerifiedVaa, WormholeChainId, WormholeNttError,
+    WormholeNttRelayer, WormholescanClient, ARKHE_NTT_PAYLOAD_V1_LEN, SOLANA_TX_PACKET_LIMIT_BYTES,
 };
 
 #[derive(Default)]
@@ -618,6 +618,43 @@ async fn solana_rpc_ntt_port_submits_signed_tx_and_confirms() {
     assert_eq!(bs58::decode(&sig).into_vec().unwrap().len(), 64);
     assert_eq!(submitted_tx_count.load(Ordering::SeqCst), 1);
     assert!(poll_count.load(Ordering::SeqCst) >= 2);
+
+    server.abort();
+}
+
+#[tokio::test]
+async fn wormholescan_client_times_out_on_stalled_socket() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        let mut held_streams = Vec::new();
+        while let Ok((stream, _)) = listener.accept().await {
+            held_streams.push(stream);
+        }
+    });
+
+    let client = WormholescanClient::with_timeouts(
+        format!("http://{addr}"),
+        Duration::from_secs(1),
+        Duration::from_millis(150),
+    )
+    .expect("valid WormholescanClient timeouts");
+
+    let start = Instant::now();
+    let err = client
+        .fetch_vaa(WormholeChainId::Ethereum.id(), &"11".repeat(32), 42)
+        .await
+        .expect_err("stalled socket must fail with timeout error");
+    let elapsed = start.elapsed();
+
+    assert!(
+        matches!(err, WormholeNttError::Transport(_)),
+        "expected Transport error on stalled socket, got {err:?}"
+    );
+    assert!(
+        elapsed >= Duration::from_millis(100) && elapsed < Duration::from_secs(2),
+        "expected request to time out near 150ms, elapsed={elapsed:?}"
+    );
 
     server.abort();
 }

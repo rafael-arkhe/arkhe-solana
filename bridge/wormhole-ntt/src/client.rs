@@ -35,16 +35,11 @@ impl WormholescanClient {
     pub const DEFAULT_REQUEST_TIMEOUT: Duration = Duration::from_secs(15);
 
     pub fn new(base_url: impl Into<String>) -> Result<Self, WormholeNttError> {
-        let base_url = base_url.into().trim_end_matches('/').to_owned();
-        if base_url.is_empty() {
-            return Err(WormholeNttError::InvalidRequest(
-                "wormholescan_api_base_url must not be empty".into(),
-            ));
-        }
-        let http = Client::builder()
-            .build()
-            .map_err(|e| WormholeNttError::Transport(e.to_string()))?;
-        Ok(Self { base_url, http })
+        Self::with_timeouts(
+            base_url,
+            Self::DEFAULT_CONNECT_TIMEOUT,
+            Self::DEFAULT_REQUEST_TIMEOUT,
+        )
     }
 
     pub fn with_timeouts(
@@ -52,12 +47,23 @@ impl WormholescanClient {
         connect_timeout: Duration,
         request_timeout: Duration,
     ) -> Result<Self, WormholeNttError> {
+        let base_url = base_url.into().trim_end_matches('/').to_owned();
+        if base_url.is_empty() {
+            return Err(WormholeNttError::InvalidRequest(
+                "wormholescan_api_base_url must not be empty".into(),
+            ));
+        }
         if connect_timeout.is_zero() || request_timeout.is_zero() {
             return Err(WormholeNttError::InvalidRequest(
                 "wormholescan client timeouts must be non-zero".into(),
             ));
         }
-        Self::new(base_url)
+        let http = Client::builder()
+            .connect_timeout(connect_timeout)
+            .timeout(request_timeout)
+            .build()
+            .map_err(|e| WormholeNttError::Transport(e.to_string()))?;
+        Ok(Self { base_url, http })
     }
 }
 

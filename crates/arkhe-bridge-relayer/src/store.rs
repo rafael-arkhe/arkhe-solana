@@ -3,6 +3,7 @@ use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use circle_gateway::{CctpError, CctpSettlementReceipt, SettlementNonceStore};
 use serde::{Deserialize, Serialize};
+use sqlx::postgres::types::PgInterval;
 use sqlx::{PgPool, Row};
 use std::time::Duration;
 use wormhole_ntt::{NttSettlementReceipt, VaaReplayStore, WormholeNttError};
@@ -281,16 +282,32 @@ impl PgBridgeReplayStore {
         protocol: BridgeProtocol,
         deterministic_nonce: &str,
     ) -> Result<bool, BridgeRelayerError> {
+        let lease_micros = i64::try_from(self.in_flight_lease_ttl.as_micros()).map_err(|_| {
+            BridgeRelayerError::InvalidConfig(
+                "in_flight_lease_ttl exceeds PostgreSQL interval range".into(),
+            )
+        })?;
+        let lease_ttl = PgInterval {
+            months: 0,
+            days: 0,
+            microseconds: lease_micros,
+        };
+
         let row = sqlx::query(
             r#"
-            INSERT INTO bridge_settlement_replay (protocol, deterministic_nonce, status, attempt_count)
-            VALUES ($1, $2, 'in_flight', 1)
-            ON CONFLICT (protocol, deterministic_nonce) DO NOTHING
+            INSERT INTO bridge_settlement_replay (protocol, deterministic_nonce, status, attempt_count, updated_at)
+            VALUES ($1, $2, 'in_flight', 1, NOW())
+            ON CONFLICT (protocol, deterministic_nonce) DO UPDATE
+            SET attempt_count = bridge_settlement_replay.attempt_count + 1,
+                updated_at = NOW()
+            WHERE bridge_settlement_replay.status = 'in_flight'
+              AND bridge_settlement_replay.updated_at < NOW() - $3
             RETURNING deterministic_nonce
             "#,
         )
         .bind(protocol.as_str())
         .bind(deterministic_nonce)
+        .bind(lease_ttl)
         .fetch_optional(&self.pool)
         .await
         .map_err(|e| BridgeRelayerError::Database(e.to_string()))?;
