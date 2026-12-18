@@ -16,8 +16,8 @@ export interface StatusBannerProps {
 
 const VARIANT_STYLES: Record<StatusBannerVariant, string> = {
   error: 'bg-error/10 border-error/60 text-error',
-  success: 'bg-secondary-fixed/10 border-secondary-fixed/40 text-secondary-fixed',
-  status: 'bg-surface-container border-secondary-fixed/40 text-on-surface',
+  success: 'bg-secondary-container border-secondary-fixed text-on-secondary-container',
+  status: 'bg-surface-container border-secondary-fixed text-on-surface',
   info: 'bg-surface-container border-primary/50 text-on-surface',
 };
 
@@ -27,7 +27,10 @@ function renderDefaultIcon(variant: StatusBannerVariant): ReactNode {
       return <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-error" aria-hidden="true" />;
     case 'success':
       return (
-        <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5 text-secondary-fixed" aria-hidden="true" />
+        <CheckCircle2
+          className="w-4 h-4 shrink-0 mt-0.5 text-on-secondary-container"
+          aria-hidden="true"
+        />
       );
     case 'status':
     case 'info':

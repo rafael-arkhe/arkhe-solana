@@ -14,11 +14,6 @@
           "isSigner": false
         },
         {
-          "name": "upgradeAuthority",
-          "isMut": true,
-          "isSigner": true
-        },
-        {
           "name": "program",
           "isMut": false,
           "isSigner": false
@@ -29,17 +24,17 @@
           "isSigner": false
         },
         {
+          "name": "upgradeAuthority",
+          "isMut": true,
+          "isSigner": true
+        },
+        {
           "name": "systemProgram",
           "isMut": false,
           "isSigner": false
         }
       ],
-      "args": [
-        {
-          "name": "authority",
-          "type": "publicKey"
-        }
-      ]
+      "args": []
     },
     {
       "name": "proposeAuthority",
@@ -106,58 +101,35 @@
       ]
     },
     {
-      "name": "verifyMmrInclusion",
+      "name": "setSlhDsaCommitment",
       "accounts": [
         {
           "name": "checkpoint",
+          "isMut": true,
+          "isSigner": false
+        },
+        {
+          "name": "signer",
           "isMut": false,
-          "isSigner": false
-        }
-      ],
-      "args": [
-        {
-          "name": "leaf",
-          "type": {
-            "array": ["u8", 32]
-          }
-        },
-        {
-          "name": "proof",
-          "type": {
-            "defined": "MmrInclusionProofArgs"
-          }
-        }
-      ]
-    },
-    {
-      "name": "anchorRecord",
-      "accounts": [
-        {
-          "name": "work",
-          "isMut": true,
-          "isSigner": false
-        },
-        {
-          "name": "authority",
-          "isMut": true,
           "isSigner": true
         },
         {
-          "name": "systemProgram",
+          "name": "program",
+          "isMut": false,
+          "isSigner": false
+        },
+        {
+          "name": "programData",
           "isMut": false,
           "isSigner": false
         }
       ],
       "args": [
         {
-          "name": "recordHash",
+          "name": "commitment",
           "type": {
             "array": ["u8", 32]
           }
-        },
-        {
-          "name": "metadataUri",
-          "type": "string"
         }
       ]
     },
@@ -170,11 +142,6 @@
           "isSigner": false
         },
         {
-          "name": "work",
-          "isMut": false,
-          "isSigner": false
-        },
-        {
           "name": "receipt",
           "isMut": true,
           "isSigner": false
@@ -187,11 +154,6 @@
         {
           "name": "recipient",
           "isMut": true,
-          "isSigner": false
-        },
-        {
-          "name": "instructionsSysvar",
-          "isMut": false,
           "isSigner": false
         },
         {
@@ -216,78 +178,10 @@
           "type": {
             "array": ["u8", 32]
           }
-        },
-        {
-          "name": "expirySlot",
-          "type": "u64"
-        }
-      ]
-    },
-    {
-      "name": "settleRoyaltyWithMmrProof",
-      "accounts": [
-        {
-          "name": "checkpoint",
-          "isMut": false,
-          "isSigner": false
-        },
-        {
-          "name": "work",
-          "isMut": false,
-          "isSigner": false
-        },
-        {
-          "name": "receipt",
-          "isMut": true,
-          "isSigner": false
-        },
-        {
-          "name": "payer",
-          "isMut": true,
-          "isSigner": true
-        },
-        {
-          "name": "recipient",
-          "isMut": true,
-          "isSigner": false
-        },
-        {
-          "name": "instructionsSysvar",
-          "isMut": false,
-          "isSigner": false
-        },
-        {
-          "name": "systemProgram",
-          "isMut": false,
-          "isSigner": false
-        }
-      ],
-      "args": [
-        {
-          "name": "recordHash",
-          "type": {
-            "array": ["u8", 32]
-          }
-        },
-        {
-          "name": "amount",
-          "type": "u64"
-        },
-        {
-          "name": "settlementId",
-          "type": {
-            "array": ["u8", 32]
-          }
-        },
-        {
-          "name": "expirySlot",
-          "type": "u64"
         },
         {
           "name": "proof",
-          "type": {
-            "defined": "MmrInclusionProofArgs"
-          }
+          "type": "bytes"
         }
       ]
     }
@@ -300,6 +194,10 @@
         "fields": [
           {
             "name": "authority",
+            "type": "publicKey"
+          },
+          {
+            "name": "pendingAuthority",
             "type": "publicKey"
           },
           {
@@ -317,38 +215,29 @@
             "type": "u64"
           },
           {
-            "name": "bump",
-            "type": "u8"
-          },
-          {
-            "name": "pendingAuthority",
-            "type": "publicKey"
-          }
-        ]
-      }
-    },
-    {
-      "name": "Work",
-      "type": {
-        "kind": "struct",
-        "fields": [
-          {
-            "name": "authority",
-            "type": "publicKey"
-          },
-          {
-            "name": "recordHash",
+            "name": "rootHistory",
             "type": {
-              "array": ["u8", 32]
+              "array": [
+                {
+                  "array": ["u8", 32]
+                },
+                16
+              ]
             }
           },
           {
-            "name": "metadataUri",
-            "type": "string"
+            "name": "rootHistoryIndex",
+            "type": "u8"
           },
           {
-            "name": "anchoredAtSlot",
-            "type": "u64"
+            "name": "rootHistoryLen",
+            "type": "u8"
+          },
+          {
+            "name": "slhDsaRootCommitment",
+            "type": {
+              "array": ["u8", 32]
+            }
           },
           {
             "name": "bump",
@@ -363,13 +252,13 @@
         "kind": "struct",
         "fields": [
           {
-            "name": "settlementId",
+            "name": "recordHash",
             "type": {
               "array": ["u8", 32]
             }
           },
           {
-            "name": "recordHash",
+            "name": "settlementId",
             "type": {
               "array": ["u8", 32]
             }
@@ -387,6 +276,12 @@
             "type": "u64"
           },
           {
+            "name": "root",
+            "type": {
+              "array": ["u8", 32]
+            }
+          },
+          {
             "name": "settledAtSlot",
             "type": "u64"
           },
@@ -398,57 +293,10 @@
       }
     }
   ],
-  "types": [
-    {
-      "name": "MmrInclusionProofArgs",
-      "type": {
-        "kind": "struct",
-        "fields": [
-          {
-            "name": "leafIndex",
-            "type": "u64"
-          },
-          {
-            "name": "totalLeaves",
-            "type": "u64"
-          },
-          {
-            "name": "siblings",
-            "type": {
-              "vec": {
-                "array": ["u8", 32]
-              }
-            }
-          },
-          {
-            "name": "leftPeaks",
-            "type": {
-              "vec": {
-                "array": ["u8", 32]
-              }
-            }
-          },
-          {
-            "name": "rightPeaks",
-            "type": {
-              "vec": {
-                "array": ["u8", 32]
-              }
-            }
-          }
-        ]
-      }
-    }
-  ],
   "events": [
     {
       "name": "CheckpointInitializedEvent",
       "fields": [
-        {
-          "name": "upgradeAuthority",
-          "type": "publicKey",
-          "index": false
-        },
         {
           "name": "authority",
           "type": "publicKey",
@@ -482,7 +330,7 @@
       ]
     },
     {
-      "name": "AuthorityAcceptedEvent",
+      "name": "AuthorityTransferredEvent",
       "fields": [
         {
           "name": "previousAuthority",
@@ -529,44 +377,17 @@
       ]
     },
     {
-      "name": "WorkAnchoredEvent",
-      "fields": [
-        {
-          "name": "authority",
-          "type": "publicKey",
-          "index": false
-        },
-        {
-          "name": "recordHash",
-          "type": {
-            "array": ["u8", 32]
-          },
-          "index": false
-        },
-        {
-          "name": "metadataUri",
-          "type": "string",
-          "index": false
-        },
-        {
-          "name": "slot",
-          "type": "u64",
-          "index": false
-        }
-      ]
-    },
-    {
       "name": "RoyaltySettledEvent",
       "fields": [
         {
-          "name": "settlementId",
+          "name": "recordHash",
           "type": {
             "array": ["u8", 32]
           },
           "index": false
         },
         {
-          "name": "recordHash",
+          "name": "settlementId",
           "type": {
             "array": ["u8", 32]
           },
@@ -588,6 +409,13 @@
           "index": false
         },
         {
+          "name": "root",
+          "type": {
+            "array": ["u8", 32]
+          },
+          "index": false
+        },
+        {
           "name": "slot",
           "type": "u64",
           "index": false
@@ -595,27 +423,22 @@
       ]
     },
     {
-      "name": "MmrInclusionVerifiedEvent",
+      "name": "SlhDsaCommitmentUpdatedEvent",
       "fields": [
         {
-          "name": "leaf",
+          "name": "signer",
+          "type": "publicKey",
+          "index": false
+        },
+        {
+          "name": "previousCommitment",
           "type": {
             "array": ["u8", 32]
           },
           "index": false
         },
         {
-          "name": "leafIndex",
-          "type": "u64",
-          "index": false
-        },
-        {
-          "name": "totalLeaves",
-          "type": "u64",
-          "index": false
-        },
-        {
-          "name": "root",
+          "name": "newCommitment",
           "type": {
             "array": ["u8", 32]
           },
@@ -677,98 +500,58 @@
     },
     {
       "code": 6009,
-      "name": "InvalidAuthority",
-      "msg": "Chave pública de autoridade inválida."
+      "name": "CheckpointNotInitialized",
+      "msg": "Checkpoint MMR ainda não foi inicializado."
     },
     {
       "code": 6010,
-      "name": "NoPendingAuthority",
-      "msg": "Nenhuma rotação de autoridade pendente foi proposta."
+      "name": "InvalidAuthority",
+      "msg": "Nova autoridade inválida para rotação do checkpoint MMR."
     },
     {
       "code": 6011,
-      "name": "UnauthorizedPendingAuthority",
-      "msg": "Apenas a autoridade pendente proposta pode aceitar a titularidade."
+      "name": "NoPendingAuthority",
+      "msg": "Nenhuma autoridade pendente configurada para aceitação."
     },
     {
       "code": 6012,
+      "name": "UnauthorizedPendingAuthority",
+      "msg": "Apenas a autoridade pendente nomeada pode aceitar a rotação."
+    },
+    {
+      "code": 6013,
       "name": "InvalidSettlementId",
       "msg": "Identificador de liquidação inválido: não pode ser nulo."
     },
     {
-      "code": 6013,
-      "name": "VoucherExpired",
-      "msg": "Voucher de liquidação expirado para o slot atual."
-    },
-    {
       "code": 6014,
-      "name": "InvalidInstructionsSysvar",
-      "msg": "Conta sysvar de instruções Solana inválida."
+      "name": "EmptyProof",
+      "msg": "A prova de inclusão AKG-MMR-v2 não pode estar vazia."
     },
     {
       "code": 6015,
-      "name": "MissingVoucherSignature",
-      "msg": "Instrução Ed25519 de verificação de assinatura do voucher ausente."
+      "name": "MalformedProof",
+      "msg": "Prova de inclusão AKG-MMR-v2 malformada ou com bytes excedentes."
     },
     {
       "code": 6016,
-      "name": "InvalidVoucherSignature",
-      "msg": "Assinatura Ed25519 do voucher de liquidação inválida ou não autorizada."
+      "name": "InvalidInclusionProof",
+      "msg": "Prova de inclusão AKG-MMR-v2 inválida para a obra e destinatário informados."
     },
     {
       "code": 6017,
-      "name": "EmptyMetadataUri",
-      "msg": "A URI de metadados C2PA não pode estar vazia."
+      "name": "UnknownOrStaleMmrRoot",
+      "msg": "Raiz MMR desconhecida ou expirada fora do buffer circular do checkpoint."
     },
     {
       "code": 6018,
-      "name": "MetadataUriTooLong",
-      "msg": "A URI de metadados C2PA excede o limite máximo de 200 bytes UTF-8."
+      "name": "InvalidSlhDsaCommitment",
+      "msg": "Compromisso SLH-DSA inválido: o resumo BLAKE3 de 32 bytes não pode ser nulo."
     },
     {
       "code": 6019,
-      "name": "InvalidMetadataUri",
-      "msg": "A URI de metadados C2PA contém caracteres de controle inválidos."
-    },
-    {
-      "code": 6020,
-      "name": "UnauthorizedRecipient",
-      "msg": "O destinatário do royalty deve corresponder à autoridade registrada da obra."
-    },
-    {
-      "code": 6021,
-      "name": "MmrProofDepthExceeded",
-      "msg": "Profundidade ou número de picos da prova MMR excede o limite on-chain."
-    },
-    {
-      "code": 6022,
-      "name": "InvalidMmrProof",
-      "msg": "Prova de inclusão AKG-MMR-v2 inválida para a raiz ancorada no checkpoint."
-    },
-    {
-      "code": 6023,
-      "name": "MmrIndexOutOfBounds",
-      "msg": "Índice de folha MMR fora dos limites do checkpoint."
-    },
-    {
-      "code": 6024,
-      "name": "InvalidMmrProofShape",
-      "msg": "Formato ou comprimento inválido de prova de inclusão AKG-MMR-v2."
-    },
-    {
-      "code": 6025,
-      "name": "InvalidMmrProofDirection",
-      "msg": "Direção inválida na prova de inclusão AKG-MMR-v2."
-    },
-    {
-      "code": 6026,
-      "name": "InvalidMmrPeakIndex",
-      "msg": "Índice de pico inválido ou duplicado na prova de inclusão AKG-MMR-v2."
-    },
-    {
-      "code": 6027,
-      "name": "MmrRootMismatch",
-      "msg": "Raiz AKG-MMR-v2 recalculada não corresponde ao checkpoint on-chain."
+      "name": "UnauthorizedSlhDsaCommitmentAuthority",
+      "msg": "Apenas a autoridade atual do checkpoint ou a upgrade_authority pode atualizar o compromisso SLH-DSA."
     }
   ]
 }
