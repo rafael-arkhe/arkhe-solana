@@ -185,7 +185,7 @@ export function AppShell({ defaultMobileNavOpen = false }: AppShellProps = {}) {
       <header className="bg-surface-container/95 backdrop-blur-md border-b border-outline-variant/40">
         <div className="max-w-[1440px] mx-auto px-4 sm:px-5 py-2 sm:py-0 sm:h-16 flex flex-wrap sm:flex-nowrap items-center justify-between gap-2 sm:gap-2.5">
           {/* Left: Brand & Horizontal Route Links */}
-          <div className="flex items-center gap-3 xl:gap-4 min-w-0 order-1 sm:order-none">
+          <div className="flex items-center gap-2 xl:gap-3 min-w-0 order-1 sm:order-none">
             <NavLink
               to={routeTarget('/creator')}
               className="flex items-center gap-2 shrink-0 group"
@@ -198,14 +198,14 @@ export function AppShell({ defaultMobileNavOpen = false }: AppShellProps = {}) {
               </span>
             </NavLink>
 
-            <nav aria-label="Navegação Principal" className="hidden xl:flex items-center gap-1">
+            <nav aria-label="Navegação Principal" className="hidden xl:flex items-center gap-0.5">
               {NAV_ROUTES.map((route) => (
                 <NavLink
                   key={route.to}
                   to={routeTarget(route.to)}
                   className={({ isActive }) =>
                     [
-                      'px-3 py-2 rounded-lg text-sm font-medium transition-colors',
+                      'px-1.5 py-1.5 rounded-lg text-xs font-medium whitespace-nowrap transition-colors',
                       isActive
                         ? 'text-tertiary bg-surface-container-high'
                         : 'text-on-surface-variant hover:text-on-surface hover:bg-surface-container-low',
@@ -287,7 +287,7 @@ export function AppShell({ defaultMobileNavOpen = false }: AppShellProps = {}) {
                   )}
                   <span className="font-code-sm text-xs tabular-nums text-on-surface hidden sm:inline whitespace-nowrap">
                     {networkOption.label}
-                    {!isDemo && ` · ${slotLabel}`}
+                    {!isDemo && <span className="hidden 2xl:inline">{` · ${slotLabel}`}</span>}
                     {!isDemo && telemetry.latencyMs !== null ? ` · ${telemetry.latencyMs}ms` : ''}
                   </span>
                   <span className="font-code-sm text-xs text-on-surface sm:hidden">
