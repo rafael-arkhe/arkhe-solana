@@ -3,8 +3,8 @@ use base64::Engine as _;
 use borsh::{BorshDeserialize, BorshSerialize};
 use chrono::{DateTime, Utc};
 use circle_gateway::{
-    CctpBurnEvent, CctpError, CctpRelayer, CctpSettlementReceipt, CircleIrisClient, RoyaltySplit,
-    SettlementNonceStore, SolanaSettlementPort as CctpSolanaSettlementPort,
+    CctpBurnEvent, CctpError, CctpRelayer, CctpSettlementReceipt, CircleIrisClient,
+    ManagedCctpSolanaConfig, ManagedCctpSolanaPort, RoyaltySplit, SettlementNonceStore,
 };
 use ed25519_dalek::{Signer, SigningKey};
 use reqwest::Client;
@@ -24,8 +24,8 @@ use std::time::Duration;
 use thiserror::Error;
 use uuid::Uuid;
 use wormhole_ntt::{
-    GuardianSetProvider, NttMode, NttSettlementReceipt, SolanaNttPort, StaticGuardianSetProvider,
-    VaaReplayStore, VerifiedVaa, WormholeNttError, WormholeNttRelayer,
+    GuardianSetProvider, ManagedWormholeExecutorConfig, ManagedWormholeExecutorPort, NttMode,
+    NttSettlementReceipt, VaaReplayStore, WormholeNttError, WormholeNttRelayer,
 };
 use zeroize::Zeroize;
 
@@ -2264,93 +2264,6 @@ impl VaaReplayStore for PgVaaReplayStore {
     }
 }
 
-/// Adapter wiring `circle_gateway::SolanaSettlementPort` to real `RpcSolanaSettlement::settle_royalty`.
-#[derive(Clone)]
-pub struct RpcCctpSolanaPort {
-    rpc: Arc<RpcSolanaSettlement>,
-}
-
-impl RpcCctpSolanaPort {
-    pub fn new(rpc: Arc<RpcSolanaSettlement>) -> Self {
-        Self { rpc }
-    }
-}
-
-#[async_trait]
-impl CctpSolanaSettlementPort for RpcCctpSolanaPort {
-    async fn mint_and_settle(
-        &self,
-        event: &CctpBurnEvent,
-        _attestation_hex: &str,
-        deterministic_nonce: &str,
-    ) -> Result<String, CctpError> {
-        let record_hash = derive_record_hash(&event.provenance_hash)
-            .map_err(|e| CctpError::InvalidRequest(e.to_string()))?;
-        let settlement_id = derive_record_hash(deterministic_nonce)
-            .map_err(|e| CctpError::InvalidRequest(e.to_string()))?;
-        let recipient = Pubkey::from_str(event.mint_recipient.trim()).map_err(|e| {
-            CctpError::InvalidRequest(format!("invalid Solana mint_recipient: {e}"))
-        })?;
-
-        let receipt = self
-            .rpc
-            .settle_royalty(SolanaRoyaltySettlementRequest {
-                record_hash,
-                amount_lamports: event.amount_minor_units,
-                recipient,
-                settlement_id,
-                expiry_slot_window: None,
-            })
-            .await
-            .map_err(|e| CctpError::SolanaDispatch(e.to_string()))?;
-
-        Ok(receipt.tx_signature)
-    }
-}
-
-/// Adapter wiring `wormhole_ntt::SolanaNttPort` to real `RpcSolanaSettlement::settle_royalty`.
-#[derive(Clone)]
-pub struct RpcWormholeSolanaPort {
-    rpc: Arc<RpcSolanaSettlement>,
-}
-
-impl RpcWormholeSolanaPort {
-    pub fn new(rpc: Arc<RpcSolanaSettlement>) -> Self {
-        Self { rpc }
-    }
-}
-
-#[async_trait]
-impl SolanaNttPort for RpcWormholeSolanaPort {
-    async fn complete_ntt_settlement(
-        &self,
-        vaa: &VerifiedVaa,
-        deterministic_nonce: &str,
-    ) -> Result<String, WormholeNttError> {
-        let record_hash = derive_record_hash(&vaa.payload.provenance_hash)
-            .map_err(|e| WormholeNttError::InvalidRequest(e.to_string()))?;
-        let settlement_id = derive_record_hash(deterministic_nonce)
-            .map_err(|e| WormholeNttError::InvalidRequest(e.to_string()))?;
-        let recipient = Pubkey::from_str(vaa.payload.recipient.trim()).map_err(|e| {
-            WormholeNttError::InvalidRequest(format!("invalid Solana recipient: {e}"))
-        })?;
-
-        let receipt = self
-            .rpc
-            .settle_royalty(SolanaRoyaltySettlementRequest {
-                record_hash,
-                amount_lamports: vaa.payload.amount_minor_units,
-                recipient,
-                settlement_id,
-                expiry_slot_window: None,
-            })
-            .await
-            .map_err(|e| WormholeNttError::SolanaDispatch(e.to_string()))?;
-
-        Ok(receipt.tx_signature)
-    }
-}
-
 /// Configuration for live bridge relayers. Unconfigured protocols fail closed.
 #[derive(Clone, Default)]
 pub struct BridgeRelayerConfig {
@@ -2414,18 +2327,33 @@ impl DurableBridgeSettlementDispatcher {
         let receipt_store = PgCrossChainReceiptStore::new(pool.clone());
         let live_rpc = solana_rpc.filter(|rpc| rpc.has_signer());
 
+        let solana_rpc_url = config
+            .solana_rpc_url
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+
         let cctp_relayer = match (
             config
                 .circle_iris_base_url
                 .as_deref()
                 .map(str::trim)
                 .filter(|s| !s.is_empty()),
-            &live_rpc,
+            config
+                .circle_executor_base_url
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty()),
+            solana_rpc_url,
         ) {
-            (Some(iris_url), Some(rpc)) => {
+            (Some(iris_url), Some(executor_url), Some(rpc_url)) => {
                 let iris = CircleIrisClient::new(iris_url)
                     .map_err(|e| SettlementError::InvalidConfig(e.to_string()))?;
-                let solana_port = RpcCctpSolanaPort::new(Arc::clone(rpc));
+                let solana_port = ManagedCctpSolanaPort::new(ManagedCctpSolanaConfig::new(
+                    executor_url,
+                    rpc_url,
+                ))
+                .map_err(|e| SettlementError::InvalidConfig(e.to_string()))?;
                 let nonce_store = PgSettlementNonceStore::new(pool.clone());
                 Some(CctpRelayer::new(
                     Arc::new(iris),
@@ -2439,16 +2367,37 @@ impl DurableBridgeSettlementDispatcher {
         let ntt_relayer = match (
             !config.wormhole_trusted_emitters.is_empty(),
             config.wormhole_min_guardian_quorum.filter(|&q| q > 0),
-            &live_rpc,
+            config
+                .wormhole_executor_base_url
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty()),
+            solana_rpc_url,
+            config
+                .wormhole_ntt_manager_program_id
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty()),
+            config.wormhole_guardian_set_provider.as_ref(),
         ) {
-            (true, Some(quorum), Some(rpc)) => {
-                let solana_port = RpcWormholeSolanaPort::new(Arc::clone(rpc));
+            (
+                true,
+                Some(quorum),
+                Some(executor_url),
+                Some(rpc_url),
+                Some(ntt_program_id),
+                Some(guardian_provider),
+            ) => {
+                let solana_port = ManagedWormholeExecutorPort::new(
+                    ManagedWormholeExecutorConfig::new(executor_url, rpc_url, ntt_program_id),
+                )
+                .map_err(|e| SettlementError::InvalidConfig(e.to_string()))?;
                 let vaa_store = PgVaaReplayStore::new(pool);
                 Some(
                     WormholeNttRelayer::new(
                         Arc::new(solana_port),
                         Arc::new(vaa_store),
-                        Arc::new(StaticGuardianSetProvider::default()),
+                        Arc::clone(guardian_provider),
                         config.wormhole_trusted_emitters.clone(),
                         quorum,
                     )
@@ -3531,11 +3480,15 @@ mod tests {
     async fn managed_bridge_ports_delegate_to_executors_and_confirm_on_solana_rpc() {
         use axum::routing::post;
         use axum::{Json, Router};
-        use circle_gateway::{ManagedCctpSolanaConfig, ManagedCctpSolanaPort};
+        use circle_gateway::{
+            ManagedCctpSolanaConfig, ManagedCctpSolanaPort,
+            SolanaSettlementPort as CctpSolanaSettlementPort,
+        };
         use serde_json::{json, Value};
         use tokio::net::TcpListener;
         use wormhole_ntt::{
             ManagedWormholeExecutorConfig, ManagedWormholeExecutorPort, NttRoyaltyPayload,
+            SolanaNttPort, VerifiedVaa,
         };
 
         let ntt_program_id = bs58::encode([0x4Eu8; 32]).into_string();
