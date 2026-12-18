@@ -5,6 +5,13 @@ import { useSolanaCopy } from '../../i18n/solanaCopy';
 import { truncateAddress } from '../../solana/config';
 import type { VoucherValidationResult } from '../../solana/settlementVoucher';
 
+export interface RoyaltyTxPreviewState {
+  isLoading: boolean;
+  feeLamports: number | null;
+  rentLamports: number | null;
+  simulationError: string | null;
+}
+
 export interface RoyaltyReviewStepProps {
   isDemo: boolean;
   connected: boolean;
@@ -19,6 +26,9 @@ export interface RoyaltyReviewStepProps {
   expirySlotInput: string;
   settlementIdInput: string;
   voucherValidation: VoucherValidationResult;
+  balanceSol?: number | null;
+  txPreview?: RoyaltyTxPreviewState | null;
+  explorerUrl?: string | null;
   formError: string | null;
   lastSig: string | null;
   onBack: () => void;
