@@ -45,6 +45,33 @@ const INSTRUCTIONS_SYSVAR_ID_STR: &str = "Sysvar1nstructions11111111111111111111
 /// PDA seed for the singleton `MmrRootCheckpoint` account.
 pub const MMR_ROOT_SEED: &[u8] = b"mmr_root";
 
+/// Number of recent authorized MMR roots retained in `MmrRootCheckpoint.root_history`.
+pub const MMR_ROOT_HISTORY_LEN: usize = 16;
+
+/// Serialized Borsh body size (`INIT_SPACE`) of `MmrRootCheckpoint` in `arkhe-verify` (Phase 1, fail-closed).
+/// 32 (authority) + 32 (pending_authority) + 32 (root) + 8 (leaf_count) + 8 (updated_at_slot)
+/// + 16*32 (root_history) + 1 (root_history_index) + 1 (root_history_len)
+/// + 32 (slh_dsa_root_commitment) + 1 (bump) = 659 bytes.
+pub const MMR_ROOT_CHECKPOINT_INIT_SPACE: usize = 659;
+
+/// Total on-chain byte length of `MmrRootCheckpoint` including the 8-byte Anchor discriminator.
+pub const MMR_ROOT_CHECKPOINT_ACCOUNT_LEN: usize = 8 + MMR_ROOT_CHECKPOINT_INIT_SPACE;
+
+/// Borsh layout mirror of `arkhe_verify::MmrRootCheckpoint` (Phase 1 fail-closed contract).
+#[derive(Debug, Clone, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
+pub struct MmrRootCheckpointAccountLayout {
+    pub authority: Pubkey,
+    pub pending_authority: Pubkey,
+    pub root: [u8; 32],
+    pub leaf_count: u64,
+    pub updated_at_slot: u64,
+    pub root_history: [[u8; 32]; MMR_ROOT_HISTORY_LEN],
+    pub root_history_index: u8,
+    pub root_history_len: u8,
+    pub slh_dsa_root_commitment: [u8; 32],
+    pub bump: u8,
+}
+
 /// PDA seed prefix for deterministic `Work` provenance accounts (`[b"work", record_hash]`).
 pub const WORK_SEED: &[u8] = b"work";
 
@@ -3694,5 +3721,62 @@ mod tests {
             !no_cctp_dispatcher.cctp_enabled(),
             "CCTP must fail closed when circle_executor_base_url is None"
         );
+    }
+
+    #[test]
+    fn mmr_checkpoint_layout_matches_arkhe_verify() {
+        let authority = Pubkey::new_from_array([0x11u8; 32]);
+        let pending_authority = Pubkey::new_from_array([0x22u8; 32]);
+        let root = [0x33u8; 32];
+        let slh_dsa_root_commitment = [0xabu8; 32];
+        let mut root_history = [[0u8; 32]; MMR_ROOT_HISTORY_LEN];
+        root_history[0] = root;
+
+        let layout = MmrRootCheckpointAccountLayout {
+            authority,
+            pending_authority,
+            root,
+            leaf_count: 7,
+            updated_at_slot: 123_456,
+            root_history,
+            root_history_index: 1,
+            root_history_len: 1,
+            slh_dsa_root_commitment,
+            bump: 254,
+        };
+
+        let encoded = borsh::to_vec(&layout).expect("serialize MmrRootCheckpointAccountLayout");
+        assert_eq!(encoded.len(), MMR_ROOT_CHECKPOINT_INIT_SPACE);
+        assert_eq!(8 + encoded.len(), MMR_ROOT_CHECKPOINT_ACCOUNT_LEN);
+        assert_eq!(MMR_ROOT_CHECKPOINT_ACCOUNT_LEN, 667);
+
+        let decoded: MmrRootCheckpointAccountLayout =
+            borsh::from_slice(&encoded).expect("deserialize MmrRootCheckpointAccountLayout");
+        assert_eq!(decoded, layout);
+
+        // Cross-check the on-chain program source to catch layout drift or STARK stub reintroduction.
+        let program_src_path =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../programs/arkhe-verify/src/lib.rs");
+        let program_src = std::fs::read_to_string(&program_src_path)
+            .expect("read programs/arkhe-verify/src/lib.rs");
+        assert!(
+            program_src.contains("assert_eq!(MmrRootCheckpoint::INIT_SPACE, 659);"),
+            "arkhe-verify MmrRootCheckpoint::INIT_SPACE diverged from settlement.rs (659 bytes)"
+        );
+        assert!(
+            program_src.contains("pub slh_dsa_root_commitment: [u8; 32],"),
+            "arkhe-verify MmrRootCheckpoint must retain Phase 1 slh_dsa_root_commitment"
+        );
+        for forbidden in [
+            "compute_compact_stark_binding_tag",
+            "validate_emergency_stark_rotation",
+            "emergency_rotate_authority_with_stark",
+            "stark_emergency_enabled",
+        ] {
+            assert!(
+                !program_src.contains(forbidden),
+                "arkhe-verify must not reintroduce forgeable STARK stub symbol: {forbidden}"
+            );
+        }
     }
 }

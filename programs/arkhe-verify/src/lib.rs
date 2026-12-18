@@ -2228,6 +2228,89 @@ mod tests {
         }
     }
 
+    #[test]
+    fn slh_dsa_emergency_rotation_remains_fail_closed_without_audited_verifier() {
+        // O layout do PDA MmrRootCheckpoint deve permanecer estritamente na Fase 1 (659 B + 8 B discriminador = 667 B),
+        // preservando `slh_dsa_root_commitment` sem qualquer flag de stub STARK.
+        assert_eq!(MmrRootCheckpoint::INIT_SPACE, 659);
+
+        let authority = Pubkey::new_unique();
+        let upgrade_authority = Pubkey::new_unique();
+        let attacker = Pubkey::new_unique();
+        let commitment = blake3::hash(b"arkhe-slh-dsa-quorum-root-phase1").to_bytes();
+        let (_, bump) = Pubkey::find_program_address(&[MMR_ROOT_SEED], &crate::ID);
+
+        // Fase 1 (`set_slh_dsa_commitment`) continua exigindo compromisso não nulo e autoridade/upgrade_authority.
+        assert!(validate_slh_dsa_commitment_update(
+            authority,
+            Some(upgrade_authority),
+            authority,
+            [0u8; 32],
+        )
+        .is_err());
+        assert!(validate_slh_dsa_commitment_update(
+            authority,
+            Some(upgrade_authority),
+            attacker,
+            commitment,
+        )
+        .is_err());
+        assert!(validate_slh_dsa_commitment_update(
+            authority,
+            Some(upgrade_authority),
+            authority,
+            commitment,
+        )
+        .is_ok());
+        assert!(validate_slh_dsa_commitment_update(
+            authority,
+            Some(upgrade_authority),
+            upgrade_authority,
+            commitment,
+        )
+        .is_ok());
+
+        let checkpoint = MmrRootCheckpoint {
+            authority,
+            pending_authority: Pubkey::default(),
+            root: [0x22u8; 32],
+            leaf_count: 1,
+            updated_at_slot: 42,
+            root_history: [[0u8; 32]; MMR_ROOT_HISTORY_LEN],
+            root_history_index: 1,
+            root_history_len: 1,
+            slh_dsa_root_commitment: commitment,
+            bump,
+        };
+        let mut buf = Vec::new();
+        checkpoint.try_serialize(&mut buf).unwrap();
+        assert_eq!(buf.len(), 8 + 659);
+
+        // Erro explícito de Fase 2 fail-closed permanece registrado para clientes que consultam a IDL.
+        let phase2_err: anchor_lang::error::Error =
+            ArkheError::StarkEmergencyVerificationDisabled.into();
+        let phase2_err_msg = phase2_err.to_string();
+        assert!(phase2_err_msg.contains("StarkEmergencyVerificationDisabled"));
+        assert!(phase2_err_msg.contains("fail-closed"));
+
+        // Guardrail mecânico: o stub BLAKE3 forjável não pode ser reintroduzido em `lib.rs`.
+        let src = include_str!("lib.rs");
+        let forbidden_symbols = [
+            ["compute_compact_", "stark_binding_tag"].concat(),
+            ["validate_emergency_", "stark_rotation"].concat(),
+            ["emergency_rotate_", "authority_with_stark"].concat(),
+            ["configure_slh_dsa_", "emergency_root"].concat(),
+            ["stark_emergency_", "enabled"].concat(),
+            ["CompactStark", "RotationProof"].concat(),
+        ];
+        for sym in &forbidden_symbols {
+            assert!(
+                !src.contains(sym.as_str()),
+                "stub STARK forjável '{sym}' não deve existir em programs/arkhe-verify/src/lib.rs"
+            );
+        }
+    }
+
     fn compact_u16_len(v: usize) -> usize {
         if v < 0x80 {
             1
