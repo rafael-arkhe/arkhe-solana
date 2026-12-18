@@ -27,6 +27,8 @@ const mockWorkspaceState = {
   mmrCheckpoint: DEMO_CHECKPOINT as ReturnType<typeof toDemoMmrCheckpoint> | null,
   isLoadingCheckpoint: false,
   refreshMmrCheckpoint: vi.fn(),
+  getDemoProofForWork: vi.fn(() => null),
+  getRecordExplorerUrl: vi.fn(() => null),
 };
 
 vi.mock('@solana/wallet-adapter-react', () => ({
