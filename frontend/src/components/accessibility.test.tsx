@@ -185,11 +185,21 @@ describe('WCAG 2.2 border token, text contrast, and focus indicator contrast', (
 
       expect(colors['outline-interactive']).toMatch(/^#[0-9a-fA-F]{6}$/);
       expect(colors.outline).toMatch(/^#[0-9a-fA-F]{6}$/);
-      for (const surface of surfaces) {
+      for (const surface of [...surfaces, colors['secondary-container']]) {
         expect(surface).toMatch(/^#[0-9a-fA-F]{6}$/);
         expect(contrastRatio(colors['outline-interactive'], surface)).toBeGreaterThanOrEqual(3);
         expect(contrastRatio(colors.outline, surface)).toBeGreaterThanOrEqual(3);
       }
+
+      // Selected filter pills render text-on-primary-container on bg-primary-container
+      expect(colors['primary-container']).toMatch(/^#[0-9a-fA-F]{6}$/);
+      expect(colors['on-primary-container']).toMatch(/^#[0-9a-fA-F]{6}$/);
+      expect(
+        contrastRatio(colors['on-primary-container'], colors['primary-container']),
+      ).toBeGreaterThanOrEqual(4.5);
+      expect(
+        contrastRatio(colors['primary-container'], colors['surface-container-low']),
+      ).toBeGreaterThanOrEqual(3);
     },
   );
 

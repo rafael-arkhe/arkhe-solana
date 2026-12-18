@@ -105,7 +105,7 @@ export const SOLANA_APP_CATALOG = {
 
   // Activity feed panel
   'activity.title': 'Atividade da Carteira',
-  'activity.ariaLabel': 'Registro de atividades da carteira',
+  'activity.ariaLabel': 'Histórico de atividade da carteira',
   'activity.emptyLive':
     'Nenhuma operação enviada nesta sessão. Suas confirmações de registro e royalties aparecerão aqui.',
   'activity.emptyDemo':
