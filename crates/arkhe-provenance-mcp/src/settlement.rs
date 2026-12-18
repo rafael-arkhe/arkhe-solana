@@ -1873,16 +1873,27 @@ impl PgCrossChainReceiptStore {
         &self,
         work_id: &str,
     ) -> Result<Vec<CrossChainReceipt>, SettlementError> {
+        self.list_for_work_keys(&[work_id.to_owned()]).await
+    }
+
+    pub async fn list_for_work_keys(
+        &self,
+        work_keys: &[String],
+    ) -> Result<Vec<CrossChainReceipt>, SettlementError> {
+        if work_keys.is_empty() {
+            return Ok(Vec::new());
+        }
+
         let rows = sqlx::query(
             r#"
             SELECT receipt_id, work_id, protocol, status, amount_minor_units,
                    currency, solana_tx_signature, source_tx_hash, recorded_at
             FROM cross_chain_receipts
-            WHERE work_id = $1
+            WHERE work_id = ANY($1)
             ORDER BY recorded_at ASC
             "#,
         )
-        .bind(work_id)
+        .bind(work_keys)
         .fetch_all(&self.pool)
         .await
         .map_err(|e| {
@@ -1920,6 +1931,20 @@ impl RoyaltyReceiptSource for PgCrossChainReceiptStore {
             Ok(receipts) => receipts,
             Err(err) => {
                 tracing::error!(work_id, error = %err, "Failed to query cross_chain_receipts");
+                Vec::new()
+            }
+        }
+    }
+
+    async fn receipts_for_work_keys(&self, work_keys: &[String]) -> Vec<CrossChainReceipt> {
+        match self.list_for_work_keys(work_keys).await {
+            Ok(receipts) => receipts,
+            Err(err) => {
+                tracing::error!(
+                    work_keys = ?work_keys,
+                    error = %err,
+                    "Failed to batch query cross_chain_receipts"
+                );
                 Vec::new()
             }
         }
@@ -2642,12 +2667,20 @@ impl RoyaltyReceiptSource for DurableBridgeSettlementDispatcher {
     async fn receipts_for_work(&self, work_id: &str) -> Vec<CrossChainReceipt> {
         self.receipt_store.receipts_for_work(work_id).await
     }
+
+    async fn receipts_for_work_keys(&self, work_keys: &[String]) -> Vec<CrossChainReceipt> {
+        self.receipt_store.receipts_for_work_keys(work_keys).await
+    }
 }
 
 #[cfg(test)]
 #[async_trait]
 impl RoyaltyReceiptSource for BridgeSettlementDispatcher {
     async fn receipts_for_work(&self, _work_id: &str) -> Vec<CrossChainReceipt> {
+        Vec::new()
+    }
+
+    async fn receipts_for_work_keys(&self, _work_keys: &[String]) -> Vec<CrossChainReceipt> {
         Vec::new()
     }
 }
