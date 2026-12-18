@@ -2,7 +2,20 @@ name: Python Lint & Format (Ruff)
 
 on:
   push:
+    branches:
+      - main
+      - init-arkhe-repo-structure-12616459070799208584
+    paths:
+      - '**/*.py'
+      - 'ruff.toml'
+      - 'pyproject.toml'
+      - '.github/workflows/python-lint.yml'
   pull_request:
+    paths:
+      - '**/*.py'
+      - 'ruff.toml'
+      - 'pyproject.toml'
+      - '.github/workflows/python-lint.yml'
   workflow_dispatch:
 
 concurrency:
