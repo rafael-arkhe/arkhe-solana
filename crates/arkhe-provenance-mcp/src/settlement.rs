@@ -4,8 +4,7 @@ use borsh::{BorshDeserialize, BorshSerialize};
 use chrono::{DateTime, Utc};
 use circle_gateway::{
     CctpBurnEvent, CctpError, CctpRelayer, CctpSettlementReceipt, CircleIrisClient, RoyaltySplit,
-    SettlementNonceStore, SolanaRpcSettlementConfig,
-    SolanaSettlementPort as CctpSolanaSettlementPort,
+    SettlementNonceStore, SolanaRpcSettlementConfig, SolanaRpcSettlementPort,
 };
 use ed25519_dalek::{Signer, SigningKey};
 use reqwest::Client;
@@ -25,8 +24,8 @@ use std::time::Duration;
 use thiserror::Error;
 use uuid::Uuid;
 use wormhole_ntt::{
-    GuardianSetProvider, NttMode, NttSettlementReceipt, SolanaNttPort, SolanaNttRpcConfig,
-    StaticGuardianSetProvider, VaaReplayStore, VerifiedVaa, WormholeNttError, WormholeNttRelayer,
+    GuardianSetProvider, NttMode, NttSettlementReceipt, SolanaNttRpcConfig, SolanaRpcNttPort,
+    SolanaWormholeGuardianSetProvider, VaaReplayStore, WormholeNttError, WormholeNttRelayer,
 };
 use zeroize::Zeroize;
 
@@ -2265,93 +2264,6 @@ impl VaaReplayStore for PgVaaReplayStore {
     }
 }
 
-/// Adapter wiring `circle_gateway::SolanaSettlementPort` to real `RpcSolanaSettlement::settle_royalty`.
-#[derive(Clone)]
-pub struct RpcCctpSolanaPort {
-    rpc: Arc<RpcSolanaSettlement>,
-}
-
-impl RpcCctpSolanaPort {
-    pub fn new(rpc: Arc<RpcSolanaSettlement>) -> Self {
-        Self { rpc }
-    }
-}
-
-#[async_trait]
-impl CctpSolanaSettlementPort for RpcCctpSolanaPort {
-    async fn mint_and_settle(
-        &self,
-        event: &CctpBurnEvent,
-        _attestation_hex: &str,
-        deterministic_nonce: &str,
-    ) -> Result<String, CctpError> {
-        let record_hash = derive_record_hash(&event.provenance_hash)
-            .map_err(|e| CctpError::InvalidRequest(e.to_string()))?;
-        let settlement_id = derive_record_hash(deterministic_nonce)
-            .map_err(|e| CctpError::InvalidRequest(e.to_string()))?;
-        let recipient = Pubkey::from_str(event.mint_recipient.trim()).map_err(|e| {
-            CctpError::InvalidRequest(format!("invalid Solana mint_recipient: {e}"))
-        })?;
-
-        let receipt = self
-            .rpc
-            .settle_royalty(SolanaRoyaltySettlementRequest {
-                record_hash,
-                amount_lamports: event.amount_minor_units,
-                recipient,
-                settlement_id,
-                expiry_slot_window: None,
-            })
-            .await
-            .map_err(|e| CctpError::SolanaDispatch(e.to_string()))?;
-
-        Ok(receipt.tx_signature)
-    }
-}
-
-/// Adapter wiring `wormhole_ntt::SolanaNttPort` to real `RpcSolanaSettlement::settle_royalty`.
-#[derive(Clone)]
-pub struct RpcWormholeSolanaPort {
-    rpc: Arc<RpcSolanaSettlement>,
-}
-
-impl RpcWormholeSolanaPort {
-    pub fn new(rpc: Arc<RpcSolanaSettlement>) -> Self {
-        Self { rpc }
-    }
-}
-
-#[async_trait]
-impl SolanaNttPort for RpcWormholeSolanaPort {
-    async fn complete_ntt_settlement(
-        &self,
-        vaa: &VerifiedVaa,
-        deterministic_nonce: &str,
-    ) -> Result<String, WormholeNttError> {
-        let record_hash = derive_record_hash(&vaa.payload.provenance_hash)
-            .map_err(|e| WormholeNttError::InvalidRequest(e.to_string()))?;
-        let settlement_id = derive_record_hash(deterministic_nonce)
-            .map_err(|e| WormholeNttError::InvalidRequest(e.to_string()))?;
-        let recipient = Pubkey::from_str(vaa.payload.recipient.trim()).map_err(|e| {
-            WormholeNttError::InvalidRequest(format!("invalid Solana recipient: {e}"))
-        })?;
-
-        let receipt = self
-            .rpc
-            .settle_royalty(SolanaRoyaltySettlementRequest {
-                record_hash,
-                amount_lamports: vaa.payload.amount_minor_units,
-                recipient,
-                settlement_id,
-                expiry_slot_window: None,
-            })
-            .await
-            .map_err(|e| WormholeNttError::SolanaDispatch(e.to_string()))?;
-
-        Ok(receipt.tx_signature)
-    }
-}
-
 /// Configuration for live bridge relayers. Unconfigured protocols fail closed.
 #[derive(Clone, Default)]
 pub struct BridgeRelayerConfig {
@@ -2416,12 +2328,13 @@ impl DurableBridgeSettlementDispatcher {
                 .as_deref()
                 .map(str::trim)
                 .filter(|s| !s.is_empty()),
-            &live_rpc,
+            config.cctp_solana_config.clone(),
         ) {
-            (Some(iris_url), Some(rpc)) => {
+            (Some(iris_url), Some(cctp_cfg)) => {
                 let iris = CircleIrisClient::new(iris_url)
                     .map_err(|e| SettlementError::InvalidConfig(e.to_string()))?;
-                let solana_port = RpcCctpSolanaPort::new(Arc::clone(rpc));
+                let solana_port = SolanaRpcSettlementPort::new(cctp_cfg)
+                    .map_err(|e| SettlementError::InvalidConfig(e.to_string()))?;
                 let nonce_store = PgSettlementNonceStore::new(pool.clone());
                 Some(CctpRelayer::new(
                     Arc::new(iris),
@@ -2435,21 +2348,59 @@ impl DurableBridgeSettlementDispatcher {
         let ntt_relayer = match (
             !config.wormhole_trusted_emitters.is_empty(),
             config.wormhole_min_guardian_quorum.filter(|&q| q > 0),
-            &live_rpc,
+            config.ntt_solana_config.clone(),
         ) {
-            (true, Some(quorum), Some(rpc)) => {
-                let solana_port = RpcWormholeSolanaPort::new(Arc::clone(rpc));
-                let vaa_store = PgVaaReplayStore::new(pool);
-                Some(
-                    WormholeNttRelayer::new(
-                        Arc::new(solana_port),
-                        Arc::new(vaa_store),
-                        Arc::new(StaticGuardianSetProvider::default()),
-                        config.wormhole_trusted_emitters.clone(),
-                        quorum,
+            (true, Some(quorum), Some(ntt_cfg)) => {
+                let guardian_provider: Option<Arc<dyn GuardianSetProvider>> =
+                    if let Some(provider) = &config.wormhole_guardian_set_provider {
+                        Some(Arc::clone(provider))
+                    } else if let Some(core_program) = config
+                        .wormhole_core_program_id
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                    {
+                        let provider =
+                            SolanaWormholeGuardianSetProvider::new(&ntt_cfg.rpc_url, core_program)
+                                .map_err(|e| SettlementError::InvalidConfig(e.to_string()))?;
+                        Some(Arc::new(provider))
+                    } else {
+                        None
+                    };
+
+                if let Some(guardian_sets) = guardian_provider {
+                    let expected_manager_bytes: [u8; 32] = bs58::decode(
+                        ntt_cfg.ntt_manager_program_id.trim(),
                     )
-                    .with_settlement_enabled(true),
-                )
+                    .into_vec()
+                    .map_err(|e| {
+                        SettlementError::InvalidConfig(format!(
+                            "invalid ntt_manager_program_id: {e}"
+                        ))
+                    })?
+                    .try_into()
+                    .map_err(|_| {
+                        SettlementError::InvalidConfig(
+                            "ntt_manager_program_id must be 32 bytes".into(),
+                        )
+                    })?;
+                    let solana_port = SolanaRpcNttPort::new(ntt_cfg)
+                        .map_err(|e| SettlementError::InvalidConfig(e.to_string()))?;
+                    let vaa_store = PgVaaReplayStore::new(pool);
+                    Some(
+                        WormholeNttRelayer::new(
+                            Arc::new(solana_port),
+                            Arc::new(vaa_store),
+                            guardian_sets,
+                            config.wormhole_trusted_emitters.clone(),
+                            quorum,
+                        )
+                        .with_expected_ntt_manager(expected_manager_bytes)
+                        .with_settlement_enabled(true),
+                    )
+                } else {
+                    None
+                }
             }
             _ => None,
         };
