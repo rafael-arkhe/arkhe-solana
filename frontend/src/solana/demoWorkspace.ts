@@ -348,6 +348,8 @@ export function toDemoMmrCheckpoint(state: PersistedDemoWorkspaceState): MmrRoot
     leafCount: BigInt(state.leafCount),
     updatedAtSlot: BigInt(state.checkpointSlot),
     bump: 255,
+    slhDsaRootCommitment: new Uint8Array(32),
+    slhDsaRootCommitmentHex: '00'.repeat(32),
   };
 }
 
