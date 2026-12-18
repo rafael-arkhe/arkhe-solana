@@ -766,10 +766,14 @@ pub fn parse_and_verify_vaa_with_guardian_set(
 }
 
 /// Parses a binary Wormhole VAA (version 1), validates `guardian_set.expiration_time` fail-closed
-/// against `now_unix`, computes the canonical double-Keccak-256 digest, recovers and verifies
-/// every guardian secp256k1 signature against `guardian_set`, validates quorum & guardian
-/// uniqueness, verifies the emitter against `trusted_emitters`, and decodes the canonical
-/// 224-byte `ARKHE_NTT_PAYLOAD_V1` binary payload.
+/// against `now_unix`, computes the canonical double-Keccak-256 digest, enforces EIP-2 low-s
+/// canonical secp256k1 signatures (`s <= floor(n / 2)`), recovers and verifies every guardian
+/// signature against `guardian_set`, validates quorum & guardian uniqueness, verifies the emitter
+/// against `trusted_emitters`, and decodes the canonical 224-byte `ARKHE_NTT_PAYLOAD_V1` binary
+/// payload.
+///
+/// Any guardian signature with a malleable high-s component (`s > floor(n / 2)`) is rejected
+/// fail-closed with [`WormholeNttError::InvalidSignature`] before public key recovery.
 pub fn parse_and_verify_vaa_with_guardian_set_at(
     raw_vaa: &[u8],
     min_guardian_quorum: usize,
