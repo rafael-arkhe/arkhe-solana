@@ -32,7 +32,17 @@ export interface GeneratedMmrProof {
   inclusion_proof_directions: string[];
 }
 
-let wasmReadyPromise: Promise<void> | null = null;
+export interface ArkheMmrWasmModule {
+  compute_mmr_root_json: (leavesHexJson: string) => string;
+  mmr_root_and_proof_json: (leavesHexJson: string, targetIndex: number) => string;
+  verify_inclusion_proof_json: (
+    leafHex: string,
+    proofJson: string,
+    expectedRootHex: string,
+  ) => boolean;
+}
+
+let wasmReadyPromise: Promise<ArkheMmrWasmModule> | null = null;
 
 function isNodeRuntime(): boolean {
   const g = globalThis as {
@@ -42,12 +52,12 @@ function isNodeRuntime(): boolean {
 }
 
 /**
- * Ensures the `@arkhe/mmr-wasm` module (published from `rafael-arkhe/arkhe`)
- * is initialized exactly once in either browser (Vite) or Node (Vitest) environments.
+ * Loads and initializes the `@arkhe/mmr-wasm` module (published from `rafael-arkhe/arkhe`)
+ * exactly once via a memoized single-flight promise in browser (Vite) or Node (Vitest).
  */
-export async function ensureArkheMmrWasm(): Promise<void> {
+export async function loadArkheMmrWasm(): Promise<ArkheMmrWasmModule> {
   if (!wasmReadyPromise) {
-    wasmReadyPromise = (async () => {
+    wasmReadyPromise = (async (): Promise<ArkheMmrWasmModule> => {
       if (isNodeRuntime()) {
         const fsMod = 'node:fs/promises';
         const moduleMod = 'node:module';
@@ -69,12 +79,25 @@ export async function ensureArkheMmrWasm(): Promise<void> {
       } else {
         await initWasm();
       }
+      return {
+        compute_mmr_root_json,
+        mmr_root_and_proof_json,
+        verify_inclusion_proof_json,
+      };
     })().catch((err) => {
       wasmReadyPromise = null;
       throw err;
     });
   }
-  await wasmReadyPromise;
+  return wasmReadyPromise;
+}
+
+/**
+ * Ensures the `@arkhe/mmr-wasm` module (published from `rafael-arkhe/arkhe`)
+ * is initialized exactly once in either browser (Vite) or Node (Vitest) environments.
+ */
+export async function ensureArkheMmrWasm(): Promise<void> {
+  await loadArkheMmrWasm();
 }
 
 function normalizeHashHex(value: string, label: string): string {
@@ -150,8 +173,8 @@ export async function verifyAkgMmrV2InclusionProof(params: {
     };
   }
 
-  await ensureArkheMmrWasm();
-  const valid = verify_inclusion_proof_json(normalizedLeaf, trimmedProof, normalizedRoot);
+  const wasm = await loadArkheMmrWasm();
+  const valid = wasm.verify_inclusion_proof_json(normalizedLeaf, trimmedProof, normalizedRoot);
 
   return {
     valid,
@@ -169,8 +192,8 @@ export async function verifyAkgMmrV2InclusionProof(params: {
  */
 export async function computeAkgMmrV2Root(leavesHex: string[]): Promise<string> {
   const normalized = leavesHex.map((leaf, idx) => normalizeHashHex(leaf, `Folha MMR #${idx}`));
-  await ensureArkheMmrWasm();
-  return compute_mmr_root_json(JSON.stringify(normalized));
+  const wasm = await loadArkheMmrWasm();
+  return wasm.compute_mmr_root_json(JSON.stringify(normalized));
 }
 
 /**
@@ -181,8 +204,8 @@ export async function generateAkgMmrV2RootAndProof(
   targetIndex: number,
 ): Promise<GeneratedMmrProof> {
   const normalized = leavesHex.map((leaf, idx) => normalizeHashHex(leaf, `Folha MMR #${idx}`));
-  await ensureArkheMmrWasm();
-  const raw = mmr_root_and_proof_json(JSON.stringify(normalized), targetIndex);
+  const wasm = await loadArkheMmrWasm();
+  const raw = wasm.mmr_root_and_proof_json(JSON.stringify(normalized), targetIndex);
   const parsed = JSON.parse(raw) as {
     profile: string;
     root_hash_hex: string;
