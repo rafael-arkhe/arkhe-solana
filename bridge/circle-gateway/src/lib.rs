@@ -15,12 +15,7 @@ pub use http_config::{build_bridge_http_client, send_with_transient_retries, Bri
 #[cfg(any(test, feature = "in-memory-store"))]
 pub use relayer::InMemoryNonceStore;
 pub use relayer::{CctpRelayer, PostgresNonceStore, SettlementNonceStore, SolanaSettlementPort};
-pub use solana_rpc::{
-    build_signed_legacy_transaction, decode_pubkey_32, encode_receive_message_instruction,
-    receive_message_discriminator, SolanaAccountMeta, SolanaRpcSettlementConfig,
-    SolanaRpcSettlementPort, DEFAULT_SOLANA_CCTP_MESSAGE_TRANSMITTER_PROGRAM,
-    SOLANA_TX_PACKET_LIMIT_BYTES,
-};
+pub use solana_rpc::{decode_pubkey_32, ManagedCctpSolanaConfig, ManagedCctpSolanaPort};
 pub use types::{
     deterministic_settlement_nonce, parse_cctp_nonce_bytes32, validate_splits, CctpBurnEvent,
     CctpBurnRequest, CctpDomain, CctpGatewayConfig, CctpSettlementReceipt, CircleAttestation,

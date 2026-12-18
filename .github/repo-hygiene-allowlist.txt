@@ -20,6 +20,7 @@ forbidden-dir:vendor/arkhe-ui-0.1.0.tgz
 
 # Vendored @arkhe/offline-web-policy tarball and sync documentation consumed by frontend and i18n-check.yml
 forbidden-dir:vendor/arkhe-offline-web-policy-0.1.0.tgz
+forbidden-dir:vendor/arkhe-mmr-wasm-0.3.0.tgz
 forbidden-dir:vendor/README.md
 
 # Vendored @arkhe/mmr-wasm tarball consumed by frontend

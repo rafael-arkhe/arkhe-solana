@@ -7,6 +7,7 @@ description = "Wormhole NTT cross-chain royalty token bridge client, VAA verifie
 [features]
 default = []
 in-memory-store = []
+test-utils = []
 
 [dependencies]
 async-trait = "0.1"
@@ -33,7 +34,7 @@ tracing = "0.1"
 [dev-dependencies]
 axum = "0.8.9"
 postgresql_embedded = { version = "0.21", features = ["tokio"] }
-wormhole-ntt = { path = ".", features = ["in-memory-store"] }
+wormhole-ntt = { path = ".", features = ["in-memory-store", "test-utils"] }
 
 [lints.rust]
 unsafe_code = "forbid"

@@ -39,6 +39,10 @@ const mockWorkspaceState = {
   refreshWorks: vi.fn(),
   refreshTelemetry: vi.fn(),
   isLoadingWorks: false,
+  getRecordExplorerUrl: ({ signature, isDemo }: { signature: string; isDemo?: boolean }) =>
+    mockWorkspaceState.mode === 'demo' || isDemo
+      ? null
+      : `https://explorer.solana.com/tx/${signature}?cluster=devnet`,
 };
 
 vi.mock('../solana/SolanaWorkspaceContext', () => ({
