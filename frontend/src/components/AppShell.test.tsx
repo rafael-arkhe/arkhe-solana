@@ -304,6 +304,9 @@ describe('AppShell accessibility', () => {
     expect(header?.className).not.toMatch(/\btop-0\b/);
     expect(header?.className).not.toMatch(/\bz-50\b/);
 
+    expect(header?.textContent).toContain('#312.450.000');
+    expect(header?.textContent).not.toContain('#312,450,000');
+
     const liveModeButton = screen.getByTestId('mode-live-btn');
     expect(liveModeButton.getAttribute('aria-pressed')).toBe('true');
     expect(liveModeButton.className).toContain('bg-secondary-container');
