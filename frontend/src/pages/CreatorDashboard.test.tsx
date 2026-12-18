@@ -4,7 +4,7 @@ import { cleanup, render, screen, waitFor, within } from '@testing-library/react
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { SolanaNetworkId } from '../solana/config';
+import { getSolanaExplorerUrl, type SolanaNetworkId } from '../solana/config';
 import type { WorkspaceWorkRecord } from '../solana/demoWorkspace';
 import CreatorDashboard from './CreatorDashboard';
 
@@ -44,6 +44,15 @@ const mockDashboardState = {
   setNetwork: mockSetNetwork,
   openCustomRpcEditor: mockOpenCustomRpcEditor,
   programId: AUTHORITY_ADDR,
+  getRecordExplorerUrl: ({ signature, isDemo }: { signature: string; isDemo?: boolean }) =>
+    isDemo
+      ? null
+      : getSolanaExplorerUrl(
+          'tx',
+          signature,
+          mockDashboardState.network,
+          mockDashboardState.customRpcUrl,
+        ),
 };
 
 vi.mock('@solana/wallet-adapter-react', () => ({

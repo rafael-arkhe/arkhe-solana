@@ -6,6 +6,7 @@ publish = false
 
 [dependencies]
 anyhow = "1"
+arkhe-runtime-client = { git = "https://github.com/rafael-arkhe/arkhe-chain", rev = "7d6ab1e689950efc014b8dee6907ef390e391b4c" }
 async-trait = "0.1"
 axum = "0.8.9"
 base64 = "0.22"
@@ -56,6 +57,7 @@ k256 = { version = "0.14", features = ["ecdsa"] }
 mockall = "0.13"
 postgresql_embedded = { version = "0.21", features = ["tokio"] }
 ring = "0.17"
+wormhole-ntt = { path = "../../bridge/wormhole-ntt", features = ["test-utils"] }
 
 [lints.rust]
 unsafe_code = "forbid"

@@ -26,7 +26,7 @@ import {
   triggerBlobDownload,
   type WorkSortOrder,
 } from '../solana/catalogExport';
-import { getSolanaExplorerUrl, truncateAddress } from '../solana/config';
+import { truncateAddress } from '../solana/config';
 import { useSolanaWorkspace } from '../solana/SolanaWorkspaceContext';
 
 function WorkRowSkeleton() {
@@ -48,16 +48,8 @@ function WorkRowSkeleton() {
 
 export default function CreatorDashboard() {
   const { connected, publicKey } = useWallet();
-  const {
-    mode,
-    works,
-    isLoadingWorks,
-    worksError,
-    refreshWorks,
-    network,
-    customRpcUrl,
-    programId,
-  } = useSolanaWorkspace();
+  const { mode, works, isLoadingWorks, worksError, refreshWorks, programId, getRecordExplorerUrl } =
+    useSolanaWorkspace();
   const { t } = useSolanaCopy();
   const [copiedValue, setCopiedValue] = useState<string | null>(null);
   const [statusAnnouncement, setStatusAnnouncement] = useState('');
@@ -391,20 +383,20 @@ export default function CreatorDashboard() {
                                     <Copy className="w-3.5 h-3.5" aria-hidden="true" />
                                   )}
                                 </IconActionButton>
-                                <IconActionLink
-                                  href={getSolanaExplorerUrl(
-                                    'tx',
-                                    work.signature,
-                                    network,
-                                    customRpcUrl,
-                                  )}
-                                  external
-                                  className="hover:text-tertiary"
-                                  aria-label="Abrir transação no Solana Explorer"
-                                  title="Abrir transação no Solana Explorer"
-                                >
-                                  <ExternalLink className="w-3.5 h-3.5" aria-hidden="true" />
-                                </IconActionLink>
+                                {(() => {
+                                  const explorerUrl = getRecordExplorerUrl(work);
+                                  return explorerUrl ? (
+                                    <IconActionLink
+                                      href={explorerUrl}
+                                      external
+                                      className="hover:text-tertiary"
+                                      aria-label="Abrir transação no Solana Explorer"
+                                      title="Abrir transação no Solana Explorer"
+                                    >
+                                      <ExternalLink className="w-3.5 h-3.5" aria-hidden="true" />
+                                    </IconActionLink>
+                                  ) : null;
+                                })()}
                               </div>
                             )}
                           </div>
