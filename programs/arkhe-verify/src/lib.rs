@@ -776,10 +776,31 @@ pub mod arkhe_verify {
         metadata_uri: String,
         expiry_slot: u64,
     ) -> Result<()> {
-        let _ = expiry_slot;
+        let checkpoint_authority = ctx.accounts.checkpoint.authority;
+        validate_authority_pubkey(checkpoint_authority)?;
+
         let normalized_uri = validate_anchor_record(record_hash, &metadata_uri)?;
         let authority_key = ctx.accounts.authority.key();
         let slot = Clock::get()?.slot;
+        require!(slot <= expiry_slot, ArkheError::VoucherExpired);
+
+        let ixs_info = ctx.accounts.instructions_sysvar.to_account_info();
+        let current_ix_index = sysvar_instructions::load_current_index_checked(&ixs_info)
+            .map_err(|_| error!(ArkheError::InvalidInstructionsSysvar))?
+            as usize;
+        require!(current_ix_index > 0, ArkheError::MissingVoucherSignature);
+
+        let prev_ix =
+            sysvar_instructions::load_instruction_at_checked(current_ix_index - 1, &ixs_info)
+                .map_err(|_| error!(ArkheError::MissingVoucherSignature))?;
+
+        let expected_message = build_anchor_authorization_message(
+            &crate::ID,
+            &record_hash,
+            &authority_key,
+            expiry_slot,
+        );
+        verify_ed25519_voucher_instruction(&prev_ix, &checkpoint_authority, &expected_message)?;
 
         let work = &mut ctx.accounts.work;
         work.authority = authority_key;
@@ -799,8 +820,8 @@ pub mod arkhe_verify {
     }
 
     /// Settles a SOL royalty payment from `payer` to `work.authority` via System Program CPI
-    /// after verifying an anchored `Work` PDA, a preceding Ed25519 voucher signed by
-    /// `checkpoint.authority`, and initializing a single-use `RoyaltyReceipt` PDA for replay protection.
+    /// after verifying an anchored `Work` PDA, a preceding Ed25519 v2 voucher (`mode = 0x00`)
+    /// signed by `checkpoint.authority`, and initializing a single-use `RoyaltyReceipt` PDA.
     pub fn settle_royalty(
         ctx: Context<SettleRoyalty>,
         record_hash: [u8; 32],
@@ -808,75 +829,19 @@ pub mod arkhe_verify {
         settlement_id: [u8; 32],
         expiry_slot: u64,
     ) -> Result<()> {
-        let checkpoint_authority = ctx.accounts.checkpoint.authority;
-        validate_authority_pubkey(checkpoint_authority)?;
-
-        let recipient_key = ctx.accounts.recipient.key();
-        let work_authority = ctx.accounts.work.authority;
-        let slot = Clock::get()?.slot;
-        validate_royalty_settlement(
+        execute_royalty_settlement(
+            ctx,
             record_hash,
             amount,
-            recipient_key,
-            work_authority,
             settlement_id,
-            slot,
-            expiry_slot,
-        )?;
-
-        let ixs_info = ctx.accounts.instructions_sysvar.to_account_info();
-        let current_ix_index = sysvar_instructions::load_current_index_checked(&ixs_info)
-            .map_err(|_| error!(ArkheError::InvalidInstructionsSysvar))?
-            as usize;
-        require!(current_ix_index > 0, ArkheError::MissingVoucherSignature);
-
-        let prev_ix =
-            sysvar_instructions::load_instruction_at_checked(current_ix_index - 1, &ixs_info)
-                .map_err(|_| error!(ArkheError::MissingVoucherSignature))?;
-
-        let expected_message = build_settlement_voucher_message(
-            &crate::ID,
-            &record_hash,
-            &recipient_key,
-            amount,
-            &settlement_id,
             expiry_slot,
             ROYALTY_SETTLEMENT_MODE_DIRECT,
-        );
-        verify_ed25519_voucher_instruction(&prev_ix, &checkpoint_authority, &expected_message)?;
-
-        let cpi_ctx = CpiContext::new(
-            ctx.accounts.system_program.to_account_info(),
-            system_program::Transfer {
-                from: ctx.accounts.payer.to_account_info(),
-                to: ctx.accounts.recipient.to_account_info(),
-            },
-        );
-        system_program::transfer(cpi_ctx, amount)?;
-
-        let receipt = &mut ctx.accounts.receipt;
-        receipt.settlement_id = settlement_id;
-        receipt.record_hash = record_hash;
-        receipt.payer = ctx.accounts.payer.key();
-        receipt.recipient = recipient_key;
-        receipt.amount = amount;
-        receipt.settled_at_slot = slot;
-        receipt.bump = ctx.bumps.receipt;
-
-        emit!(RoyaltySettledEvent {
-            settlement_id,
-            record_hash,
-            payer: ctx.accounts.payer.key(),
-            recipient: recipient_key,
-            amount,
-            slot,
-        });
-
-        Ok(())
+        )
     }
 
     /// Liquida um pagamento de royalty em SOL exigindo adicionalmente uma prova de inclusão
-    /// `AKG-MMR-v2` válida vinculando `record_hash` à raiz ancorada em `MmrRootCheckpoint.root`.
+    /// `AKG-MMR-v2` válida vinculando `record_hash` à raiz ancorada em `MmrRootCheckpoint.root`,
+    /// validando voucher v2 exclusivo do modo MMR (`mode = 0x01`).
     pub fn settle_royalty_with_mmr_proof(
         ctx: Context<SettleRoyalty>,
         record_hash: [u8; 32],
@@ -907,8 +872,91 @@ pub mod arkhe_verify {
             slot,
         });
 
-        settle_royalty(ctx, record_hash, amount, settlement_id, expiry_slot)
+        execute_royalty_settlement(
+            ctx,
+            record_hash,
+            amount,
+            settlement_id,
+            expiry_slot,
+            ROYALTY_SETTLEMENT_MODE_MMR,
+        )
     }
+}
+
+/// Helper privado compartilhado por `settle_royalty` (`0x00`) e `settle_royalty_with_mmr_proof` (`0x01`)
+/// para validar o voucher v2 com separação criptográfica explícita de modo e efetuar a liquidação.
+fn execute_royalty_settlement(
+    ctx: Context<SettleRoyalty>,
+    record_hash: [u8; 32],
+    amount: u64,
+    settlement_id: [u8; 32],
+    expiry_slot: u64,
+    settlement_mode: u8,
+) -> Result<()> {
+    let checkpoint_authority = ctx.accounts.checkpoint.authority;
+    validate_authority_pubkey(checkpoint_authority)?;
+
+    let recipient_key = ctx.accounts.recipient.key();
+    let work_authority = ctx.accounts.work.authority;
+    let slot = Clock::get()?.slot;
+    validate_royalty_settlement(
+        record_hash,
+        amount,
+        recipient_key,
+        work_authority,
+        settlement_id,
+        slot,
+        expiry_slot,
+    )?;
+
+    let ixs_info = ctx.accounts.instructions_sysvar.to_account_info();
+    let current_ix_index = sysvar_instructions::load_current_index_checked(&ixs_info)
+        .map_err(|_| error!(ArkheError::InvalidInstructionsSysvar))?
+        as usize;
+    require!(current_ix_index > 0, ArkheError::MissingVoucherSignature);
+
+    let prev_ix = sysvar_instructions::load_instruction_at_checked(current_ix_index - 1, &ixs_info)
+        .map_err(|_| error!(ArkheError::MissingVoucherSignature))?;
+
+    let expected_message = build_settlement_voucher_message(
+        &crate::ID,
+        &record_hash,
+        &recipient_key,
+        amount,
+        &settlement_id,
+        expiry_slot,
+        settlement_mode,
+    );
+    verify_ed25519_voucher_instruction(&prev_ix, &checkpoint_authority, &expected_message)?;
+
+    let cpi_ctx = CpiContext::new(
+        ctx.accounts.system_program.to_account_info(),
+        system_program::Transfer {
+            from: ctx.accounts.payer.to_account_info(),
+            to: ctx.accounts.recipient.to_account_info(),
+        },
+    );
+    system_program::transfer(cpi_ctx, amount)?;
+
+    let receipt = &mut ctx.accounts.receipt;
+    receipt.settlement_id = settlement_id;
+    receipt.record_hash = record_hash;
+    receipt.payer = ctx.accounts.payer.key();
+    receipt.recipient = recipient_key;
+    receipt.amount = amount;
+    receipt.settled_at_slot = slot;
+    receipt.bump = ctx.bumps.receipt;
+
+    emit!(RoyaltySettledEvent {
+        settlement_id,
+        record_hash,
+        payer: ctx.accounts.payer.key(),
+        recipient: recipient_key,
+        amount,
+        slot,
+    });
+
+    Ok(())
 }
 
 #[derive(Accounts)]
@@ -1582,6 +1630,99 @@ mod tests {
         let mut truncated = valid_ix.clone();
         truncated.data.truncate(10);
         assert!(verify_ed25519_voucher_instruction(&truncated, &authority, &msg).is_err());
+
+        // Mode mismatch (MMR voucher submitted to direct settle_royalty) rejected
+        let mmr_msg = build_settlement_voucher_message(
+            &crate::ID,
+            &record_hash,
+            &recipient,
+            amount,
+            &settlement_id,
+            expiry_slot,
+            ROYALTY_SETTLEMENT_MODE_MMR,
+        );
+        assert_eq!(mmr_msg[160], ROYALTY_SETTLEMENT_MODE_MMR);
+        let mmr_ix = make_ed25519_ix(&authority, &sig, &mmr_msg, u16::MAX, u16::MAX, u16::MAX);
+        assert!(verify_ed25519_voucher_instruction(&mmr_ix, &authority, &msg).is_err());
+        assert!(verify_ed25519_voucher_instruction(&valid_ix, &authority, &mmr_msg).is_err());
+        assert!(verify_ed25519_voucher_instruction(&mmr_ix, &authority, &mmr_msg).is_ok());
+
+        // Legacy 160-byte ARKHE-ROYALTY-V1 voucher rejected against v2 161-byte contract
+        let mut legacy_v1_msg = [0u8; 160];
+        legacy_v1_msg[0..16].copy_from_slice(b"ARKHE-ROYALTY-V1");
+        legacy_v1_msg[16..160].copy_from_slice(&msg[16..160]);
+        let legacy_ix = make_ed25519_ix(
+            &authority,
+            &sig,
+            &legacy_v1_msg,
+            u16::MAX,
+            u16::MAX,
+            u16::MAX,
+        );
+        assert!(verify_ed25519_voucher_instruction(&legacy_ix, &authority, &msg).is_err());
+        assert!(verify_ed25519_voucher_instruction(&legacy_ix, &authority, &mmr_msg).is_err());
+    }
+
+    #[test]
+    fn anchor_authorization_ed25519_binds_record_hash_authority_and_expiry_slot() {
+        let checkpoint_authority = Pubkey::new_unique();
+        let creator = Pubkey::new_unique();
+        let front_runner = Pubkey::new_unique();
+        let record_hash = [0x77u8; 32];
+        let expiry_slot = 555_000u64;
+        let sig = [0x88u8; 64];
+
+        let creator_msg =
+            build_anchor_authorization_message(&crate::ID, &record_hash, &creator, expiry_slot);
+        assert_eq!(creator_msg.len(), ANCHOR_AUTH_MESSAGE_LEN);
+        assert_eq!(&creator_msg[0..16], ANCHOR_AUTH_DOMAIN);
+        assert_eq!(&creator_msg[16..48], crate::ID.as_ref());
+        assert_eq!(&creator_msg[48..80], &record_hash);
+        assert_eq!(&creator_msg[80..112], creator.as_ref());
+        assert_eq!(&creator_msg[112..120], &expiry_slot.to_le_bytes());
+
+        let valid_ix = make_ed25519_ix(
+            &checkpoint_authority,
+            &sig,
+            &creator_msg,
+            u16::MAX,
+            u16::MAX,
+            u16::MAX,
+        );
+        assert!(
+            verify_ed25519_voucher_instruction(&valid_ix, &checkpoint_authority, &creator_msg)
+                .is_ok()
+        );
+
+        // Front-runner substituting its own wallet as `authority` fails verification
+        let front_runner_expected = build_anchor_authorization_message(
+            &crate::ID,
+            &record_hash,
+            &front_runner,
+            expiry_slot,
+        );
+        assert!(verify_ed25519_voucher_instruction(
+            &valid_ix,
+            &checkpoint_authority,
+            &front_runner_expected
+        )
+        .is_err());
+
+        // Front-runner self-signing its own authorization fails against `checkpoint.authority`
+        let self_signed_ix = make_ed25519_ix(
+            &front_runner,
+            &sig,
+            &front_runner_expected,
+            u16::MAX,
+            u16::MAX,
+            u16::MAX,
+        );
+        assert!(verify_ed25519_voucher_instruction(
+            &self_signed_ix,
+            &checkpoint_authority,
+            &front_runner_expected
+        )
+        .is_err());
     }
 
     #[test]
@@ -1610,6 +1751,15 @@ mod tests {
         .data();
         // 8-byte discriminator + 32-byte record_hash + 8-byte u64 amount + 32-byte settlement_id + 8-byte u64 expiry_slot
         assert_eq!(settle_data.len(), 88);
+
+        let anchor_data = crate::instruction::AnchorRecord {
+            record_hash: [0x12u8; 32],
+            metadata_uri: "ipfs://bafybeigarkhe".to_string(),
+            expiry_slot: 777_000,
+        }
+        .data();
+        // 8-byte discriminator + 32-byte record_hash + 4-byte u32 len + 20-byte uri + 8-byte expiry_slot
+        assert_eq!(anchor_data.len(), 8 + 32 + 4 + 20 + 8);
 
         let verify_mmr_data = crate::instruction::VerifyMmrInclusion {
             leaf: [0x11u8; 32],
@@ -1994,5 +2144,122 @@ mod tests {
         let mut slice: &[u8] = &buf;
         let decoded = MmrRootCheckpoint::try_deserialize(&mut slice).unwrap();
         assert_eq!(decoded.slh_dsa_root_commitment, commitment_v1);
+    }
+
+    fn compact_u16_len(v: usize) -> usize {
+        if v < 0x80 {
+            1
+        } else if v < 0x4000 {
+            2
+        } else {
+            3
+        }
+    }
+
+    /// Calcula o tamanho exato em bytes de uma transação legacy Solana para
+    /// `Ed25519SigVerify` (voucher v2 de 161 B -> 273 B) + `settle_royalty_with_mmr_proof`
+    /// com 9 contas distintas (`payer != recipient`) e `hash_count` hashes de 32 B.
+    fn serialized_settle_with_mmr_tx_bytes(hash_count: usize) -> usize {
+        let ed25519_data_len = 112 + ROYALTY_VOUCHER_MESSAGE_LEN; // 112 + 161 = 273 B
+        let settle_data = crate::instruction::SettleRoyaltyWithMmrProof {
+            record_hash: [0x11u8; 32],
+            amount: 100_000_000,
+            settlement_id: [0x22u8; 32],
+            expiry_slot: 999_000,
+            proof: MmrInclusionProofArgs {
+                leaf_index: 0,
+                total_leaves: 1u64 << (hash_count as u32),
+                siblings: vec![[0x33u8; 32]; hash_count],
+                left_peaks: vec![],
+                right_peaks: vec![],
+            },
+        }
+        .data();
+
+        // 1 signer (payer), 9 unique account keys:
+        // payer, receipt, recipient, checkpoint, work, instructions_sysvar, system_program, ed25519_program, arkhe_verify
+        let sig_count = 1usize;
+        let account_keys = 9usize;
+        let mut total = compact_u16_len(sig_count) + sig_count * 64;
+        total += 3; // message header
+        total += compact_u16_len(account_keys) + account_keys * 32;
+        total += 32; // recent blockhash
+        total += compact_u16_len(2); // 2 instructions
+
+        // Instruction 0: Ed25519SigVerify (0 accounts, 273-byte data)
+        total += 1 + compact_u16_len(0) + compact_u16_len(ed25519_data_len) + ed25519_data_len;
+        // Instruction 1: settle_royalty_with_mmr_proof (7 accounts)
+        total +=
+            1 + compact_u16_len(7) + 7 + compact_u16_len(settle_data.len()) + settle_data.len();
+        total
+    }
+
+    #[test]
+    fn enforces_max_settle_mmr_single_tx_hashes_13_with_161_byte_v2_voucher_under_1232_bytes() {
+        assert_eq!(ROYALTY_VOUCHER_MESSAGE_LEN, 161);
+        assert_eq!(MAX_SETTLE_MMR_SINGLE_TX_HASHES, 13);
+        assert_eq!(MAX_VERIFY_MMR_SINGLE_TX_HASHES, 30);
+
+        // 13 hashes com voucher v2 de 161 bytes cabem em <= 1232 bytes (1210 bytes)
+        let bytes_13 = serialized_settle_with_mmr_tx_bytes(MAX_SETTLE_MMR_SINGLE_TX_HASHES);
+        assert_eq!(bytes_13, 1210);
+        assert!(bytes_13 <= SOLANA_TX_PACKET_LIMIT_BYTES);
+
+        // 14 hashes estouram 1232 bytes (1242 bytes) e são rejeitados on-chain
+        let bytes_14 = serialized_settle_with_mmr_tx_bytes(MAX_SETTLE_MMR_SINGLE_TX_HASHES + 1);
+        assert_eq!(bytes_14, 1242);
+        assert!(bytes_14 > SOLANA_TX_PACKET_LIMIT_BYTES);
+
+        // Prova válida de 13 hashes (árvore de 2^13 folhas) passa em MAX_SETTLE_MMR_SINGLE_TX_HASHES
+        let leaf = [0x42u8; 32];
+        let siblings_13 = vec![[0x11u8; 32]; MAX_SETTLE_MMR_SINGLE_TX_HASHES];
+        let mut expected_root = mmr_leaf_hash(&leaf);
+        for sib in &siblings_13 {
+            expected_root = mmr_node_hash(&expected_root, sib);
+        }
+        let proof_13 = MmrInclusionProofArgs {
+            leaf_index: 0,
+            total_leaves: 1u64 << (MAX_SETTLE_MMR_SINGLE_TX_HASHES as u32),
+            siblings: siblings_13,
+            left_peaks: vec![],
+            right_peaks: vec![],
+        };
+        assert!(verify_akg_mmr_v2_inclusion(
+            &leaf,
+            &proof_13,
+            &expected_root,
+            MAX_SETTLE_MMR_SINGLE_TX_HASHES
+        )
+        .is_ok());
+
+        // 14 hashes são rejeitados em settle_royalty_with_mmr_proof (MmrProofDepthExceeded),
+        // mas ainda aceitos em verify_mmr_inclusion (MAX_VERIFY_MMR_SINGLE_TX_HASHES = 30)
+        let siblings_14 = vec![[0x11u8; 32]; MAX_SETTLE_MMR_SINGLE_TX_HASHES + 1];
+        let mut expected_root_14 = mmr_leaf_hash(&leaf);
+        for sib in &siblings_14 {
+            expected_root_14 = mmr_node_hash(&expected_root_14, sib);
+        }
+        let proof_14 = MmrInclusionProofArgs {
+            leaf_index: 0,
+            total_leaves: 1u64 << ((MAX_SETTLE_MMR_SINGLE_TX_HASHES + 1) as u32),
+            siblings: siblings_14,
+            left_peaks: vec![],
+            right_peaks: vec![],
+        };
+        let err_14 = verify_akg_mmr_v2_inclusion(
+            &leaf,
+            &proof_14,
+            &expected_root_14,
+            MAX_SETTLE_MMR_SINGLE_TX_HASHES,
+        )
+        .expect_err("14 hashes devem ser rejeitados em settle_royalty_with_mmr_proof");
+        assert!(err_14.to_string().contains("MmrProofDepthExceeded"));
+        assert!(verify_akg_mmr_v2_inclusion(
+            &leaf,
+            &proof_14,
+            &expected_root_14,
+            MAX_VERIFY_MMR_SINGLE_TX_HASHES
+        )
+        .is_ok());
     }
 }
