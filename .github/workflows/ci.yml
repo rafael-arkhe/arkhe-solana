@@ -2,7 +2,7 @@ name: CI
 
 on:
   push:
-    branches: [ "main", "init-arkhe-repo-structure-12616459070799208584" ]
+    branches: [ "main" ]
   pull_request:
 
 permissions:
