@@ -12,8 +12,8 @@ pub use error::WormholeNttError;
 pub use relayer::InMemoryVaaStore;
 pub use relayer::{
     encode_receive_wormhole_message_instruction, receive_wormhole_message_discriminator,
-    PostgresVaaStore, SolanaNttPort, SolanaNttRpcConfig, SolanaRpcNttPort, VaaReplayStore,
-    WormholeNttRelayer, SOLANA_TX_PACKET_LIMIT_BYTES,
+    NttAddressLookupTableAccount, PostgresVaaStore, SolanaNttPort, SolanaNttRpcConfig,
+    SolanaRpcNttPort, VaaReplayStore, WormholeNttRelayer, SOLANA_TX_PACKET_LIMIT_BYTES,
 };
 pub use types::{
     deterministic_ntt_nonce, NttMode, NttRoyaltyPayload, NttSettlementReceipt, NttTransferRequest,

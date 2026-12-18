@@ -98,6 +98,12 @@ pub struct VerifiedVaa {
     pub sequence: u64,
     pub consistency_level: u8,
     pub vaa_hash: String,
+    pub to_chain: u16,
+    pub source_ntt_manager_address: [u8; 32],
+    pub recipient_ntt_manager_address: [u8; 32],
+    pub message_id: [u8; 32],
+    pub source_token: [u8; 32],
+    pub ntt_manager_message_digest: [u8; 32],
     pub payload: NttRoyaltyPayload,
 }
 

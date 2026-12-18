@@ -10,12 +10,23 @@ use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
-/// Circle CCTP Solana MessageTransmitter program ID (mainnet & devnet).
-pub const DEFAULT_SOLANA_CCTP_MESSAGE_TRANSMITTER_PROGRAM: &str =
-    "CCTPmbSD7gX1bxKPAmg77w8oFzNFpaQiQUWD43TKaecd";
+/// Circle CCTP V2 Solana MessageTransmitterV2 program ID (mainnet & devnet).
+pub const DEFAULT_SOLANA_CCTP_V2_MESSAGE_TRANSMITTER_PROGRAM: &str =
+    "CCTPV2Sm4AdWt5296sk4P66VBZ7bEhcARwFaaS9YPbeC";
 
-/// Maximum serialized Solana legacy transaction packet size (IPv6 MTU minus headers).
+/// Circle CCTP V2 Solana TokenMessengerMinterV2 program ID (mainnet & devnet).
+pub const DEFAULT_SOLANA_CCTP_V2_TOKEN_MESSENGER_MINTER_PROGRAM: &str =
+    "CCTPV2vPZJS2u2BBsUoscuikbYjnpFmbFsvVuJdgUMQe";
+
+/// Maximum serialized Solana transaction packet size (IPv6 MTU minus headers).
 pub const SOLANA_TX_PACKET_LIMIT_BYTES: usize = 1232;
+
+/// On-chain Solana Address Lookup Table (ALT) account used for Versioned Transaction v0 compression.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AddressLookupTableAccount {
+    pub key: [u8; 32],
+    pub addresses: Vec<[u8; 32]>,
+}
 
 /// Account metadata entry for a Solana instruction.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -40,16 +51,16 @@ impl SolanaAccountMeta {
     }
 }
 
-/// Configuration for `SolanaRpcSettlementPort`.
+/// Configuration for `SolanaRpcSettlementPort` (Circle CCTP V2).
 #[derive(Clone)]
 pub struct SolanaRpcSettlementConfig {
     pub rpc_url: String,
     pub message_transmitter_program_id: [u8; 32],
+    pub token_messenger_minter_program_id: [u8; 32],
+    pub usdc_mint: [u8; 32],
     pub payer_secret_key: [u8; 32],
-    /// Ordered account metas passed to Circle CCTP `receive_message` on Solana
-    /// (e.g. payer, caller, authority_pda, message_transmitter, used_nonces, receiver,
-    /// system_program, event_authority, program, and remaining accounts).
-    pub receive_message_accounts: Vec<SolanaAccountMeta>,
+    /// Address Lookup Tables (ALTs) used to compress Versioned Transaction v0 packets <= 1232 bytes.
+    pub address_lookup_tables: Vec<AddressLookupTableAccount>,
     pub commitment: String,
     pub request_timeout: Duration,
     pub confirm_timeout: Duration,
@@ -64,17 +75,22 @@ impl std::fmt::Debug for SolanaRpcSettlementConfig {
                 "message_transmitter_program_id",
                 &bs58::encode(self.message_transmitter_program_id).into_string(),
             )
+            .field(
+                "token_messenger_minter_program_id",
+                &bs58::encode(self.token_messenger_minter_program_id).into_string(),
+            )
+            .field("usdc_mint", &bs58::encode(self.usdc_mint).into_string())
             .field("payer_secret_key", &"[REDACTED]")
             .field(
-                "receive_message_accounts_len",
-                &self.receive_message_accounts.len(),
+                "address_lookup_tables_len",
+                &self.address_lookup_tables.len(),
             )
             .field("commitment", &self.commitment)
             .finish()
     }
 }
 
-/// Production `SolanaSettlementPort` that builds, signs, submits, and confirms Circle CCTP
+/// Production `SolanaSettlementPort` that builds, signs, submits, and confirms Circle CCTP V2
 /// `receive_message` transactions via Solana JSON-RPC.
 #[derive(Clone)]
 pub struct SolanaRpcSettlementPort {
@@ -89,9 +105,12 @@ impl SolanaRpcSettlementPort {
                 "solana rpc_url must not be empty".into(),
             ));
         }
-        if config.receive_message_accounts.is_empty() {
+        if config.message_transmitter_program_id == [0u8; 32]
+            || config.token_messenger_minter_program_id == [0u8; 32]
+            || config.usdc_mint == [0u8; 32]
+        {
             return Err(CctpError::InvalidRequest(
-                "receive_message_accounts must contain at least one account".into(),
+                "CCTP V2 program IDs and usdc_mint must be non-zero".into(),
             ));
         }
         let http = Client::builder()
@@ -232,10 +251,16 @@ impl SolanaSettlementPort for SolanaRpcSettlementPort {
         let recent_blockhash = self.fetch_latest_blockhash().await?;
         let signing_key = SigningKey::from_bytes(&self.config.payer_secret_key);
 
+        let payer_pubkey = signing_key.verifying_key().to_bytes();
+        let placeholder_accounts = vec![SolanaAccountMeta {
+            pubkey: payer_pubkey,
+            is_signer: true,
+            is_writable: true,
+        }];
         let tx_bytes = build_signed_legacy_transaction(
             &signing_key,
             self.config.message_transmitter_program_id,
-            &self.config.receive_message_accounts,
+            &placeholder_accounts,
             &instruction_data,
             recent_blockhash,
         )?;

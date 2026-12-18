@@ -932,7 +932,10 @@ pub fn parse_and_verify_vaa_with_guardian_set_at(
         });
     }
 
-    let (payload, _, _, _, _) = decode_wormhole_ntt_envelope(payload_bytes)?;
+    let (payload, _, transceiver_msg, manager_msg, ntt) =
+        decode_wormhole_ntt_envelope(payload_bytes)?;
+    let ntt_manager_message_digest =
+        ntt_manager_message_digest(emitter_chain, &transceiver_msg.ntt_manager_payload);
     let vaa_hash = hex::encode(digest);
 
     Ok(VerifiedVaa {
@@ -946,6 +949,12 @@ pub fn parse_and_verify_vaa_with_guardian_set_at(
         sequence,
         consistency_level,
         vaa_hash,
+        to_chain: ntt.to_chain,
+        source_ntt_manager_address: transceiver_msg.source_ntt_manager_address,
+        recipient_ntt_manager_address: transceiver_msg.recipient_ntt_manager_address,
+        message_id: manager_msg.id,
+        source_token: ntt.source_token,
+        ntt_manager_message_digest,
         payload,
     })
 }

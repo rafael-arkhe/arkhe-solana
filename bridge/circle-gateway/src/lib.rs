@@ -14,9 +14,10 @@ pub use relayer::InMemoryNonceStore;
 pub use relayer::{CctpRelayer, PostgresNonceStore, SettlementNonceStore, SolanaSettlementPort};
 pub use solana_rpc::{
     build_signed_legacy_transaction, decode_pubkey_32, encode_receive_message_instruction,
-    receive_message_discriminator, SolanaAccountMeta, SolanaRpcSettlementConfig,
-    SolanaRpcSettlementPort, DEFAULT_SOLANA_CCTP_MESSAGE_TRANSMITTER_PROGRAM,
-    SOLANA_TX_PACKET_LIMIT_BYTES,
+    receive_message_discriminator, AddressLookupTableAccount, SolanaAccountMeta,
+    SolanaRpcSettlementConfig, SolanaRpcSettlementPort,
+    DEFAULT_SOLANA_CCTP_V2_MESSAGE_TRANSMITTER_PROGRAM,
+    DEFAULT_SOLANA_CCTP_V2_TOKEN_MESSENGER_MINTER_PROGRAM, SOLANA_TX_PACKET_LIMIT_BYTES,
 };
 pub use types::{
     deterministic_settlement_nonce, parse_cctp_nonce_bytes32, validate_splits, CctpBurnEvent,

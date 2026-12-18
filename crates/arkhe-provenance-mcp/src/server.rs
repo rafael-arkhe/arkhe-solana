@@ -281,6 +281,7 @@ impl ArkheMcp {
             circle_iris_base_url: config.circle_iris_base_url.clone(),
             wormhole_trusted_emitters: config.wormhole_trusted_emitters.clone(),
             wormhole_min_guardian_quorum: config.wormhole_min_guardian_quorum,
+            ..BridgeRelayerConfig::default()
         };
         let bridge_dispatcher = Arc::new(DurableBridgeSettlementDispatcher::from_config(
             pool.clone(),

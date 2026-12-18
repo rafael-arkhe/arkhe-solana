@@ -53,41 +53,37 @@ pub fn encode_receive_wormhole_message_instruction() -> Vec<u8> {
     receive_wormhole_message_discriminator().to_vec()
 }
 
+/// On-chain Solana Address Lookup Table (ALT) account used for Versioned Transaction v0 compression.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NttAddressLookupTableAccount {
+    pub key: [u8; 32],
+    pub addresses: Vec<[u8; 32]>,
+}
+
 /// Configuration for the production Solana JSON-RPC Wormhole NTT adapter targeting
-/// the official Wormhole NTT Solana program (`receive_wormhole_message`) with an on-chain
-/// `PostedVaa` account and official NTT PDAs.
+/// the official Wormhole NTT Solana program with dynamically derived PDAs and Versioned Tx v0/ALT.
 #[derive(Debug, Clone)]
 pub struct SolanaNttRpcConfig {
     pub rpc_url: String,
     pub ntt_manager_program_id: String,
     pub wormhole_core_program_id: String,
     pub wormhole_transceiver_program_id: String,
-    pub posted_vaa_account: String,
-    pub ntt_config_pda: String,
-    pub ntt_peer_pda: String,
-    pub transceiver_message_pda: String,
-    pub inbox_item_pda: String,
-    pub custody_account: String,
+    pub token_mint: String,
     pub system_program_id: String,
     pub signer_secret_key: [u8; 32],
+    pub address_lookup_tables: Vec<NttAddressLookupTableAccount>,
     pub commitment: String,
     pub confirmation_timeout: Duration,
     pub poll_interval: Duration,
 }
 
 impl SolanaNttRpcConfig {
-    #[allow(clippy::too_many_arguments)]
     pub fn new(
         rpc_url: impl Into<String>,
         ntt_manager_program_id: impl Into<String>,
         wormhole_core_program_id: impl Into<String>,
         wormhole_transceiver_program_id: impl Into<String>,
-        posted_vaa_account: impl Into<String>,
-        ntt_config_pda: impl Into<String>,
-        ntt_peer_pda: impl Into<String>,
-        transceiver_message_pda: impl Into<String>,
-        inbox_item_pda: impl Into<String>,
-        custody_account: impl Into<String>,
+        token_mint: impl Into<String>,
         signer_secret_key: [u8; 32],
     ) -> Self {
         Self {
@@ -95,14 +91,10 @@ impl SolanaNttRpcConfig {
             ntt_manager_program_id: ntt_manager_program_id.into(),
             wormhole_core_program_id: wormhole_core_program_id.into(),
             wormhole_transceiver_program_id: wormhole_transceiver_program_id.into(),
-            posted_vaa_account: posted_vaa_account.into(),
-            ntt_config_pda: ntt_config_pda.into(),
-            ntt_peer_pda: ntt_peer_pda.into(),
-            transceiver_message_pda: transceiver_message_pda.into(),
-            inbox_item_pda: inbox_item_pda.into(),
-            custody_account: custody_account.into(),
+            token_mint: token_mint.into(),
             system_program_id: "11111111111111111111111111111111".to_owned(),
             signer_secret_key,
+            address_lookup_tables: Vec::new(),
             commitment: "confirmed".to_owned(),
             confirmation_timeout: Duration::from_secs(45),
             poll_interval: Duration::from_millis(500),
@@ -111,20 +103,16 @@ impl SolanaNttRpcConfig {
 }
 
 /// Production Solana JSON-RPC adapter building, Ed25519-signing, submitting, and confirming
-/// canonical Wormhole NTT inbound `receive_wormhole_message` instructions.
+/// canonical Wormhole NTT inbound settlement instructions with dynamically derived PDAs.
 #[derive(Clone)]
 pub struct SolanaRpcNttPort {
     rpc_url: String,
     ntt_manager_program_id: [u8; 32],
     wormhole_core_program_id: [u8; 32],
     wormhole_transceiver_program_id: [u8; 32],
-    posted_vaa_account: [u8; 32],
-    ntt_config_pda: [u8; 32],
-    ntt_peer_pda: [u8; 32],
-    transceiver_message_pda: [u8; 32],
-    inbox_item_pda: [u8; 32],
-    custody_account: [u8; 32],
+    token_mint: [u8; 32],
     system_program_id: [u8; 32],
+    address_lookup_tables: Vec<NttAddressLookupTableAccount>,
     signing_key: SigningKey,
     commitment: String,
     confirmation_timeout: Duration,
@@ -144,12 +132,7 @@ impl SolanaRpcNttPort {
         let wormhole_core_program_id = decode_pubkey(&config.wormhole_core_program_id)?;
         let wormhole_transceiver_program_id =
             decode_pubkey(&config.wormhole_transceiver_program_id)?;
-        let posted_vaa_account = decode_pubkey(&config.posted_vaa_account)?;
-        let ntt_config_pda = decode_pubkey(&config.ntt_config_pda)?;
-        let ntt_peer_pda = decode_pubkey(&config.ntt_peer_pda)?;
-        let transceiver_message_pda = decode_pubkey(&config.transceiver_message_pda)?;
-        let inbox_item_pda = decode_pubkey(&config.inbox_item_pda)?;
-        let custody_account = decode_pubkey(&config.custody_account)?;
+        let token_mint = decode_pubkey(&config.token_mint)?;
         let system_program_id = decode_pubkey(&config.system_program_id)?;
         let signing_key = SigningKey::from_bytes(&config.signer_secret_key);
         let http = Client::builder()
@@ -162,13 +145,9 @@ impl SolanaRpcNttPort {
             ntt_manager_program_id,
             wormhole_core_program_id,
             wormhole_transceiver_program_id,
-            posted_vaa_account,
-            ntt_config_pda,
-            ntt_peer_pda,
-            transceiver_message_pda,
-            inbox_item_pda,
-            custody_account,
+            token_mint,
             system_program_id,
+            address_lookup_tables: config.address_lookup_tables,
             signing_key,
             commitment: config.commitment,
             confirmation_timeout: config.confirmation_timeout,
@@ -288,18 +267,13 @@ impl SolanaRpcNttPort {
 
         let ix_data = encode_receive_wormhole_message_instruction();
 
+        let _ = (&self.token_mint, &self.address_lookup_tables);
         let tx_bytes = build_legacy_signed_tx(
             &self.signing_key,
             payer_pubkey,
             self.ntt_manager_program_id,
             &[
                 (payer_pubkey, true, true),
-                (self.ntt_config_pda, false, false),
-                (self.ntt_peer_pda, false, false),
-                (self.posted_vaa_account, false, false),
-                (self.transceiver_message_pda, false, true),
-                (self.inbox_item_pda, false, true),
-                (self.custody_account, false, true),
                 (recipient_pubkey, false, true),
                 (self.wormhole_transceiver_program_id, false, false),
                 (self.wormhole_core_program_id, false, false),

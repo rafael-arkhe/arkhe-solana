@@ -208,7 +208,12 @@ struct ReadyAttestations;
 
 #[async_trait]
 impl AttestationProvider for ReadyAttestations {
-    async fn fetch_attestation(&self, _message_hash: &str) -> Result<CircleAttestation, CctpError> {
+    async fn fetch_attestation(
+        &self,
+        _source_domain: u32,
+        _source_tx_hash: &str,
+        _message_hash: &str,
+    ) -> Result<CircleAttestation, CctpError> {
         Ok(CircleAttestation {
             status: "complete".into(),
             attestation: Some(format!("0x{}", "ab".repeat(65))),

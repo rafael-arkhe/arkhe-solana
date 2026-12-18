@@ -648,11 +648,6 @@ async fn solana_rpc_ntt_port_submits_signed_tx_and_confirms() {
         bs58::encode([0x66u8; 32]).into_string(),
         bs58::encode([0x67u8; 32]).into_string(),
         bs58::encode([0x68u8; 32]).into_string(),
-        bs58::encode([0x69u8; 32]).into_string(),
-        bs58::encode([0x6au8; 32]).into_string(),
-        bs58::encode([0x6bu8; 32]).into_string(),
-        bs58::encode([0x6cu8; 32]).into_string(),
-        bs58::encode([0x6du8; 32]).into_string(),
         signer_secret,
     );
     cfg.poll_interval = Duration::from_millis(10);
@@ -670,6 +665,12 @@ async fn solana_rpc_ntt_port_submits_signed_tx_and_confirms() {
         sequence: 77,
         consistency_level: 15,
         vaa_hash: "cd".repeat(32),
+        to_chain: WormholeChainId::Solana.id(),
+        source_ntt_manager_address: emitter_bytes(),
+        recipient_ntt_manager_address: [0x55u8; 32],
+        message_id: [0x11u8; 32],
+        source_token: [0x22u8; 32],
+        ntt_manager_message_digest: [0x33u8; 32],
         payload: sample_payload(),
     };
     let sig = port

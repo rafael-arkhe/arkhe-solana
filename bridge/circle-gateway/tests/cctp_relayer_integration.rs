@@ -5,8 +5,8 @@ use circle_gateway::{
     deterministic_settlement_nonce, encode_receive_message_instruction, parse_gateway_abi,
     receive_message_discriminator, AttestationProvider, CctpBurnEvent, CctpBurnRequest, CctpDomain,
     CctpError, CctpRelayer, CircleAttestation, InMemoryNonceStore, PostgresNonceStore,
-    RoyaltySplit, SettlementNonceStore, SolanaAccountMeta, SolanaRpcSettlementConfig,
-    SolanaRpcSettlementPort, SolanaSettlementPort, SOLANA_TX_PACKET_LIMIT_BYTES,
+    RoyaltySplit, SettlementNonceStore, SolanaRpcSettlementConfig, SolanaRpcSettlementPort,
+    SolanaSettlementPort, SOLANA_TX_PACKET_LIMIT_BYTES,
 };
 use ed25519_dalek::{
     Signature as Ed25519Signature, Verifier as _, VerifyingKey as Ed25519VerifyingKey,
@@ -26,7 +26,12 @@ struct MockAttestations {
 
 #[async_trait]
 impl AttestationProvider for MockAttestations {
-    async fn fetch_attestation(&self, _message_hash: &str) -> Result<CircleAttestation, CctpError> {
+    async fn fetch_attestation(
+        &self,
+        _source_domain: u32,
+        _source_tx_hash: &str,
+        _message_hash: &str,
+    ) -> Result<CircleAttestation, CctpError> {
         Ok(CircleAttestation {
             status: self.status.clone(),
             attestation: self.attestation.clone(),
@@ -348,39 +353,10 @@ async fn solana_rpc_settlement_port_submits_signed_tx_and_confirms() {
     let cfg = SolanaRpcSettlementConfig {
         rpc_url: format!("http://{addr}"),
         message_transmitter_program_id: [0x77u8; 32],
+        token_messenger_minter_program_id: [0x78u8; 32],
+        usdc_mint: [0x79u8; 32],
         payer_secret_key: signer_secret,
-        receive_message_accounts: vec![
-            SolanaAccountMeta {
-                pubkey: signer_vk.to_bytes(),
-                is_signer: true,
-                is_writable: true,
-            },
-            SolanaAccountMeta {
-                pubkey: [0x81u8; 32],
-                is_signer: false,
-                is_writable: false,
-            },
-            SolanaAccountMeta {
-                pubkey: [0x82u8; 32],
-                is_signer: false,
-                is_writable: false,
-            },
-            SolanaAccountMeta {
-                pubkey: [0x83u8; 32],
-                is_signer: false,
-                is_writable: true,
-            },
-            SolanaAccountMeta {
-                pubkey: [0x84u8; 32],
-                is_signer: false,
-                is_writable: true,
-            },
-            SolanaAccountMeta {
-                pubkey: [0x85u8; 32],
-                is_signer: false,
-                is_writable: false,
-            },
-        ],
+        address_lookup_tables: Vec::new(),
         commitment: "confirmed".into(),
         request_timeout: Duration::from_secs(5),
         confirm_timeout: Duration::from_secs(5),
