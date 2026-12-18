@@ -12,7 +12,7 @@ pub use error::CctpError;
 #[cfg(any(test, feature = "in-memory-store"))]
 pub use relayer::InMemoryNonceStore;
 pub use relayer::{CctpRelayer, PostgresNonceStore, SettlementNonceStore, SolanaSettlementPort};
-pub use solana_rpc::decode_pubkey_32;
+pub use solana_rpc::{decode_pubkey_32, ManagedCctpSolanaConfig, ManagedCctpSolanaPort};
 pub use types::{
     deterministic_settlement_nonce, parse_cctp_nonce_bytes32, validate_splits, CctpBurnEvent,
     CctpBurnRequest, CctpDomain, CctpGatewayConfig, CctpSettlementReceipt, CircleAttestation,

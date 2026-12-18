@@ -458,3 +458,288 @@ impl WormholeNttRelayer {
         self.store.get(vaa_hash).await
     }
 }
+
+/// Configuration for delegating Wormhole NTT Solana redemption to a managed executor service
+/// and confirming on-chain completion via Solana JSON-RPC.
+#[derive(Debug, Clone)]
+pub struct ManagedWormholeExecutorConfig {
+    pub executor_base_url: String,
+    pub solana_rpc_url: String,
+    pub ntt_manager_program_id: String,
+    pub api_key: Option<String>,
+    pub poll_interval: Duration,
+    pub max_confirm_polls: u32,
+}
+
+impl ManagedWormholeExecutorConfig {
+    pub fn new(
+        executor_base_url: impl Into<String>,
+        solana_rpc_url: impl Into<String>,
+        ntt_manager_program_id: impl Into<String>,
+    ) -> Self {
+        Self {
+            executor_base_url: executor_base_url.into(),
+            solana_rpc_url: solana_rpc_url.into(),
+            ntt_manager_program_id: ntt_manager_program_id.into(),
+            api_key: None,
+            poll_interval: Duration::from_millis(250),
+            max_confirm_polls: 40,
+        }
+    }
+
+    pub fn with_api_key(mut self, api_key: impl Into<String>) -> Self {
+        self.api_key = Some(api_key.into());
+        self
+    }
+
+    pub fn with_polling(mut self, poll_interval: Duration, max_confirm_polls: u32) -> Self {
+        self.poll_interval = poll_interval;
+        self.max_confirm_polls = max_confirm_polls;
+        self
+    }
+}
+
+#[derive(serde::Deserialize)]
+struct ManagedNttExecuteResponse {
+    #[serde(alias = "tx_signature", alias = "signature")]
+    solana_tx_signature: String,
+    #[serde(default, alias = "ntt_transceiver_message_account")]
+    ntt_state_account: Option<String>,
+}
+
+/// Production `SolanaNttPort` that delegates Wormhole NTT Solana redemption (including Core
+/// Bridge `verify_signatures`/`post_vaa`, NTT `receive_wormhole_message`, and `release_inbound`)
+/// to a managed Wormhole executor, then confirms signature finality and optional NTT state account
+/// ownership via Solana JSON-RPC.
+#[derive(Clone)]
+pub struct ManagedWormholeExecutorPort {
+    executor_base_url: String,
+    solana_rpc_url: String,
+    ntt_manager_program_id: String,
+    api_key: Option<String>,
+    poll_interval: Duration,
+    max_confirm_polls: u32,
+    http: reqwest::Client,
+}
+
+impl ManagedWormholeExecutorPort {
+    pub fn new(config: ManagedWormholeExecutorConfig) -> Result<Self, WormholeNttError> {
+        let executor_base_url = config.executor_base_url.trim_end_matches('/').to_owned();
+        if executor_base_url.is_empty() {
+            return Err(WormholeNttError::InvalidRequest(
+                "executor_base_url must not be empty".into(),
+            ));
+        }
+        let solana_rpc_url = config.solana_rpc_url.trim_end_matches('/').to_owned();
+        if solana_rpc_url.is_empty() {
+            return Err(WormholeNttError::InvalidRequest(
+                "solana_rpc_url must not be empty".into(),
+            ));
+        }
+        let ntt_manager_program_id = config.ntt_manager_program_id.trim().to_owned();
+        let program_bytes = bs58::decode(&ntt_manager_program_id)
+            .into_vec()
+            .map_err(|e| {
+                WormholeNttError::InvalidRequest(format!(
+                    "invalid base58 ntt_manager_program_id: {e}"
+                ))
+            })?;
+        if program_bytes.len() != 32 {
+            return Err(WormholeNttError::InvalidRequest(format!(
+                "ntt_manager_program_id must decode to 32 bytes, got {}",
+                program_bytes.len()
+            )));
+        }
+        let http = reqwest::Client::builder()
+            .build()
+            .map_err(|e| WormholeNttError::Transport(e.to_string()))?;
+        Ok(Self {
+            executor_base_url,
+            solana_rpc_url,
+            ntt_manager_program_id,
+            api_key: config.api_key,
+            poll_interval: config.poll_interval,
+            max_confirm_polls: config.max_confirm_polls.max(1),
+            http,
+        })
+    }
+
+    async fn confirm_signature(&self, signature: &str) -> Result<(), WormholeNttError> {
+        for attempt in 0..self.max_confirm_polls {
+            let rpc_body = serde_json::json!({
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "getSignatureStatuses",
+                "params": [[signature], { "searchTransactionHistory": true }]
+            });
+            let resp = self
+                .http
+                .post(&self.solana_rpc_url)
+                .json(&rpc_body)
+                .send()
+                .await
+                .map_err(|e| {
+                    WormholeNttError::Transport(format!("Solana RPC confirmation error: {e}"))
+                })?;
+
+            if !resp.status().is_success() {
+                return Err(WormholeNttError::SolanaDispatch(format!(
+                    "Solana RPC getSignatureStatuses returned HTTP {}",
+                    resp.status()
+                )));
+            }
+
+            let body: serde_json::Value = resp.json().await.map_err(|e| {
+                WormholeNttError::Transport(format!("invalid Solana RPC JSON: {e}"))
+            })?;
+
+            if let Some(err) = body.get("error") {
+                return Err(WormholeNttError::SolanaDispatch(format!(
+                    "Solana RPC error confirming {signature}: {err}"
+                )));
+            }
+
+            if let Some(status_entry) = body.pointer("/result/value/0") {
+                if !status_entry.is_null() {
+                    if let Some(tx_err) = status_entry.get("err") {
+                        if !tx_err.is_null() {
+                            return Err(WormholeNttError::SolanaDispatch(format!(
+                                "Solana NTT transaction {signature} failed on-chain: {tx_err}"
+                            )));
+                        }
+                    }
+                    let confirmed = matches!(
+                        status_entry
+                            .get("confirmationStatus")
+                            .and_then(serde_json::Value::as_str),
+                        Some("confirmed" | "finalized")
+                    );
+                    if confirmed {
+                        return Ok(());
+                    }
+                }
+            }
+
+            if attempt + 1 < self.max_confirm_polls {
+                tokio::time::sleep(self.poll_interval).await;
+            }
+        }
+
+        Err(WormholeNttError::SolanaDispatch(format!(
+            "timed out waiting for Solana confirmation of NTT signature {signature}"
+        )))
+    }
+
+    async fn verify_ntt_state_account(&self, account: &str) -> Result<(), WormholeNttError> {
+        let rpc_body = serde_json::json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "getAccountInfo",
+            "params": [account, { "encoding": "base64", "commitment": "confirmed" }]
+        });
+        let resp = self
+            .http
+            .post(&self.solana_rpc_url)
+            .json(&rpc_body)
+            .send()
+            .await
+            .map_err(|e| {
+                WormholeNttError::Transport(format!("Solana RPC getAccountInfo error: {e}"))
+            })?;
+
+        if !resp.status().is_success() {
+            return Err(WormholeNttError::SolanaDispatch(format!(
+                "Solana RPC getAccountInfo returned HTTP {}",
+                resp.status()
+            )));
+        }
+
+        let body: serde_json::Value = resp
+            .json()
+            .await
+            .map_err(|e| WormholeNttError::Transport(format!("invalid Solana RPC JSON: {e}")))?;
+
+        let value = body.pointer("/result/value").ok_or_else(|| {
+            WormholeNttError::SolanaDispatch(format!(
+                "Solana NTT state account {account} missing from RPC response"
+            ))
+        })?;
+        if value.is_null() {
+            return Err(WormholeNttError::SolanaDispatch(format!(
+                "Solana NTT state account {account} does not exist on-chain"
+            )));
+        }
+        let owner = value
+            .get("owner")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or_default();
+        if owner != self.ntt_manager_program_id {
+            return Err(WormholeNttError::SolanaDispatch(format!(
+                "Solana NTT state account {account} owner {owner} != expected {}",
+                self.ntt_manager_program_id
+            )));
+        }
+        Ok(())
+    }
+}
+
+#[async_trait]
+impl SolanaNttPort for ManagedWormholeExecutorPort {
+    async fn complete_ntt_settlement(
+        &self,
+        vaa: &VerifiedVaa,
+        deterministic_nonce: &str,
+    ) -> Result<String, WormholeNttError> {
+        let url = format!("{}/v1/ntt/execute", self.executor_base_url);
+        let payload = serde_json::json!({
+            "emitter_chain": vaa.emitter_chain,
+            "emitter_address": vaa.emitter_address,
+            "sequence": vaa.sequence,
+            "vaa_hash": vaa.vaa_hash,
+            "deterministic_nonce": deterministic_nonce,
+            "ntt_manager_program_id": self.ntt_manager_program_id,
+            "recipient": vaa.payload.recipient,
+            "amount_minor_units": vaa.payload.amount_minor_units,
+            "work_id": vaa.payload.work_id,
+            "provenance_hash": vaa.payload.provenance_hash,
+        });
+
+        let mut req = self.http.post(&url).json(&payload);
+        if let Some(key) = &self.api_key {
+            req = req.bearer_auth(key);
+        }
+
+        let resp = req
+            .send()
+            .await
+            .map_err(|e| WormholeNttError::Transport(format!("managed Wormhole executor error: {e}")))?;
+
+        if !resp.status().is_success() {
+            let status = resp.status();
+            let err_text = resp.text().await.unwrap_or_default();
+            return Err(WormholeNttError::SolanaDispatch(format!(
+                "managed Wormhole executor returned HTTP {status}: {err_text}"
+            )));
+        }
+
+        let executed: ManagedNttExecuteResponse = resp.json().await.map_err(|e| {
+            WormholeNttError::Transport(format!("invalid managed Wormhole executor response: {e}"))
+        })?;
+
+        if executed.solana_tx_signature.trim().is_empty() {
+            return Err(WormholeNttError::SolanaDispatch(
+                "managed Wormhole executor returned empty solana_tx_signature".into(),
+            ));
+        }
+
+        self.confirm_signature(&executed.solana_tx_signature).await?;
+        if let Some(account) = executed
+            .ntt_state_account
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
+        {
+            self.verify_ntt_state_account(account).await?;
+        }
+        Ok(executed.solana_tx_signature)
+    }
+}
