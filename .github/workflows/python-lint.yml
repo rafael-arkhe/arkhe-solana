@@ -9,12 +9,14 @@ on:
       - '**/*.py'
       - 'ruff.toml'
       - 'pyproject.toml'
+      - 'uv.lock'
       - '.github/workflows/python-lint.yml'
   pull_request:
     paths:
       - '**/*.py'
       - 'ruff.toml'
       - 'pyproject.toml'
+      - 'uv.lock'
       - '.github/workflows/python-lint.yml'
   workflow_dispatch:
 
@@ -47,3 +49,46 @@ jobs:
 
       - name: Ruff format check
         run: ruff format --check .
+
+  uv-lock-gate:
+    name: Verify arkhe-ecosystem rev pin & uv.lock
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      ARKHE_CHAIN_PINNED_REV: "9bec1318f54ec7c3583da385bb09c257c3e6e184"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+
+      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6.8.0
+        with:
+          version: "0.13.10"
+
+      - name: Verify versioned arkhe-ecosystem consumer manifest and commit pin
+        run: |
+          python3 - <<'PY'
+          import os
+          import tomllib
+          from pathlib import Path
+
+          data = tomllib.loads(Path("pyproject.toml").read_text(encoding="utf-8"))
+          assert data["project"]["requires-python"] == ">=3.11,<3.14"
+          assert any(d.startswith("arkhe-ecosystem") for d in data["project"]["dependencies"])
+          source = data["tool"]["uv"]["sources"]["arkhe-ecosystem"]
+          expected_rev = os.environ["ARKHE_CHAIN_PINNED_REV"]
+          assert source.get("rev") == expected_rev, (
+              f"Pin divergente de arkhe-ecosystem: esperado rev={expected_rev}, obtido {source!r}"
+          )
+          assert "tag" not in source and "branch" not in source, (
+              f"arkhe-ecosystem deve fixar apenas 'rev' imutável: {source!r}"
+          )
+          print(f"ok: arkhe-solana consome arkhe-ecosystem fixado em {expected_rev}.")
+          PY
+
+      - name: Verify deterministic uv.lock
+        run: uv lock --check

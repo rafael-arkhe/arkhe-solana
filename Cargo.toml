@@ -9,6 +9,8 @@ members = [
     "crates/arkhe-bridge-relayer",
     "bridge/circle-gateway",
     "bridge/wormhole-ntt",
+]
+exclude = [
     "programs/arkhe-verify",
 ]
 

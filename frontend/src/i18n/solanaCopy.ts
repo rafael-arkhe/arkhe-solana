@@ -159,6 +159,7 @@ export const SOLANA_APP_CATALOG = {
     'O registro da obra não foi confirmado. Consulte o painel Atividade da Carteira ao lado para detalhes ou tentar novamente.',
   'registration.successDemo': 'Obra registrada localmente em Modo Demo! Referência: ',
   'registration.successLive': 'Obra registrada com sucesso! Assinatura: ',
+  'registration.localRecordBadge': 'Registro local (Demo)',
   'registration.localSimulationBadge': 'Simulação local',
 
   // WormGraph page (/wormgraph)
@@ -180,6 +181,10 @@ export const SOLANA_APP_CATALOG = {
   'wormgraph.verifyRootLabel': 'Raiz MMR Esperada (Checkpoint Ativo ou Hex de 64 caracteres)',
   'wormgraph.verifyUseCheckpointRoot': 'Usar raiz do checkpoint ativo',
   'wormgraph.verifyProofLabel': 'Prova de Inclusão (JSON obrigatório)',
+  'wormgraph.verifyLoadDemoProof': 'Carregar prova local (Demo)',
+  'wormgraph.verifyDemoProofReady':
+    'Prova AKG-MMR-v2 local carregada automaticamente para esta obra no Modo Demo Offline.',
+  'wormgraph.demoRecordBadge': 'Simulado localmente (Demo)',
   'wormgraph.verifyProofLoadFileButton': 'Carregar arquivo .json',
   'wormgraph.verifyProofFileLoadedStatus':
     'Arquivo de prova {fileName} carregado. Pronto para verificação local.',
@@ -207,15 +212,8 @@ export function useSolanaCopy() {
 
 const INSTRUCTION_PLAIN_LABELS: Record<AnchorInstructionName, string> = {
   anchorMemo: 'Registro de Obra',
-  anchorRecord: 'Registro de Obra',
-  initializeCheckpoint: 'Inicialização de Checkpoint',
-  proposeAuthority: 'Proposta de Autoridade',
-  acceptAuthority: 'Aceite de Autoridade',
   postMmrRoot: 'Atualização de Checkpoint',
-  setSlhDsaCommitment: 'Compromisso SLH-DSA',
-  verifyMmrInclusion: 'Verificação de Inclusão MMR',
   settleRoyalty: 'Liquidação de Royalty',
-  settleRoyaltyWithMmrProof: 'Liquidação de Royalty com Prova MMR',
 };
 
 export const ANCHOR_INSTRUCTION_NAMES = Object.keys(
