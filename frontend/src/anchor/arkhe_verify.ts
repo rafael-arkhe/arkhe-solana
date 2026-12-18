@@ -23,7 +23,8 @@ export type ArkheVerify = {
       | 'proposeAuthority'
       | 'acceptAuthority'
       | 'postMmrRoot'
-      | 'configureSlhDsaEmergencyRoot'
+      | 'proposeEmergencyVerifier'
+      | 'activateEmergencyVerifier'
       | 'emergencyRotateAuthorityWithStark'
       | 'setSlhDsaCommitment'
       | 'verifyMmrInclusion'
@@ -70,7 +71,8 @@ export type ArkheVerify = {
       | 'RoyaltySettledEvent'
       | 'MmrInclusionVerifiedEvent'
       | 'SlhDsaCommitmentUpdatedEvent'
-      | 'SlhDsaEmergencyRootConfiguredEvent'
+      | 'EmergencyVerifierProposedEvent'
+      | 'EmergencyVerifierActivatedEvent'
       | 'EmergencyAuthorityRotatedEvent';
     fields: Array<{
       name: string;

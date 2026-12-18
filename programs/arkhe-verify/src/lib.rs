@@ -3,7 +3,8 @@
 use crate::program::ArkheVerify;
 use anchor_lang::prelude::*;
 use anchor_lang::solana_program::{
-    blake3, ed25519_program, instruction::Instruction, sysvar::instructions as sysvar_instructions,
+    blake3, ed25519_program, hash::hash as sha256_hash, instruction::Instruction,
+    sysvar::instructions as sysvar_instructions,
 };
 use anchor_lang::system_program;
 
@@ -89,6 +90,109 @@ pub const SLH_DSA_STARK_DOMAIN: &[u8] = b"ARKHE-SOLANA-SLH-DSA-STARK-ROTATION-V1
 
 /// Separador de domínio BLAKE3 para vínculo Fiat-Shamir da prova STARK compacta.
 pub const SLH_DSA_STARK_FRI_BIND_DOMAIN: &[u8] = b"ARKHE-STARK-FRI-BIND-V1";
+
+/// Timelock mínimo em slots para ativação de um programa verificador STARK emergencial
+/// (~24 horas considerando ~400 ms por slot na Solana: 86_400 s / 0,4 s = 216_000 slots).
+pub const EMERGENCY_VERIFIER_TIMELOCK_SLOTS: u64 = 216_000;
+
+/// Nome canônico da instrução CPI esperada no programa verificador STARK externo.
+pub const VERIFY_SLH_DSA_ROTATION_PROOF_IX_NAME: &str = "verify_slh_dsa_rotation_proof";
+
+/// Argumentos serializados via Anchor/Borsh para a instrução CPI externa
+/// `verify_slh_dsa_rotation_proof(public_inputs_digest, proof_bytes)`.
+#[derive(AnchorSerialize, AnchorDeserialize, Clone, Debug, PartialEq, Eq)]
+pub struct VerifySlhDsaRotationProofArgs {
+    pub public_inputs_digest: [u8; 32],
+    pub proof_bytes: Vec<u8>,
+}
+
+/// Calcula o discriminador Anchor de 8 bytes (`sha256("global:verify_slh_dsa_rotation_proof")[..8]`)
+/// esperado pelo programa verificador STARK externo via CPI.
+pub fn verify_slh_dsa_rotation_proof_discriminator() -> [u8; 8] {
+    let digest = sha256_hash(format!("global:{VERIFY_SLH_DSA_ROTATION_PROOF_IX_NAME}").as_bytes());
+    let mut disc = [0u8; 8];
+    disc.copy_from_slice(&digest.to_bytes()[..8]);
+    disc
+}
+
+/// Constrói a instrução CPI para o programa verificador STARK externo:
+/// `verify_slh_dsa_rotation_proof(public_inputs_digest, proof_bytes)`.
+pub fn build_verify_slh_dsa_rotation_proof_cpi_instruction(
+    verifier_program: Pubkey,
+    public_inputs_digest: [u8; 32],
+    proof_bytes: &[u8],
+) -> Result<Instruction> {
+    require_keys_neq!(
+        verifier_program,
+        Pubkey::default(),
+        ArkheError::StarkEmergencyVerificationDisabled
+    );
+    let args = VerifySlhDsaRotationProofArgs {
+        public_inputs_digest,
+        proof_bytes: proof_bytes.to_vec(),
+    };
+    let mut data = Vec::with_capacity(8 + 32 + 4 + proof_bytes.len());
+    data.extend_from_slice(&verify_slh_dsa_rotation_proof_discriminator());
+    args.serialize(&mut data)
+        .map_err(|_| error!(ArkheError::InvalidStarkRotationProof))?;
+
+    Ok(Instruction {
+        program_id: verifier_program,
+        accounts: Vec::new(),
+        data,
+    })
+}
+
+/// Valida o endereço de um programa verificador STARK externo proposto e calcula o slot mínimo
+/// de ativação respeitando o timelock de 24h (`EMERGENCY_VERIFIER_TIMELOCK_SLOTS`).
+pub fn validate_emergency_verifier_proposal(
+    upgrade_authority_address: Option<Pubkey>,
+    signer: Pubkey,
+    verifier_program: Pubkey,
+    current_slot: u64,
+) -> Result<u64> {
+    validate_upgrade_authority(upgrade_authority_address, signer)?;
+    require_keys_neq!(
+        verifier_program,
+        Pubkey::default(),
+        ArkheError::InvalidEmergencyVerifierProgram
+    );
+    require_keys_neq!(
+        verifier_program,
+        system_program::ID,
+        ArkheError::InvalidEmergencyVerifierProgram
+    );
+    require_keys_neq!(
+        verifier_program,
+        crate::ID,
+        ArkheError::InvalidEmergencyVerifierProgram
+    );
+    current_slot
+        .checked_add(EMERGENCY_VERIFIER_TIMELOCK_SLOTS)
+        .ok_or_else(|| error!(ArkheError::EmergencyVerifierTimelockNotElapsed))
+}
+
+/// Valida a ativação de um programa verificador STARK emergencial proposto, exigindo
+/// `upgrade_authority` BPF e cumprimento integral do timelock mínimo de 24h em slots.
+pub fn validate_emergency_verifier_activation(
+    upgrade_authority_address: Option<Pubkey>,
+    signer: Pubkey,
+    pending_verifier_program: Pubkey,
+    verifier_activation_slot: u64,
+    current_slot: u64,
+) -> Result<()> {
+    validate_upgrade_authority(upgrade_authority_address, signer)?;
+    require_keys_neq!(
+        pending_verifier_program,
+        Pubkey::default(),
+        ArkheError::NoPendingEmergencyVerifier
+    );
+    require!(
+        current_slot >= verifier_activation_slot,
+        ArkheError::EmergencyVerifierTimelockNotElapsed
+    );
+    Ok(())
+}
 
 /// Prova STARK compacta que atesta verificação off-chain de quórum SLH-DSA-SHA2-128s (FIPS 205)
 /// contra `MmrRootCheckpoint.slh_dsa_root_commitment`, respeitando o teto de 1232 B/tx.
@@ -778,7 +882,9 @@ pub mod arkhe_verify {
         checkpoint.slh_dsa_root_commitment = [0u8; 32];
         checkpoint.bump = ctx.bumps.checkpoint;
         checkpoint.emergency_rotation_epoch = 0;
-        checkpoint.stark_emergency_enabled = false;
+        checkpoint.emergency_verifier_program = Pubkey::default();
+        checkpoint.pending_verifier_program = Pubkey::default();
+        checkpoint.verifier_activation_slot = 0;
 
         emit!(CheckpointInitializedEvent {
             upgrade_authority: ctx.accounts.upgrade_authority.key(),
@@ -859,30 +965,60 @@ pub mod arkhe_verify {
         Ok(())
     }
 
-    /// Configura o compromisso BLAKE3 `slh_dsa_root_commitment` e a chave de ativação
-    /// da rotação emergencial via prova STARK (desabilitada por padrão até auditoria PQ-STARK).
-    pub fn configure_slh_dsa_emergency_root(
-        ctx: Context<ConfigureSlhDsaEmergencyRoot>,
-        slh_dsa_root_commitment: [u8; 32],
-        enable_stark_emergency: bool,
+    /// Propõe um programa verificador STARK externo para rotação emergencial SLH-DSA,
+    /// sujeito a timelock mínimo de 24h (`EMERGENCY_VERIFIER_TIMELOCK_SLOTS`) e restrito
+    /// exclusivamente à `upgrade_authority` BPF (`BpfLoaderUpgradeable`).
+    pub fn propose_emergency_verifier(
+        ctx: Context<ProposeEmergencyVerifier>,
+        verifier_program: Pubkey,
     ) -> Result<()> {
-        if enable_stark_emergency {
-            require!(
-                slh_dsa_root_commitment != [0u8; 32],
-                ArkheError::InvalidSlhDsaRootCommitment
-            );
-        }
-
         let slot = Clock::get()?.slot;
+        let activation_slot = validate_emergency_verifier_proposal(
+            ctx.accounts.program_data.upgrade_authority_address,
+            ctx.accounts.upgrade_authority.key(),
+            verifier_program,
+            slot,
+        )?;
+
         let checkpoint = &mut ctx.accounts.checkpoint;
-        checkpoint.slh_dsa_root_commitment = slh_dsa_root_commitment;
-        checkpoint.stark_emergency_enabled = enable_stark_emergency;
+        checkpoint.pending_verifier_program = verifier_program;
+        checkpoint.verifier_activation_slot = activation_slot;
         checkpoint.updated_at_slot = slot;
 
-        emit!(SlhDsaEmergencyRootConfiguredEvent {
-            authority: ctx.accounts.authority.key(),
-            slh_dsa_root_commitment,
-            stark_emergency_enabled: enable_stark_emergency,
+        emit!(EmergencyVerifierProposedEvent {
+            upgrade_authority: ctx.accounts.upgrade_authority.key(),
+            pending_verifier_program: verifier_program,
+            activation_slot,
+            slot,
+        });
+
+        Ok(())
+    }
+
+    /// Ativa o programa verificador STARK emergencial previamente proposto após o decurso
+    /// completo do timelock de 24h, restrito exclusivamente à `upgrade_authority` BPF.
+    pub fn activate_emergency_verifier(ctx: Context<ActivateEmergencyVerifier>) -> Result<()> {
+        let slot = Clock::get()?.slot;
+        let checkpoint = &mut ctx.accounts.checkpoint;
+        validate_emergency_verifier_activation(
+            ctx.accounts.program_data.upgrade_authority_address,
+            ctx.accounts.upgrade_authority.key(),
+            checkpoint.pending_verifier_program,
+            checkpoint.verifier_activation_slot,
+            slot,
+        )?;
+
+        let previous_verifier_program = checkpoint.emergency_verifier_program;
+        let emergency_verifier_program = checkpoint.pending_verifier_program;
+        checkpoint.emergency_verifier_program = emergency_verifier_program;
+        checkpoint.pending_verifier_program = Pubkey::default();
+        checkpoint.verifier_activation_slot = 0;
+        checkpoint.updated_at_slot = slot;
+
+        emit!(EmergencyVerifierActivatedEvent {
+            upgrade_authority: ctx.accounts.upgrade_authority.key(),
+            previous_verifier_program,
+            emergency_verifier_program,
             slot,
         });
 
@@ -899,11 +1035,14 @@ pub mod arkhe_verify {
         stark_proof: CompactStarkRotationProof,
     ) -> Result<()> {
         let checkpoint = &mut ctx.accounts.checkpoint;
+        let verifier_configured = checkpoint.emergency_verifier_program != Pubkey::default()
+            && ctx.accounts.emergency_verifier_program.key()
+                == checkpoint.emergency_verifier_program;
         validate_emergency_stark_rotation(
             checkpoint.authority,
             checkpoint.slh_dsa_root_commitment,
             checkpoint.emergency_rotation_epoch,
-            checkpoint.stark_emergency_enabled,
+            verifier_configured,
             new_authority,
             rotation_epoch,
             envelope_hash,
@@ -1343,15 +1482,45 @@ pub struct SettleRoyalty<'info> {
 }
 
 #[derive(Accounts)]
-pub struct ConfigureSlhDsaEmergencyRoot<'info> {
+pub struct ProposeEmergencyVerifier<'info> {
     #[account(
         mut,
         seeds = [MMR_ROOT_SEED],
         bump = checkpoint.bump,
-        has_one = authority @ ArkheError::UnauthorizedRootAuthority,
     )]
     pub checkpoint: Account<'info, MmrRootCheckpoint>,
-    pub authority: Signer<'info>,
+    pub upgrade_authority: Signer<'info>,
+    #[account(
+        constraint = program.programdata_address()? == Some(program_data.key())
+            @ ArkheError::InvalidProgramData
+    )]
+    pub program: Program<'info, ArkheVerify>,
+    #[account(
+        constraint = program_data.upgrade_authority_address == Some(upgrade_authority.key())
+            @ ArkheError::UnauthorizedUpgradeAuthority
+    )]
+    pub program_data: Account<'info, ProgramData>,
+}
+
+#[derive(Accounts)]
+pub struct ActivateEmergencyVerifier<'info> {
+    #[account(
+        mut,
+        seeds = [MMR_ROOT_SEED],
+        bump = checkpoint.bump,
+    )]
+    pub checkpoint: Account<'info, MmrRootCheckpoint>,
+    pub upgrade_authority: Signer<'info>,
+    #[account(
+        constraint = program.programdata_address()? == Some(program_data.key())
+            @ ArkheError::InvalidProgramData
+    )]
+    pub program: Program<'info, ArkheVerify>,
+    #[account(
+        constraint = program_data.upgrade_authority_address == Some(upgrade_authority.key())
+            @ ArkheError::UnauthorizedUpgradeAuthority
+    )]
+    pub program_data: Account<'info, ProgramData>,
 }
 
 #[derive(Accounts)]
@@ -1363,12 +1532,16 @@ pub struct EmergencyRotateAuthorityWithStark<'info> {
     )]
     pub checkpoint: Account<'info, MmrRootCheckpoint>,
     pub relayer: Signer<'info>,
+    /// CHECK: Validado fail-closed contra `checkpoint.emergency_verifier_program` (não nulo e executável) antes do `invoke` CPI.
+    pub emergency_verifier_program: UncheckedAccount<'info>,
 }
 
 /// On-chain `AKG-MMR-v2` root checkpoint with a 16-entry ring buffer of recent roots.
 ///
 /// Fase 1 (I-WG-06): inclui `slh_dsa_root_commitment` (32 bytes BLAKE3) ancorado on-chain
-/// para verificação off-chain SLH-DSA-SHA2-128s; a verificação PQ-STARK on-chain é Fase 2.
+/// para verificação off-chain SLH-DSA-SHA2-128s; a verificação PQ-STARK on-chain delega via CPI
+/// fail-closed para `emergency_verifier_program` (default zerado / desabilitado até ativação
+/// via `upgrade_authority` BPF com timelock de 24h).
 #[account]
 #[derive(InitSpace)]
 pub struct MmrRootCheckpoint {
@@ -1385,8 +1558,12 @@ pub struct MmrRootCheckpoint {
     pub bump: u8,
     /// Época monotônica de rotação emergencial SLH-DSA via STARK (proteção contra replay).
     pub emergency_rotation_epoch: u64,
-    /// Habilitação explícita da verificação STARK emergencial (falso por padrão até auditoria PQ-STARK).
-    pub stark_emergency_enabled: bool,
+    /// Programa verificador STARK externo autorizado para CPI (default `Pubkey::default()`, fail-closed).
+    pub emergency_verifier_program: Pubkey,
+    /// Programa verificador STARK externo pendente de ativação após timelock de 24h.
+    pub pending_verifier_program: Pubkey,
+    /// Slot mínimo no qual `pending_verifier_program` pode ser ativado pela `upgrade_authority` BPF.
+    pub verifier_activation_slot: u64,
 }
 
 impl MmrRootCheckpoint {
@@ -1504,10 +1681,18 @@ pub struct SlhDsaCommitmentUpdatedEvent {
 }
 
 #[event]
-pub struct SlhDsaEmergencyRootConfiguredEvent {
-    pub authority: Pubkey,
-    pub slh_dsa_root_commitment: [u8; 32],
-    pub stark_emergency_enabled: bool,
+pub struct EmergencyVerifierProposedEvent {
+    pub upgrade_authority: Pubkey,
+    pub pending_verifier_program: Pubkey,
+    pub activation_slot: u64,
+    pub slot: u64,
+}
+
+#[event]
+pub struct EmergencyVerifierActivatedEvent {
+    pub upgrade_authority: Pubkey,
+    pub previous_verifier_program: Pubkey,
+    pub emergency_verifier_program: Pubkey,
     pub slot: u64,
 }
 
@@ -1598,6 +1783,12 @@ pub enum ArkheError {
         "Prova STARK compacta de rotação emergencial SLH-DSA inválida ou excede limite de tamanho."
     )]
     InvalidStarkRotationProof,
+    #[msg("Programa verificador STARK emergencial inválido (nulo, System Program ou próprio programa).")]
+    InvalidEmergencyVerifierProgram,
+    #[msg("Nenhum programa verificador STARK emergencial pendente para ativação.")]
+    NoPendingEmergencyVerifier,
+    #[msg("Timelock mínimo de 24h em slots para ativação do verificador STARK ainda não expirou.")]
+    EmergencyVerifierTimelockNotElapsed,
 }
 
 #[cfg(test)]
@@ -1648,8 +1839,9 @@ mod tests {
         );
         // 32 (authority) + 32 (pending_authority) + 32 (root) + 8 (leaf_count)
         // + 8 (updated_at_slot) + 16*32 (root_history) + 1 + 1 + 32 (slh_dsa_root_commitment)
-        // + 1 (bump) + 8 (emergency_rotation_epoch) + 1 (stark_emergency_enabled)
-        assert_eq!(MmrRootCheckpoint::INIT_SPACE, 668);
+        // + 1 (bump) + 8 (emergency_rotation_epoch) + 32 (emergency_verifier_program)
+        // + 32 (pending_verifier_program) + 8 (verifier_activation_slot)
+        assert_eq!(MmrRootCheckpoint::INIT_SPACE, 739);
         // 32 (authority) + 32 (record_hash) + (4 + 200) (metadata_uri) + 8 (anchored_at_slot) + 1 (bump)
         assert_eq!(Work::INIT_SPACE, 277);
         // 32 (settlement_id) + 32 (record_hash) + 32 (payer) + 32 (recipient) + 8 (amount) + 8 (settled_at_slot) + 1 (bump)
@@ -1670,7 +1862,9 @@ mod tests {
             slh_dsa_root_commitment: [0xabu8; 32],
             bump,
             emergency_rotation_epoch: 1,
-            stark_emergency_enabled: false,
+            emergency_verifier_program: Pubkey::default(),
+            pending_verifier_program: Pubkey::default(),
+            verifier_activation_slot: 0,
         };
         checkpoint.record_root([0x42u8; 32], 7, 123_456);
         let mut buf = Vec::new();
@@ -1690,7 +1884,9 @@ mod tests {
         assert_eq!(decoded.slh_dsa_root_commitment, [0xabu8; 32]);
         assert_eq!(decoded.bump, bump);
         assert_eq!(decoded.emergency_rotation_epoch, 1);
-        assert!(!decoded.stark_emergency_enabled);
+        assert_eq!(decoded.emergency_verifier_program, Pubkey::default());
+        assert_eq!(decoded.pending_verifier_program, Pubkey::default());
+        assert_eq!(decoded.verifier_activation_slot, 0);
 
         let settlement_id = [0x99u8; 32];
         let (receipt_pda, receipt_bump) =
@@ -2475,7 +2671,9 @@ mod tests {
             slh_dsa_root_commitment: [0u8; 32],
             bump,
             emergency_rotation_epoch: 0,
-            stark_emergency_enabled: false,
+            emergency_verifier_program: Pubkey::default(),
+            pending_verifier_program: Pubkey::default(),
+            verifier_activation_slot: 0,
         };
         checkpoint.slh_dsa_root_commitment = commitment_v1;
         let mut buf = Vec::new();
@@ -2500,7 +2698,9 @@ mod tests {
             slh_dsa_root_commitment: [0u8; 32],
             bump: 255,
             emergency_rotation_epoch: 0,
-            stark_emergency_enabled: false,
+            emergency_verifier_program: Pubkey::default(),
+            pending_verifier_program: Pubkey::default(),
+            verifier_activation_slot: 0,
         };
 
         assert!(!checkpoint.contains_root(&[0u8; 32]));

@@ -339,7 +339,7 @@
       ]
     },
     {
-      "name": "configureSlhDsaEmergencyRoot",
+      "name": "proposeEmergencyVerifier",
       "accounts": [
         {
           "name": "checkpoint",
@@ -347,23 +347,53 @@
           "isSigner": false
         },
         {
-          "name": "authority",
+          "name": "upgradeAuthority",
           "isMut": false,
           "isSigner": true
+        },
+        {
+          "name": "program",
+          "isMut": false,
+          "isSigner": false
+        },
+        {
+          "name": "programData",
+          "isMut": false,
+          "isSigner": false
         }
       ],
       "args": [
         {
-          "name": "slhDsaRootCommitment",
-          "type": {
-            "array": ["u8", 32]
-          }
-        },
-        {
-          "name": "enableStarkEmergency",
-          "type": "bool"
+          "name": "verifierProgram",
+          "type": "publicKey"
         }
       ]
+    },
+    {
+      "name": "activateEmergencyVerifier",
+      "accounts": [
+        {
+          "name": "checkpoint",
+          "isMut": true,
+          "isSigner": false
+        },
+        {
+          "name": "upgradeAuthority",
+          "isMut": false,
+          "isSigner": true
+        },
+        {
+          "name": "program",
+          "isMut": false,
+          "isSigner": false
+        },
+        {
+          "name": "programData",
+          "isMut": false,
+          "isSigner": false
+        }
+      ],
+      "args": []
     },
     {
       "name": "emergencyRotateAuthorityWithStark",
@@ -377,6 +407,11 @@
           "name": "relayer",
           "isMut": false,
           "isSigner": true
+        },
+        {
+          "name": "emergencyVerifierProgram",
+          "isMut": false,
+          "isSigner": false
         }
       ],
       "args": [
@@ -465,8 +500,16 @@
             "type": "u64"
           },
           {
-            "name": "starkEmergencyEnabled",
-            "type": "bool"
+            "name": "emergencyVerifierProgram",
+            "type": "publicKey"
+          },
+          {
+            "name": "pendingVerifierProgram",
+            "type": "publicKey"
+          },
+          {
+            "name": "verifierActivationSlot",
+            "type": "u64"
           }
         ]
       }
@@ -836,23 +879,46 @@
       ]
     },
     {
-      "name": "SlhDsaEmergencyRootConfiguredEvent",
+      "name": "EmergencyVerifierProposedEvent",
       "fields": [
         {
-          "name": "authority",
+          "name": "upgradeAuthority",
           "type": "publicKey",
           "index": false
         },
         {
-          "name": "slhDsaRootCommitment",
-          "type": {
-            "array": ["u8", 32]
-          },
+          "name": "pendingVerifierProgram",
+          "type": "publicKey",
           "index": false
         },
         {
-          "name": "starkEmergencyEnabled",
-          "type": "bool",
+          "name": "activationSlot",
+          "type": "u64",
+          "index": false
+        },
+        {
+          "name": "slot",
+          "type": "u64",
+          "index": false
+        }
+      ]
+    },
+    {
+      "name": "EmergencyVerifierActivatedEvent",
+      "fields": [
+        {
+          "name": "upgradeAuthority",
+          "type": "publicKey",
+          "index": false
+        },
+        {
+          "name": "previousVerifierProgram",
+          "type": "publicKey",
+          "index": false
+        },
+        {
+          "name": "emergencyVerifierProgram",
+          "type": "publicKey",
           "index": false
         },
         {
@@ -1089,6 +1155,21 @@
       "code": 6035,
       "name": "InvalidStarkRotationProof",
       "msg": "Prova STARK compacta de rotação emergencial SLH-DSA inválida ou excede limite de tamanho."
+    },
+    {
+      "code": 6036,
+      "name": "InvalidEmergencyVerifierProgram",
+      "msg": "Programa verificador STARK emergencial inválido (nulo, System Program ou próprio programa)."
+    },
+    {
+      "code": 6037,
+      "name": "NoPendingEmergencyVerifier",
+      "msg": "Nenhum programa verificador STARK emergencial pendente para ativação."
+    },
+    {
+      "code": 6038,
+      "name": "EmergencyVerifierTimelockNotElapsed",
+      "msg": "Timelock mínimo de 24h em slots para ativação do verificador STARK ainda não expirou."
     }
   ]
 }
