@@ -1,9 +1,9 @@
 use crate::error::CctpError;
 use crate::relayer::SolanaSettlementPort;
-use crate::types::CctpBurnEvent;
+use crate::types::{parse_cctp_nonce_bytes32, CctpBurnEvent};
 use async_trait::async_trait;
 use base64::Engine as _;
-use ed25519_dalek::{Signer, SigningKey};
+use ed25519_dalek::{Signer, SigningKey, VerifyingKey};
 use reqwest::Client;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -17,6 +17,18 @@ pub const DEFAULT_SOLANA_CCTP_V2_MESSAGE_TRANSMITTER_PROGRAM: &str =
 /// Circle CCTP V2 Solana TokenMessengerMinterV2 program ID (mainnet & devnet).
 pub const DEFAULT_SOLANA_CCTP_V2_TOKEN_MESSENGER_MINTER_PROGRAM: &str =
     "CCTPV2vPZJS2u2BBsUoscuikbYjnpFmbFsvVuJdgUMQe";
+
+/// Native Solana System Program ID.
+pub const SOLANA_SYSTEM_PROGRAM_ID: [u8; 32] = [0u8; 32];
+
+/// SPL Token Program ID (`TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA`).
+pub const SPL_TOKEN_PROGRAM_ID_STR: &str = "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA";
+
+/// SPL Associated Token Account Program ID (`ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL`).
+pub const ASSOCIATED_TOKEN_PROGRAM_ID_STR: &str = "ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL";
+
+/// Solana Versioned Transaction v0 message prefix byte (`0x80 | 0`).
+pub const SOLANA_V0_MESSAGE_PREFIX: u8 = 0x80;
 
 /// Maximum serialized Solana transaction packet size (IPv6 MTU minus headers).
 pub const SOLANA_TX_PACKET_LIMIT_BYTES: usize = 1232;
@@ -252,17 +264,15 @@ impl SolanaSettlementPort for SolanaRpcSettlementPort {
         let signing_key = SigningKey::from_bytes(&self.config.payer_secret_key);
 
         let payer_pubkey = signing_key.verifying_key().to_bytes();
-        let placeholder_accounts = vec![SolanaAccountMeta {
-            pubkey: payer_pubkey,
-            is_signer: true,
-            is_writable: true,
-        }];
-        let tx_bytes = build_signed_legacy_transaction(
+        let accounts =
+            derive_cctp_v2_receive_message_accounts(payer_pubkey, &self.config, event)?;
+        let tx_bytes = build_signed_v0_transaction(
             &signing_key,
             self.config.message_transmitter_program_id,
-            &placeholder_accounts,
+            &accounts,
             &instruction_data,
             recent_blockhash,
+            &self.config.address_lookup_tables,
         )?;
 
         let tx_b64 = base64::engine::general_purpose::STANDARD.encode(&tx_bytes);
@@ -477,4 +487,464 @@ fn encode_short_u16(len: usize, out: &mut Vec<u8>) -> Result<(), CctpError> {
         out.push(elem);
     }
     Ok(())
+}
+
+/// Pure-Rust Solana `Pubkey::find_program_address` implementation using SHA-256 and
+/// Ed25519 off-curve verification via `ed25519_dalek::VerifyingKey::from_bytes`.
+pub fn find_program_address(
+    seeds: &[&[u8]],
+    program_id: &[u8; 32],
+) -> Result<([u8; 32], u8), CctpError> {
+    for bump in (0u8..=255u8).rev() {
+        let mut hasher = Sha256::new();
+        for seed in seeds {
+            hasher.update(seed);
+        }
+        hasher.update([bump]);
+        hasher.update(program_id);
+        hasher.update(b"ProgramDerivedAddress");
+        let digest = hasher.finalize();
+        let mut candidate = [0u8; 32];
+        candidate.copy_from_slice(&digest);
+        // Valid Solana PDAs must NOT lie on the Ed25519 curve.
+        if VerifyingKey::from_bytes(&candidate).is_err() {
+            return Ok((candidate, bump));
+        }
+    }
+    Err(CctpError::SolanaDispatch(
+        "failed to derive off-curve Solana PDA".into(),
+    ))
+}
+
+/// Dynamically derives the ordered Circle CCTP V2 Solana `receive_message` account list
+/// (`used_nonce`, `remote_token_messenger`, `token_pair`, recipient ATA, and program PDAs)
+/// for a specific `CctpBurnEvent`.
+pub fn derive_cctp_v2_receive_message_accounts(
+    payer: [u8; 32],
+    config: &SolanaRpcSettlementConfig,
+    event: &CctpBurnEvent,
+) -> Result<Vec<SolanaAccountMeta>, CctpError> {
+    let mt_pid = config.message_transmitter_program_id;
+    let tm_pid = config.token_messenger_minter_program_id;
+    let spl_token_pid = decode_pubkey_32(SPL_TOKEN_PROGRAM_ID_STR)?;
+    let ata_pid = decode_pubkey_32(ASSOCIATED_TOKEN_PROGRAM_ID_STR)?;
+
+    let nonce_bytes = parse_cctp_nonce_bytes32(&event.cctp_nonce)?;
+    let mint_recipient = decode_pubkey_32(&event.mint_recipient)?;
+    let source_domain_str = event.source_domain.to_string();
+
+    // Extract burnToken (bytes 152..184 of CCTP V2 BurnMessage) when full message bytes are present.
+    let burn_token_bytes32: [u8; 32] = if event.message_bytes.len() >= 184 {
+        event.message_bytes[152..184]
+            .try_into()
+            .unwrap_or(config.usdc_mint)
+    } else {
+        config.usdc_mint
+    };
+
+    let (message_transmitter_pda, _) = find_program_address(&[b"message_transmitter"], &mt_pid)?;
+    let (used_nonce_pda, _) = find_program_address(&[b"used_nonce", &nonce_bytes], &mt_pid)?;
+    let (authority_pda, _) =
+        find_program_address(&[b"message_transmitter_authority", &tm_pid], &mt_pid)?;
+    let (mt_event_authority, _) = find_program_address(&[b"__event_authority"], &mt_pid)?;
+
+    let (token_messenger_pda, _) = find_program_address(&[b"token_messenger"], &tm_pid)?;
+    let (remote_token_messenger_pda, _) = find_program_address(
+        &[b"remote_token_messenger", source_domain_str.as_bytes()],
+        &tm_pid,
+    )?;
+    let (token_minter_pda, _) = find_program_address(&[b"token_minter"], &tm_pid)?;
+    let (local_token_pda, _) = find_program_address(&[b"local_token", &config.usdc_mint], &tm_pid)?;
+    let (token_pair_pda, _) = find_program_address(
+        &[
+            b"token_pair",
+            source_domain_str.as_bytes(),
+            &burn_token_bytes32,
+        ],
+        &tm_pid,
+    )?;
+    let (custody_token_account, _) =
+        find_program_address(&[b"custody", &config.usdc_mint], &tm_pid)?;
+    let (tm_event_authority, _) = find_program_address(&[b"__event_authority"], &tm_pid)?;
+    let (recipient_ata, _) =
+        find_program_address(&[&mint_recipient, &spl_token_pid, &config.usdc_mint], &ata_pid)?;
+
+    Ok(vec![
+        // MessageTransmitterV2 accounts
+        SolanaAccountMeta {
+            pubkey: payer,
+            is_signer: true,
+            is_writable: true,
+        },
+        SolanaAccountMeta {
+            pubkey: payer, // caller
+            is_signer: true,
+            is_writable: false,
+        },
+        SolanaAccountMeta {
+            pubkey: authority_pda,
+            is_signer: false,
+            is_writable: false,
+        },
+        SolanaAccountMeta {
+            pubkey: message_transmitter_pda,
+            is_signer: false,
+            is_writable: false,
+        },
+        SolanaAccountMeta {
+            pubkey: used_nonce_pda,
+            is_signer: false,
+            is_writable: true,
+        },
+        SolanaAccountMeta {
+            pubkey: tm_pid, // receiver (TokenMessengerMinterV2)
+            is_signer: false,
+            is_writable: false,
+        },
+        SolanaAccountMeta {
+            pubkey: SOLANA_SYSTEM_PROGRAM_ID,
+            is_signer: false,
+            is_writable: false,
+        },
+        SolanaAccountMeta {
+            pubkey: mt_event_authority,
+            is_signer: false,
+            is_writable: false,
+        },
+        SolanaAccountMeta {
+            pubkey: mt_pid,
+            is_signer: false,
+            is_writable: false,
+        },
+        // TokenMessengerMinterV2 remaining accounts for handle_receive_finalized_message
+        SolanaAccountMeta {
+            pubkey: token_messenger_pda,
+            is_signer: false,
+            is_writable: false,
+        },
+        SolanaAccountMeta {
+            pubkey: remote_token_messenger_pda,
+            is_signer: false,
+            is_writable: false,
+        },
+        SolanaAccountMeta {
+            pubkey: token_minter_pda,
+            is_signer: false,
+            is_writable: false,
+        },
+        SolanaAccountMeta {
+            pubkey: local_token_pda,
+            is_signer: false,
+            is_writable: true,
+        },
+        SolanaAccountMeta {
+            pubkey: token_pair_pda,
+            is_signer: false,
+            is_writable: false,
+        },
+        SolanaAccountMeta {
+            pubkey: recipient_ata,
+            is_signer: false,
+            is_writable: true,
+        },
+        SolanaAccountMeta {
+            pubkey: custody_token_account,
+            is_signer: false,
+            is_writable: true,
+        },
+        SolanaAccountMeta {
+            pubkey: spl_token_pid,
+            is_signer: false,
+            is_writable: false,
+        },
+        SolanaAccountMeta {
+            pubkey: tm_event_authority,
+            is_signer: false,
+            is_writable: false,
+        },
+    ])
+}
+
+/// Compiles and Ed25519-signs a single-instruction Solana Versioned Transaction v0 with
+/// Address Lookup Table (ALT) compression in pure safe Rust, enforcing the 1232-byte MTU limit.
+pub fn build_signed_v0_transaction(
+    payer_key: &SigningKey,
+    program_id: [u8; 32],
+    instruction_accounts: &[SolanaAccountMeta],
+    instruction_data: &[u8],
+    recent_blockhash: [u8; 32],
+    lookup_tables: &[AddressLookupTableAccount],
+) -> Result<Vec<u8>, CctpError> {
+    let payer_pubkey = payer_key.verifying_key().to_bytes();
+
+    // Merge privileges across payer, instruction accounts, and program ID.
+    let mut privilege_map: HashMap<[u8; 32], (bool, bool)> = HashMap::new();
+    privilege_map.insert(payer_pubkey, (true, true));
+    for acc in instruction_accounts {
+        let entry = privilege_map.entry(acc.pubkey).or_insert((false, false));
+        entry.0 |= acc.is_signer;
+        entry.1 |= acc.is_writable;
+    }
+    privilege_map.entry(program_id).or_insert((false, false));
+
+    // Partition non-signer, non-program accounts into ALT lookups vs static keys.
+    let mut alt_resolved: HashMap<[u8; 32], (usize, u8, bool)> = HashMap::new();
+    for (&pubkey, &(is_signer, is_writable)) in &privilege_map {
+        if is_signer || pubkey == program_id {
+            continue;
+        }
+        'table_search: for (table_idx, table) in lookup_tables.iter().enumerate() {
+            if let Some(pos) = table.addresses.iter().position(|a| a == &pubkey) {
+                if let Ok(pos_u8) = u8::try_from(pos) {
+                    alt_resolved.insert(pubkey, (table_idx, pos_u8, is_writable));
+                    break 'table_search;
+                }
+            }
+        }
+    }
+
+    let mut writable_signers = vec![payer_pubkey];
+    let mut readonly_signers = Vec::new();
+    let mut static_writable_non_signers = Vec::new();
+    let mut static_readonly_non_signers = Vec::new();
+
+    for (&pubkey, &(is_signer, is_writable)) in &privilege_map {
+        if pubkey == payer_pubkey || alt_resolved.contains_key(&pubkey) {
+            continue;
+        }
+        match (is_signer, is_writable) {
+            (true, true) => writable_signers.push(pubkey),
+            (true, false) => readonly_signers.push(pubkey),
+            (false, true) => static_writable_non_signers.push(pubkey),
+            (false, false) => static_readonly_non_signers.push(pubkey),
+        }
+    }
+
+    writable_signers[1..].sort_unstable();
+    readonly_signers.sort_unstable();
+    static_writable_non_signers.sort_unstable();
+    static_readonly_non_signers.sort_unstable();
+
+    let num_required_signatures = u8::try_from(writable_signers.len() + readonly_signers.len())
+        .map_err(|_| CctpError::SolanaDispatch("too many transaction signers".into()))?;
+    if num_required_signatures != 1 {
+        return Err(CctpError::SolanaDispatch(format!(
+            "SolanaRpcSettlementPort supports single-signer relayer transactions, got {num_required_signatures} signers"
+        )));
+    }
+    let num_readonly_signed = u8::try_from(readonly_signers.len())
+        .map_err(|_| CctpError::SolanaDispatch("too many readonly signers".into()))?;
+    let num_readonly_unsigned = u8::try_from(static_readonly_non_signers.len())
+        .map_err(|_| CctpError::SolanaDispatch("too many readonly unsigned accounts".into()))?;
+
+    let mut static_keys = Vec::with_capacity(
+        writable_signers.len()
+            + readonly_signers.len()
+            + static_writable_non_signers.len()
+            + static_readonly_non_signers.len(),
+    );
+    static_keys.extend(writable_signers);
+    static_keys.extend(readonly_signers);
+    static_keys.extend(static_writable_non_signers);
+    static_keys.extend(static_readonly_non_signers);
+
+    // Build ALT lookup descriptors (per table: writable indexes then readonly indexes).
+    let mut compiled_lookups: Vec<([u8; 32], Vec<u8>, Vec<u8>)> = Vec::new();
+    let mut alt_writable_keys: Vec<[u8; 32]> = Vec::new();
+    let mut alt_readonly_keys: Vec<[u8; 32]> = Vec::new();
+
+    for (table_idx, table) in lookup_tables.iter().enumerate() {
+        let mut w_pairs: Vec<(u8, [u8; 32])> = Vec::new();
+        let mut r_pairs: Vec<(u8, [u8; 32])> = Vec::new();
+        for (&pubkey, &(t_idx, addr_idx, is_writable)) in &alt_resolved {
+            if t_idx == table_idx {
+                if is_writable {
+                    w_pairs.push((addr_idx, pubkey));
+                } else {
+                    r_pairs.push((addr_idx, pubkey));
+                }
+            }
+        }
+        w_pairs.sort_unstable_by_key(|&(idx, _)| idx);
+        r_pairs.sort_unstable_by_key(|&(idx, _)| idx);
+        if !w_pairs.is_empty() || !r_pairs.is_empty() {
+            let w_idxs: Vec<u8> = w_pairs.iter().map(|&(i, _)| i).collect();
+            let r_idxs: Vec<u8> = r_pairs.iter().map(|&(i, _)| i).collect();
+            alt_writable_keys.extend(w_pairs.iter().map(|&(_, pk)| pk));
+            alt_readonly_keys.extend(r_pairs.iter().map(|&(_, pk)| pk));
+            compiled_lookups.push((table.key, w_idxs, r_idxs));
+        }
+    }
+
+    // Complete v0 account index map: static_keys ++ alt_writable_keys ++ alt_readonly_keys.
+    let mut key_index: HashMap<[u8; 32], u8> = HashMap::new();
+    for (idx, &key) in static_keys
+        .iter()
+        .chain(alt_writable_keys.iter())
+        .chain(alt_readonly_keys.iter())
+        .enumerate()
+    {
+        let idx_u8 = u8::try_from(idx)
+            .map_err(|_| CctpError::SolanaDispatch("too many transaction accounts".into()))?;
+        key_index.insert(key, idx_u8);
+    }
+
+    let program_id_index = *key_index
+        .get(&program_id)
+        .ok_or_else(|| CctpError::SolanaDispatch("program_id missing from account keys".into()))?;
+
+    let mut compiled_account_indices = Vec::with_capacity(instruction_accounts.len());
+    for acc in instruction_accounts {
+        let idx = *key_index
+            .get(&acc.pubkey)
+            .ok_or_else(|| CctpError::SolanaDispatch("instruction account missing".into()))?;
+        compiled_account_indices.push(idx);
+    }
+
+    // Serialize Versioned Message v0
+    let mut message = Vec::new();
+    message.push(SOLANA_V0_MESSAGE_PREFIX);
+    message.push(num_required_signatures);
+    message.push(num_readonly_signed);
+    message.push(num_readonly_unsigned);
+    encode_short_u16(static_keys.len(), &mut message)?;
+    for key in &static_keys {
+        message.extend_from_slice(key);
+    }
+    message.extend_from_slice(&recent_blockhash);
+    // 1 compiled instruction
+    encode_short_u16(1, &mut message)?;
+    message.push(program_id_index);
+    encode_short_u16(compiled_account_indices.len(), &mut message)?;
+    message.extend_from_slice(&compiled_account_indices);
+    encode_short_u16(instruction_data.len(), &mut message)?;
+    message.extend_from_slice(instruction_data);
+    // Address table lookups
+    encode_short_u16(compiled_lookups.len(), &mut message)?;
+    for (table_key, writable_idxs, readonly_idxs) in &compiled_lookups {
+        message.extend_from_slice(table_key);
+        encode_short_u16(writable_idxs.len(), &mut message)?;
+        message.extend_from_slice(writable_idxs);
+        encode_short_u16(readonly_idxs.len(), &mut message)?;
+        message.extend_from_slice(readonly_idxs);
+    }
+
+    let serialized_tx_len = 1 + 64 + message.len();
+    if serialized_tx_len > SOLANA_TX_PACKET_LIMIT_BYTES {
+        return Err(CctpError::SolanaDispatch(format!(
+            "serialized Solana v0 transaction size {serialized_tx_len} exceeds {SOLANA_TX_PACKET_LIMIT_BYTES}-byte packet limit"
+        )));
+    }
+
+    let signature = payer_key.sign(&message);
+    let mut tx = Vec::with_capacity(serialized_tx_len);
+    encode_short_u16(1, &mut tx)?;
+    tx.extend_from_slice(&signature.to_bytes());
+    tx.extend_from_slice(&message);
+    Ok(tx)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::types::CctpDomain;
+    use ed25519_dalek::{Signature, Verifier as _};
+
+    #[test]
+    fn cctp_v2_v0_alt_tx_fits_1232_bytes_with_hook_data() {
+        let mt_pid = decode_pubkey_32(DEFAULT_SOLANA_CCTP_V2_MESSAGE_TRANSMITTER_PROGRAM).unwrap();
+        let tm_pid =
+            decode_pubkey_32(DEFAULT_SOLANA_CCTP_V2_TOKEN_MESSENGER_MINTER_PROGRAM).unwrap();
+        let usdc_mint = decode_pubkey_32("EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v").unwrap();
+        let payer_secret = [0x42u8; 32];
+        let payer_key = SigningKey::from_bytes(&payer_secret);
+        let payer_pubkey = payer_key.verifying_key().to_bytes();
+
+        // Construct a realistic CCTP V2 BurnMessage with 128-byte Arkhe hookData (504 bytes total)
+        // plus a realistic 130-byte Circle Iris attestation (2 guardian signatures).
+        let mut cctp_v2_message = vec![0u8; 148 + 228 + 128];
+        cctp_v2_message[0..4].copy_from_slice(&1u32.to_be_bytes());
+        cctp_v2_message[148..152].copy_from_slice(&1u32.to_be_bytes());
+        cctp_v2_message[152..184].copy_from_slice(&[0xaa; 32]); // burnToken
+        let attestation = vec![0xbb; 130];
+
+        let event = CctpBurnEvent {
+            work_id: "work-cctp-v2-alt".into(),
+            provenance_hash: "ab".repeat(32),
+            source_domain: CctpDomain::Ethereum.id(),
+            destination_domain: CctpDomain::Solana.id(),
+            cctp_nonce: format!("0x{}", "11".repeat(32)),
+            source_tx_hash: format!("0x{}", "22".repeat(32)),
+            amount_minor_units: 2_500_000,
+            mint_recipient: bs58::encode([0x55u8; 32]).into_string(),
+            message_bytes: cctp_v2_message,
+            message_hash: format!("0x{}", "33".repeat(32)),
+        };
+
+        let mut cfg = SolanaRpcSettlementConfig {
+            rpc_url: "http://127.0.0.1:8899".into(),
+            message_transmitter_program_id: mt_pid,
+            token_messenger_minter_program_id: tm_pid,
+            usdc_mint,
+            payer_secret_key: payer_secret,
+            address_lookup_tables: Vec::new(),
+            commitment: "confirmed".into(),
+            request_timeout: Duration::from_secs(5),
+            confirm_timeout: Duration::from_secs(5),
+            poll_interval: Duration::from_millis(50),
+        };
+
+        let accounts =
+            derive_cctp_v2_receive_message_accounts(payer_pubkey, &cfg, &event).unwrap();
+        assert!(
+            accounts.len() >= 15,
+            "CCTP V2 receive_message must dynamically derive full PDA + ATA set"
+        );
+
+        let ix_data = encode_receive_message_instruction(&event.message_bytes, &attestation)
+            .expect("encode receive_message");
+        let blockhash = [0x99u8; 32];
+
+        // Without an ALT, a legacy transaction with all CCTP V2 accounts + hookData exceeds 1232 bytes.
+        let legacy_err =
+            build_signed_legacy_transaction(&payer_key, mt_pid, &accounts, &ix_data, blockhash)
+                .expect_err("legacy tx with full CCTP V2 accounts + hookData must exceed 1232 B");
+        assert!(legacy_err.to_string().contains("1232"));
+
+        // Populate an ALT containing the reusable CCTP V2 static/PDA accounts.
+        let alt_addresses: Vec<[u8; 32]> = accounts
+            .iter()
+            .filter(|a| !a.is_signer && a.pubkey != mt_pid)
+            .map(|a| a.pubkey)
+            .collect();
+        cfg.address_lookup_tables = vec![AddressLookupTableAccount {
+            key: [0x77u8; 32],
+            addresses: alt_addresses,
+        }];
+
+        let v0_tx = build_signed_v0_transaction(
+            &payer_key,
+            mt_pid,
+            &accounts,
+            &ix_data,
+            blockhash,
+            &cfg.address_lookup_tables,
+        )
+        .expect("CCTP V2 v0/ALT tx must fit within 1232 bytes");
+
+        assert!(
+            v0_tx.len() <= SOLANA_TX_PACKET_LIMIT_BYTES,
+            "v0/ALT tx length {} must be <= {SOLANA_TX_PACKET_LIMIT_BYTES}",
+            v0_tx.len()
+        );
+        // Byte 0: 1 signature; bytes 1..65: Ed25519 signature; byte 65: 0x80 v0 message prefix.
+        assert_eq!(v0_tx[0], 1);
+        assert_eq!(v0_tx[65], SOLANA_V0_MESSAGE_PREFIX);
+
+        let sig = Signature::from_bytes(v0_tx[1..65].try_into().unwrap());
+        payer_key
+            .verifying_key()
+            .verify(&v0_tx[65..], &sig)
+            .expect("v0 transaction Ed25519 signature must verify");
+    }
 }
