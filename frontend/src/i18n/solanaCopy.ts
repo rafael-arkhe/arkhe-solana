@@ -152,11 +152,15 @@ export const SOLANA_APP_CATALOG = {
   'wormgraph.verifyUseCheckpointRoot': 'Usar raiz do checkpoint ativo',
   'wormgraph.verifyProofLabel': 'Prova de Inclusão (JSON obrigatório)',
   'wormgraph.verifyProofLoadFileButton': 'Carregar arquivo .json',
+  'wormgraph.verifyProofFileLoadedStatus':
+    'Arquivo de prova {fileName} carregado. Pronto para verificação local.',
   'wormgraph.verifyProofFileReadError':
     'Não foi possível ler o arquivo de prova .json selecionado.',
   'wormgraph.verifyProofFileEmptyError': 'O arquivo de prova .json selecionado está vazio.',
   'wormgraph.demoSampleButton': 'Carregar prova de exemplo',
   'wormgraph.demoSampleLoading': 'Gerando exemplo...',
+  'wormgraph.demoSampleLoadedStatus':
+    'Prova de exemplo AKG-MMR-v2 carregada localmente. Pronta para verificação.',
   'wormgraph.demoSampleError': 'Não foi possível gerar a prova de exemplo AKG-MMR-v2 localmente.',
   'wormgraph.demoSampleNoWorksError':
     'Nenhuma obra disponível no Modo Demo Offline para gerar a prova de exemplo.',
