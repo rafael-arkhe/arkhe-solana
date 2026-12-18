@@ -1,5 +1,6 @@
 use crate::error::WormholeNttError;
 use async_trait::async_trait;
+use base64::Engine as _;
 use reqwest::Client;
 use serde::Deserialize;
 
@@ -74,11 +75,52 @@ impl VaaProvider for WormholescanClient {
             .await
             .map_err(|e| WormholeNttError::Transport(e.to_string()))?;
 
-        let raw_hex = body.vaa_bytes.ok_or_else(|| {
+        let raw_b64 = body.vaa_bytes.ok_or_else(|| {
             WormholeNttError::MalformedVaa("Wormholescan response missing vaaBytes".into())
         })?;
 
-        hex::decode(raw_hex.trim_start_matches("0x"))
-            .map_err(|e| WormholeNttError::MalformedVaa(format!("invalid vaaBytes hex: {e}")))
+        base64::engine::general_purpose::STANDARD
+            .decode(raw_b64.trim())
+            .map_err(|e| WormholeNttError::MalformedVaa(format!("invalid vaaBytes base64: {e}")))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::{routing::get, Json, Router};
+    use serde_json::json;
+    use tokio::net::TcpListener;
+
+    #[tokio::test]
+    async fn wormholescan_decodes_base64_vaa_bytes() {
+        let expected_vaa: Vec<u8> = vec![
+            0x01, 0x00, 0x00, 0x00, 0x04, 0x01, 0xfe, 0xed, 0xbe, 0xef, 0x7f, 0x80, 0xff, 0x00,
+        ];
+        let encoded_b64 = base64::engine::general_purpose::STANDARD.encode(&expected_vaa);
+        assert!(
+            hex::decode(&encoded_b64).is_err(),
+            "test fixture must be non-hex base64"
+        );
+
+        let b64_resp = encoded_b64.clone();
+        let app = Router::new().route(
+            "/api/v1/vaas/2/4444/42",
+            get(move || {
+                let vaa_bytes = b64_resp.clone();
+                async move { Json(json!({ "vaaBytes": vaa_bytes })) }
+            }),
+        );
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            axum::serve(listener, app).await.unwrap();
+        });
+
+        let client = WormholescanClient::new(format!("http://{addr}")).unwrap();
+        let decoded = client.fetch_vaa(2, "0x4444", 42).await.unwrap();
+        assert_eq!(decoded, expected_vaa);
+
+        server.abort();
     }
 }

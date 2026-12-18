@@ -587,21 +587,22 @@ async fn solana_rpc_ntt_port_submits_signed_tx_and_confirms() {
                         vk.verify(msg_bytes, &sig).expect(
                             "submitted Solana transaction must carry valid Ed25519 signature",
                         );
+                        assert_eq!(msg_bytes[0], 0x80, "expected Versioned Transaction v0 prefix");
                         assert!(
                             raw.len() <= SOLANA_TX_PACKET_LIMIT_BYTES,
                             "submitted NTT transaction must fit within 1232-byte packet limit"
                         );
-                        let disc = receive_wormhole_message_discriminator();
+                        let step = submitted_srv.fetch_add(1, Ordering::SeqCst);
+                        let expected_disc = match step {
+                            0 => receive_wormhole_message_discriminator(),
+                            1 => wormhole_ntt::redeem_discriminator(),
+                            2 => wormhole_ntt::release_inbound_mint_discriminator(),
+                            other => panic!("unexpected extra NTT transaction step {other}"),
+                        };
                         assert!(
-                            msg_bytes.windows(disc.len()).any(|w| w == disc),
-                            "transaction must carry canonical global:receive_wormhole_message discriminator"
+                            msg_bytes.windows(expected_disc.len()).any(|w| w == expected_disc),
+                            "step {step} transaction must carry canonical Anchor discriminator"
                         );
-                        let posted_vaa_bytes = [0x68u8; 32];
-                        assert!(
-                            msg_bytes.windows(32).any(|w| w == posted_vaa_bytes),
-                            "transaction must include the on-chain PostedVaa account"
-                        );
-                        submitted_srv.fetch_add(1, Ordering::SeqCst);
                         let sig_b58 = bs58::encode(sig_bytes).into_string();
                         Json(json!({
                             "jsonrpc": "2.0",
@@ -680,8 +681,8 @@ async fn solana_rpc_ntt_port_submits_signed_tx_and_confirms() {
 
     assert!(!sig.is_empty());
     assert_eq!(bs58::decode(&sig).into_vec().unwrap().len(), 64);
-    assert_eq!(submitted_tx_count.load(Ordering::SeqCst), 1);
-    assert!(poll_count.load(Ordering::SeqCst) >= 2);
+    assert_eq!(submitted_tx_count.load(Ordering::SeqCst), 3);
+    assert!(poll_count.load(Ordering::SeqCst) >= 4);
 
     server.abort();
 }

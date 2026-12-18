@@ -1,6 +1,11 @@
 use crate::error::WormholeNttError;
-use crate::types::{deterministic_ntt_nonce, NttMode, NttSettlementReceipt, VerifiedVaa};
-use crate::vaa::{normalize_bytes32_id, parse_and_verify_vaa_async, GuardianSetProvider};
+use crate::types::{
+    deterministic_ntt_nonce, NttMode, NttSettlementReceipt, VerifiedVaa, WormholeChainId,
+};
+use crate::vaa::{
+    find_program_address, normalize_bytes32_id, parse_and_verify_vaa_async,
+    validate_destination_ntt_manager, GuardianSetProvider,
+};
 use async_trait::async_trait;
 use base64::Engine as _;
 use chrono::{DateTime, Utc};
@@ -35,22 +40,153 @@ pub trait VaaReplayStore: Send + Sync {
 /// Canonical Solana legacy transaction packet size limit (MTU-safe UDP datagram limit).
 pub const SOLANA_TX_PACKET_LIMIT_BYTES: usize = 1232;
 
-/// Canonical Anchor discriminator for the official Wormhole NTT Solana transceiver
-/// `receive_wormhole_message` instruction: `sha256("global:receive_wormhole_message")[..8]`.
-pub fn receive_wormhole_message_discriminator() -> [u8; 8] {
-    let digest = Sha256::digest(b"global:receive_wormhole_message");
+/// Canonical Solana SPL Token Program ID.
+pub const SPL_TOKEN_PROGRAM_ID: &str = "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA";
+
+/// Canonical Solana Associated Token Account Program ID.
+pub const ASSOCIATED_TOKEN_PROGRAM_ID: &str = "ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL";
+
+fn anchor_discriminator(ix_name: &str) -> [u8; 8] {
+    let mut hasher = Sha256::new();
+    hasher.update(b"global:");
+    hasher.update(ix_name.as_bytes());
+    let digest = hasher.finalize();
     let mut disc = [0u8; 8];
     disc.copy_from_slice(&digest[..8]);
     disc
 }
 
+/// Canonical Anchor discriminator for the official Wormhole NTT Solana transceiver
+/// `receive_wormhole_message` instruction: `sha256("global:receive_wormhole_message")[..8]`.
+pub fn receive_wormhole_message_discriminator() -> [u8; 8] {
+    anchor_discriminator("receive_wormhole_message")
+}
+
+/// Canonical Anchor discriminator for Wormhole NTT Solana `redeem`: `sha256("global:redeem")[..8]`.
+pub fn redeem_discriminator() -> [u8; 8] {
+    anchor_discriminator("redeem")
+}
+
+/// Canonical Anchor discriminator for Wormhole NTT Solana `release_inbound_mint`:
+/// `sha256("global:release_inbound_mint")[..8]`.
+pub fn release_inbound_mint_discriminator() -> [u8; 8] {
+    anchor_discriminator("release_inbound_mint")
+}
+
+/// Canonical Anchor discriminator for Wormhole NTT Solana `release_inbound_unlock`:
+/// `sha256("global:release_inbound_unlock")[..8]`.
+pub fn release_inbound_unlock_discriminator() -> [u8; 8] {
+    anchor_discriminator("release_inbound_unlock")
+}
+
 /// Encodes the canonical Wormhole NTT Solana `receive_wormhole_message` instruction data.
 ///
-/// The VAA payload is read on-chain from the verified Wormhole `PostedVaa` account passed in
+/// The VAA payload is read on-chain from the verified Wormhole `PostedVAA` account passed in
 /// the instruction account metas, so instruction data consists solely of the 8-byte Anchor
 /// discriminator.
 pub fn encode_receive_wormhole_message_instruction() -> Vec<u8> {
     receive_wormhole_message_discriminator().to_vec()
+}
+
+/// Encodes the canonical Wormhole NTT Solana `redeem` instruction data.
+pub fn encode_redeem_instruction() -> Vec<u8> {
+    redeem_discriminator().to_vec()
+}
+
+/// Encodes Wormhole NTT Solana `release_inbound_mint` (`ReleaseInboundArgs { revert_on_delay }`).
+pub fn encode_release_inbound_mint_instruction(revert_on_delay: bool) -> Vec<u8> {
+    let mut data = Vec::with_capacity(9);
+    data.extend_from_slice(&release_inbound_mint_discriminator());
+    data.push(u8::from(revert_on_delay));
+    data
+}
+
+/// Encodes Wormhole NTT Solana `release_inbound_unlock` (`ReleaseInboundArgs { revert_on_delay }`).
+pub fn encode_release_inbound_unlock_instruction(revert_on_delay: bool) -> Vec<u8> {
+    let mut data = Vec::with_capacity(9);
+    data.extend_from_slice(&release_inbound_unlock_discriminator());
+    data.push(u8::from(revert_on_delay));
+    data
+}
+
+/// Dynamically derived per-VAA Wormhole NTT Solana PDAs for inbound settlement.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NttInboundPdas {
+    pub config: [u8; 32],
+    pub peer: [u8; 32],
+    pub transceiver_peer: [u8; 32],
+    pub posted_vaa: [u8; 32],
+    pub transceiver_message: [u8; 32],
+    pub inbox_item: [u8; 32],
+    pub inbox_rate_limit: [u8; 32],
+    pub outbox_rate_limit: [u8; 32],
+    pub token_authority: [u8; 32],
+    pub custody: [u8; 32],
+    pub recipient_ata: [u8; 32],
+}
+
+/// Derives all per-VAA Wormhole NTT Solana PDAs for `receive_wormhole_message`, `redeem`, and
+/// `release_inbound_mint` / `release_inbound_unlock`.
+pub fn derive_ntt_inbound_pdas(
+    ntt_manager_program_id: &[u8; 32],
+    wormhole_core_program_id: &[u8; 32],
+    wormhole_transceiver_program_id: &[u8; 32],
+    token_mint: &[u8; 32],
+    vaa: &VerifiedVaa,
+) -> Result<NttInboundPdas, WormholeNttError> {
+    let spl_token_program_id = decode_pubkey(SPL_TOKEN_PROGRAM_ID)?;
+    let ata_program_id = decode_pubkey(ASSOCIATED_TOKEN_PROGRAM_ID)?;
+    let recipient_pubkey = decode_pubkey(&vaa.payload.recipient)?;
+    let vaa_hash_bytes: [u8; 32] = hex::decode(vaa.vaa_hash.trim_start_matches("0x"))
+        .map_err(|e| WormholeNttError::MalformedVaa(format!("invalid vaa_hash hex: {e}")))?
+        .try_into()
+        .map_err(|_| WormholeNttError::MalformedVaa("vaa_hash must be 32 bytes".into()))?;
+    let chain_be = vaa.emitter_chain.to_be_bytes();
+
+    let (config, _) = find_program_address(&[b"config"], ntt_manager_program_id)?;
+    let (peer, _) = find_program_address(&[b"peer", &chain_be], ntt_manager_program_id)?;
+    let (transceiver_peer, _) = find_program_address(
+        &[b"transceiver_peer", &chain_be],
+        wormhole_transceiver_program_id,
+    )?;
+    let (posted_vaa, _) =
+        find_program_address(&[b"PostedVAA", &vaa_hash_bytes], wormhole_core_program_id)?;
+    let (transceiver_message, _) = find_program_address(
+        &[b"transceiver_message", &chain_be, &vaa.message_id],
+        ntt_manager_program_id,
+    )?;
+    let (inbox_item, _) = find_program_address(
+        &[b"inbox_item", &vaa.ntt_manager_message_digest],
+        ntt_manager_program_id,
+    )?;
+    let (inbox_rate_limit, _) =
+        find_program_address(&[b"inbox_rate_limit", &chain_be], ntt_manager_program_id)?;
+    let (outbox_rate_limit, _) =
+        find_program_address(&[b"outbox_rate_limit"], ntt_manager_program_id)?;
+    let (token_authority, _) =
+        find_program_address(&[b"token_authority"], ntt_manager_program_id)?;
+    let (custody, _) = find_program_address(
+        &[&token_authority, &spl_token_program_id, token_mint],
+        &ata_program_id,
+    )?;
+    let (recipient_ata, _) = find_program_address(
+        &[&recipient_pubkey, &spl_token_program_id, token_mint],
+        &ata_program_id,
+    )?;
+
+    Ok(NttInboundPdas {
+        config,
+        peer,
+        transceiver_peer,
+        posted_vaa,
+        transceiver_message,
+        inbox_item,
+        inbox_rate_limit,
+        outbox_rate_limit,
+        token_authority,
+        custody,
+        recipient_ata,
+    })
 }
 
 /// On-chain Solana Address Lookup Table (ALT) account used for Versioned Transaction v0 compression.
@@ -256,49 +392,41 @@ impl SolanaRpcNttPort {
         }
     }
 
-    fn build_signed_ntt_tx(
+    fn build_signed_v0_instruction_tx(
         &self,
-        vaa: &VerifiedVaa,
-        _deterministic_nonce: &str,
+        program_id: [u8; 32],
+        accounts: &[([u8; 32], bool, bool)],
+        ix_data: &[u8],
         recent_blockhash: [u8; 32],
     ) -> Result<(Vec<u8>, String), WormholeNttError> {
         let payer_pubkey = self.signing_key.verifying_key().to_bytes();
-        let recipient_pubkey = decode_pubkey(&vaa.payload.recipient)?;
-
-        let ix_data = encode_receive_wormhole_message_instruction();
-
-        let _ = (&self.token_mint, &self.address_lookup_tables);
-        let tx_bytes = build_legacy_signed_tx(
+        let tx_bytes = build_v0_signed_tx(
             &self.signing_key,
             payer_pubkey,
-            self.ntt_manager_program_id,
-            &[
-                (payer_pubkey, true, true),
-                (recipient_pubkey, false, true),
-                (self.wormhole_transceiver_program_id, false, false),
-                (self.wormhole_core_program_id, false, false),
-                (self.system_program_id, false, false),
-            ],
-            &ix_data,
+            program_id,
+            accounts,
+            ix_data,
             recent_blockhash,
+            &self.address_lookup_tables,
         )?;
-
         // First signature starts at byte 1 (after compact-u16 count = 1) and is 64 bytes.
         let sig_b58 = bs58::encode(&tx_bytes[1..65]).into_string();
         Ok((tx_bytes, sig_b58))
     }
-}
 
-#[async_trait]
-impl SolanaNttPort for SolanaRpcNttPort {
-    async fn complete_ntt_settlement(
+    async fn send_and_confirm_instruction(
         &self,
-        vaa: &VerifiedVaa,
-        deterministic_nonce: &str,
+        program_id: [u8; 32],
+        accounts: &[([u8; 32], bool, bool)],
+        ix_data: &[u8],
     ) -> Result<String, WormholeNttError> {
         let recent_blockhash = self.fetch_latest_blockhash().await?;
-        let (tx_bytes, expected_sig) =
-            self.build_signed_ntt_tx(vaa, deterministic_nonce, recent_blockhash)?;
+        let (tx_bytes, expected_sig) = self.build_signed_v0_instruction_tx(
+            program_id,
+            accounts,
+            ix_data,
+            recent_blockhash,
+        )?;
         let encoded_tx = base64::engine::general_purpose::STANDARD.encode(&tx_bytes);
 
         let result = self
@@ -332,6 +460,109 @@ impl SolanaNttPort for SolanaRpcNttPort {
 
         self.confirm_signature(&submitted_sig).await?;
         Ok(submitted_sig)
+    }
+}
+
+#[async_trait]
+impl SolanaNttPort for SolanaRpcNttPort {
+    async fn complete_ntt_settlement(
+        &self,
+        vaa: &VerifiedVaa,
+        _deterministic_nonce: &str,
+    ) -> Result<String, WormholeNttError> {
+        if vaa.to_chain != WormholeChainId::Solana.id() {
+            return Err(WormholeNttError::MalformedVaa(format!(
+                "Wormhole NTT VAA to_chain {} does not target Solana ({})",
+                vaa.to_chain,
+                WormholeChainId::Solana.id()
+            )));
+        }
+        validate_destination_ntt_manager(vaa, self.ntt_manager_program_id)?;
+
+        let payer = self.signing_key.verifying_key().to_bytes();
+        let spl_token_program_id = decode_pubkey(SPL_TOKEN_PROGRAM_ID)?;
+        let pdas = derive_ntt_inbound_pdas(
+            &self.ntt_manager_program_id,
+            &self.wormhole_core_program_id,
+            &self.wormhole_transceiver_program_id,
+            &self.token_mint,
+            vaa,
+        )?;
+
+        // Step 1: Wormhole transceiver receive_wormhole_message
+        let receive_accounts = [
+            (payer, true, true),
+            (pdas.config, false, false),
+            (pdas.transceiver_peer, false, false),
+            (pdas.posted_vaa, false, false),
+            (pdas.transceiver_message, false, true),
+            (self.wormhole_core_program_id, false, false),
+            (self.system_program_id, false, false),
+        ];
+        self.send_and_confirm_instruction(
+            self.wormhole_transceiver_program_id,
+            &receive_accounts,
+            &encode_receive_wormhole_message_instruction(),
+        )
+        .await?;
+
+        // Step 2: NTT Manager redeem
+        let redeem_accounts = [
+            (payer, true, true),
+            (pdas.config, false, false),
+            (pdas.peer, false, false),
+            (pdas.transceiver_message, false, false),
+            (self.wormhole_transceiver_program_id, false, false),
+            (pdas.inbox_item, false, true),
+            (pdas.inbox_rate_limit, false, true),
+            (pdas.outbox_rate_limit, false, true),
+            (self.system_program_id, false, false),
+        ];
+        self.send_and_confirm_instruction(
+            self.ntt_manager_program_id,
+            &redeem_accounts,
+            &encode_redeem_instruction(),
+        )
+        .await?;
+
+        // Step 3: NTT Manager release_inbound_mint (Burning) or release_inbound_unlock (Locking)
+        match vaa.payload.mode {
+            NttMode::Burning => {
+                let mint_accounts = [
+                    (payer, true, true),
+                    (pdas.config, false, false),
+                    (pdas.inbox_item, false, true),
+                    (pdas.recipient_ata, false, true),
+                    (pdas.token_authority, false, false),
+                    (self.token_mint, false, true),
+                    (spl_token_program_id, false, false),
+                ];
+                self.send_and_confirm_instruction(
+                    self.ntt_manager_program_id,
+                    &mint_accounts,
+                    &encode_release_inbound_mint_instruction(false),
+                )
+                .await
+            }
+            NttMode::Locking => {
+                let unlock_accounts = [
+                    (payer, true, true),
+                    (pdas.config, false, false),
+                    (pdas.inbox_item, false, true),
+                    (pdas.recipient_ata, false, true),
+                    (pdas.token_authority, false, false),
+                    (self.token_mint, false, false),
+                    (pdas.custody, false, true),
+                    (spl_token_program_id, false, false),
+                ];
+                self.send_and_confirm_instruction(
+                    self.ntt_manager_program_id,
+                    &unlock_accounts,
+                    &encode_release_inbound_unlock_instruction(false),
+                )
+                .await
+            }
+        }
     }
 }
 
@@ -644,6 +875,7 @@ pub struct WormholeNttRelayer {
     guardian_sets: Arc<dyn GuardianSetProvider>,
     trusted_emitters: HashMap<u16, String>,
     min_guardian_quorum: usize,
+    expected_ntt_manager: Option<[u8; 32]>,
     settlement_enabled: bool,
 }
 
@@ -661,8 +893,15 @@ impl WormholeNttRelayer {
             guardian_sets,
             trusted_emitters,
             min_guardian_quorum,
+            expected_ntt_manager: None,
             settlement_enabled: false,
         }
+    }
+
+    /// Configures the expected destination Solana `NttManager` program ID checked on every VAA.
+    pub fn with_expected_ntt_manager(mut self, ntt_manager: [u8; 32]) -> Self {
+        self.expected_ntt_manager = Some(ntt_manager);
+        self
     }
 
     /// Explicitly enables or disables Solana settlement dispatch after VAA verification.
@@ -704,6 +943,10 @@ impl WormholeNttRelayer {
             self.guardian_sets.as_ref(),
         )
         .await?;
+
+        if let Some(expected_manager) = self.expected_ntt_manager {
+            validate_destination_ntt_manager(&verified, expected_manager)?;
+        }
 
         let expected_work_bytes = normalize_bytes32_id(expected_work_id)?;
         let expected_prov_bytes = normalize_bytes32_id(expected_provenance_hash)?;
@@ -795,14 +1038,15 @@ fn encode_compact_u16(mut val: usize, out: &mut Vec<u8>) -> Result<(), WormholeN
     Ok(())
 }
 
-/// Builds and Ed25519-signs a canonical Solana legacy transaction with one instruction.
-fn build_legacy_signed_tx(
+/// Builds and Ed25519-signs a canonical Solana Versioned Transaction v0 with optional ALT compression.
+fn build_v0_signed_tx(
     signing_key: &SigningKey,
     payer: [u8; 32],
     program_id: [u8; 32],
     accounts: &[([u8; 32], bool, bool)], // (pubkey, is_signer, is_writable)
     ix_data: &[u8],
     recent_blockhash: [u8; 32],
+    address_lookup_tables: &[NttAddressLookupTableAccount],
 ) -> Result<Vec<u8>, WormholeNttError> {
     // Deduplicate accounts and merge signer/writable privileges.
     let mut merged: Vec<([u8; 32], bool, bool)> = Vec::new();
@@ -821,29 +1065,84 @@ fn build_legacy_signed_tx(
     }
     upsert(program_id, false, false);
 
-    // Canonical Solana account ordering:
+    // Partition non-signer non-program accounts into ALT lookups when present in a configured ALT.
+    let mut static_accounts: Vec<([u8; 32], bool, bool)> = Vec::new();
+    let mut lut_writable_keys: Vec<[u8; 32]> = Vec::new();
+    let mut lut_readonly_keys: Vec<[u8; 32]> = Vec::new();
+    let mut lut_entries: Vec<([u8; 32], Vec<u8>, Vec<u8>)> = address_lookup_tables
+        .iter()
+        .map(|alt| (alt.key, Vec::new(), Vec::new()))
+        .collect();
+
+    for &(pk, is_signer, is_writable) in &merged {
+        if is_signer || pk == program_id {
+            static_accounts.push((pk, is_signer, is_writable));
+            continue;
+        }
+        let mut matched = false;
+        for (alt_idx, alt) in address_lookup_tables.iter().enumerate() {
+            if let Some(pos) = alt.addresses.iter().position(|addr| *addr == pk) {
+                if let Ok(lut_index) = u8::try_from(pos) {
+                    if is_writable {
+                        lut_entries[alt_idx].1.push(lut_index);
+                        lut_writable_keys.push(pk);
+                    } else {
+                        lut_entries[alt_idx].2.push(lut_index);
+                        lut_readonly_keys.push(pk);
+                    }
+                    matched = true;
+                    break;
+                }
+            }
+        }
+        if !matched {
+            static_accounts.push((pk, is_signer, is_writable));
+        }
+    }
+
+    // Canonical Solana static account ordering:
     // 1. writable signers, 2. readonly signers, 3. writable non-signers, 4. readonly non-signers.
-    let mut ordered: Vec<([u8; 32], bool, bool)> = Vec::with_capacity(merged.len());
-    ordered.extend(merged.iter().copied().filter(|&(_, s, w)| s && w));
-    let num_writable_signed = ordered.len();
-    ordered.extend(merged.iter().copied().filter(|&(_, s, w)| s && !w));
-    let num_readonly_signed = ordered.len() - num_writable_signed;
-    let num_required_signatures = ordered.len();
-    ordered.extend(merged.iter().copied().filter(|&(_, s, w)| !s && w));
-    let before_readonly_unsigned = ordered.len();
-    ordered.extend(merged.iter().copied().filter(|&(_, s, w)| !s && !w));
-    let num_readonly_unsigned = ordered.len() - before_readonly_unsigned;
+    let mut ordered_static: Vec<([u8; 32], bool, bool)> = Vec::with_capacity(static_accounts.len());
+    ordered_static.extend(static_accounts.iter().copied().filter(|&(_, s, w)| s && w));
+    let num_writable_signed = ordered_static.len();
+    ordered_static.extend(static_accounts.iter().copied().filter(|&(_, s, w)| s && !w));
+    let num_readonly_signed = ordered_static.len() - num_writable_signed;
+    let num_required_signatures = ordered_static.len();
+    ordered_static.extend(static_accounts.iter().copied().filter(|&(_, s, w)| !s && w));
+    let before_readonly_unsigned = ordered_static.len();
+    ordered_static.extend(
+        static_accounts
+            .iter()
+            .copied()
+            .filter(|&(_, s, w)| !s && !w),
+    );
+    let num_readonly_unsigned = ordered_static.len() - before_readonly_unsigned;
+
+    // Combined v0 account key index space: static keys, then ALT writable keys, then ALT readonly keys.
+    let mut all_keys: Vec<[u8; 32]> = Vec::with_capacity(
+        ordered_static.len() + lut_writable_keys.len() + lut_readonly_keys.len(),
+    );
+    all_keys.extend(ordered_static.iter().map(|(k, _, _)| *k));
+    all_keys.extend_from_slice(&lut_writable_keys);
+    all_keys.extend_from_slice(&lut_readonly_keys);
 
     let find_index = |pk: [u8; 32]| -> Result<u8, WormholeNttError> {
-        let idx = ordered
+        let idx = all_keys
             .iter()
-            .position(|(k, _, _)| *k == pk)
+            .position(|k| *k == pk)
             .ok_or_else(|| WormholeNttError::SolanaDispatch("missing account key".into()))?;
         u8::try_from(idx)
             .map_err(|_| WormholeNttError::SolanaDispatch("too many accounts in tx".into()))
     };
 
-    let mut message = Vec::with_capacity(128 + ix_data.len());
+    let active_luts: Vec<([u8; 32], Vec<u8>, Vec<u8>)> = lut_entries
+        .into_iter()
+        .filter(|(_, w, r)| !w.is_empty() || !r.is_empty())
+        .collect();
+
+    let mut message = Vec::with_capacity(160 + ix_data.len());
+    // Versioned Transaction v0 prefix (0x80 | 0).
+    message.push(0x80);
     message
         .push(u8::try_from(num_required_signatures).map_err(|_| {
             WormholeNttError::SolanaDispatch("too many required signatures".into())
@@ -855,8 +1154,8 @@ fn build_legacy_signed_tx(
         WormholeNttError::SolanaDispatch("too many readonly unsigned accounts".into())
     })?);
 
-    encode_compact_u16(ordered.len(), &mut message)?;
-    for (pk, _, _) in &ordered {
+    encode_compact_u16(ordered_static.len(), &mut message)?;
+    for (pk, _, _) in &ordered_static {
         message.extend_from_slice(pk);
     }
     message.extend_from_slice(&recent_blockhash);
@@ -871,10 +1170,20 @@ fn build_legacy_signed_tx(
     encode_compact_u16(ix_data.len(), &mut message)?;
     message.extend_from_slice(ix_data);
 
+    // Address table lookups
+    encode_compact_u16(active_luts.len(), &mut message)?;
+    for (lut_key, writable_idxs, readonly_idxs) in &active_luts {
+        message.extend_from_slice(lut_key);
+        encode_compact_u16(writable_idxs.len(), &mut message)?;
+        message.extend_from_slice(writable_idxs);
+        encode_compact_u16(readonly_idxs.len(), &mut message)?;
+        message.extend_from_slice(readonly_idxs);
+    }
+
     let serialized_len = 1 + 64 + message.len();
     if serialized_len > SOLANA_TX_PACKET_LIMIT_BYTES {
         return Err(WormholeNttError::SolanaDispatch(format!(
-            "serialized Solana legacy transaction ({serialized_len} bytes) exceeds packet limit ({SOLANA_TX_PACKET_LIMIT_BYTES} bytes)"
+            "serialized Solana v0 transaction ({serialized_len} bytes) exceeds packet limit ({SOLANA_TX_PACKET_LIMIT_BYTES} bytes)"
         )));
     }
 
