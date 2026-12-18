@@ -163,8 +163,7 @@ pub fn derive_ntt_inbound_pdas(
         find_program_address(&[b"inbox_rate_limit", &chain_be], ntt_manager_program_id)?;
     let (outbox_rate_limit, _) =
         find_program_address(&[b"outbox_rate_limit"], ntt_manager_program_id)?;
-    let (token_authority, _) =
-        find_program_address(&[b"token_authority"], ntt_manager_program_id)?;
+    let (token_authority, _) = find_program_address(&[b"token_authority"], ntt_manager_program_id)?;
     let (custody, _) = find_program_address(
         &[&token_authority, &spl_token_program_id, token_mint],
         &ata_program_id,
@@ -421,12 +420,8 @@ impl SolanaRpcNttPort {
         ix_data: &[u8],
     ) -> Result<String, WormholeNttError> {
         let recent_blockhash = self.fetch_latest_blockhash().await?;
-        let (tx_bytes, expected_sig) = self.build_signed_v0_instruction_tx(
-            program_id,
-            accounts,
-            ix_data,
-            recent_blockhash,
-        )?;
+        let (tx_bytes, expected_sig) =
+            self.build_signed_v0_instruction_tx(program_id, accounts, ix_data, recent_blockhash)?;
         let encoded_tx = base64::engine::general_purpose::STANDARD.encode(&tx_bytes);
 
         let result = self

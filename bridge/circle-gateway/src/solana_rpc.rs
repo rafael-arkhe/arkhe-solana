@@ -264,8 +264,7 @@ impl SolanaSettlementPort for SolanaRpcSettlementPort {
         let signing_key = SigningKey::from_bytes(&self.config.payer_secret_key);
 
         let payer_pubkey = signing_key.verifying_key().to_bytes();
-        let accounts =
-            derive_cctp_v2_receive_message_accounts(payer_pubkey, &self.config, event)?;
+        let accounts = derive_cctp_v2_receive_message_accounts(payer_pubkey, &self.config, event)?;
         let tx_bytes = build_signed_v0_transaction(
             &signing_key,
             self.config.message_transmitter_program_id,
@@ -566,8 +565,10 @@ pub fn derive_cctp_v2_receive_message_accounts(
     let (custody_token_account, _) =
         find_program_address(&[b"custody", &config.usdc_mint], &tm_pid)?;
     let (tm_event_authority, _) = find_program_address(&[b"__event_authority"], &tm_pid)?;
-    let (recipient_ata, _) =
-        find_program_address(&[&mint_recipient, &spl_token_pid, &config.usdc_mint], &ata_pid)?;
+    let (recipient_ata, _) = find_program_address(
+        &[&mint_recipient, &spl_token_pid, &config.usdc_mint],
+        &ata_pid,
+    )?;
 
     Ok(vec![
         // MessageTransmitterV2 accounts
@@ -802,11 +803,12 @@ pub fn build_signed_v0_transaction(
     }
 
     // Serialize Versioned Message v0
-    let mut message = Vec::new();
-    message.push(SOLANA_V0_MESSAGE_PREFIX);
-    message.push(num_required_signatures);
-    message.push(num_readonly_signed);
-    message.push(num_readonly_unsigned);
+    let mut message = vec![
+        SOLANA_V0_MESSAGE_PREFIX,
+        num_required_signatures,
+        num_readonly_signed,
+        num_readonly_unsigned,
+    ];
     encode_short_u16(static_keys.len(), &mut message)?;
     for key in &static_keys {
         message.extend_from_slice(key);
@@ -894,8 +896,7 @@ mod tests {
             poll_interval: Duration::from_millis(50),
         };
 
-        let accounts =
-            derive_cctp_v2_receive_message_accounts(payer_pubkey, &cfg, &event).unwrap();
+        let accounts = derive_cctp_v2_receive_message_accounts(payer_pubkey, &cfg, &event).unwrap();
         assert!(
             accounts.len() >= 15,
             "CCTP V2 receive_message must dynamically derive full PDA + ATA set"

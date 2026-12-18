@@ -587,7 +587,10 @@ async fn solana_rpc_ntt_port_submits_signed_tx_and_confirms() {
                         vk.verify(msg_bytes, &sig).expect(
                             "submitted Solana transaction must carry valid Ed25519 signature",
                         );
-                        assert_eq!(msg_bytes[0], 0x80, "expected Versioned Transaction v0 prefix");
+                        assert_eq!(
+                            msg_bytes[0], 0x80,
+                            "expected Versioned Transaction v0 prefix"
+                        );
                         assert!(
                             raw.len() <= SOLANA_TX_PACKET_LIMIT_BYTES,
                             "submitted NTT transaction must fit within 1232-byte packet limit"
@@ -600,7 +603,9 @@ async fn solana_rpc_ntt_port_submits_signed_tx_and_confirms() {
                             other => panic!("unexpected extra NTT transaction step {other}"),
                         };
                         assert!(
-                            msg_bytes.windows(expected_disc.len()).any(|w| w == expected_disc),
+                            msg_bytes
+                                .windows(expected_disc.len())
+                                .any(|w| w == expected_disc),
                             "step {step} transaction must carry canonical Anchor discriminator"
                         );
                         let sig_b58 = bs58::encode(sig_bytes).into_string();

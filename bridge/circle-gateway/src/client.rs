@@ -158,27 +158,29 @@ mod tests {
 
     #[tokio::test]
     async fn iris_v2_fetches_attestation_by_source_domain_and_tx_hash() {
-        let app = Router::new().route(
-            "/v2/messages/{source_domain}",
-            get(
-                |Path(source_domain): Path<u32>, Query(params): Query<HashMap<String, String>>| async move {
-                    assert_eq!(source_domain, 0);
-                    assert_eq!(
-                        params.get("transactionHash").map(String::as_str),
-                        Some("0xdeadbeef")
-                    );
-                    Json(json!({
-                        "messages": [
-                            {
-                                "status": "complete",
-                                "messageHash": "0x1111",
-                                "attestation": "0xabcd1234"
-                            }
-                        ]
-                    }))
-                },
-            ),
-        );
+        let app =
+            Router::new().route(
+                "/v2/messages/{source_domain}",
+                get(
+                    |Path(source_domain): Path<u32>,
+                     Query(params): Query<HashMap<String, String>>| async move {
+                        assert_eq!(source_domain, 0);
+                        assert_eq!(
+                            params.get("transactionHash").map(String::as_str),
+                            Some("0xdeadbeef")
+                        );
+                        Json(json!({
+                            "messages": [
+                                {
+                                    "status": "complete",
+                                    "messageHash": "0x1111",
+                                    "attestation": "0xabcd1234"
+                                }
+                            ]
+                        }))
+                    },
+                ),
+            );
 
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();

@@ -2369,21 +2369,20 @@ impl DurableBridgeSettlementDispatcher {
                     };
 
                 if let Some(guardian_sets) = guardian_provider {
-                    let expected_manager_bytes: [u8; 32] = bs58::decode(
-                        ntt_cfg.ntt_manager_program_id.trim(),
-                    )
-                    .into_vec()
-                    .map_err(|e| {
-                        SettlementError::InvalidConfig(format!(
-                            "invalid ntt_manager_program_id: {e}"
-                        ))
-                    })?
-                    .try_into()
-                    .map_err(|_| {
-                        SettlementError::InvalidConfig(
-                            "ntt_manager_program_id must be 32 bytes".into(),
-                        )
-                    })?;
+                    let expected_manager_bytes: [u8; 32] =
+                        bs58::decode(ntt_cfg.ntt_manager_program_id.trim())
+                            .into_vec()
+                            .map_err(|e| {
+                                SettlementError::InvalidConfig(format!(
+                                    "invalid ntt_manager_program_id: {e}"
+                                ))
+                            })?
+                            .try_into()
+                            .map_err(|_| {
+                                SettlementError::InvalidConfig(
+                                    "ntt_manager_program_id must be 32 bytes".into(),
+                                )
+                            })?;
                     let solana_port = SolanaRpcNttPort::new(ntt_cfg)
                         .map_err(|e| SettlementError::InvalidConfig(e.to_string()))?;
                     let vaa_store = PgVaaReplayStore::new(pool);

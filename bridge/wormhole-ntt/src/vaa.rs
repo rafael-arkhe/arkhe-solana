@@ -623,12 +623,14 @@ pub trait GuardianSetProvider: Send + Sync {
     }
 }
 
-/// In-memory static `GuardianSetProvider` keyed by `guardian_set_index`.
+/// In-memory static `GuardianSetProvider` keyed by `guardian_set_index` (test/dev only).
+#[cfg(any(test, feature = "in-memory-store"))]
 #[derive(Debug, Clone, Default)]
 pub struct StaticGuardianSetProvider {
     sets: HashMap<u32, GuardianSet>,
 }
 
+#[cfg(any(test, feature = "in-memory-store"))]
 impl StaticGuardianSetProvider {
     pub fn new(sets: impl IntoIterator<Item = GuardianSet>) -> Self {
         let map = sets.into_iter().map(|s| (s.index, s)).collect();
@@ -649,6 +651,7 @@ impl StaticGuardianSetProvider {
     }
 }
 
+#[cfg(any(test, feature = "in-memory-store"))]
 #[async_trait]
 impl GuardianSetProvider for StaticGuardianSetProvider {
     async fn get_guardian_set(&self, index: u32) -> Result<GuardianSet, WormholeNttError> {
@@ -716,13 +719,12 @@ pub fn decode_wormhole_guardian_set_account(
             "Wormhole GuardianSet {index} contains zero guardian keys"
         )));
     }
-    let keys_end = 8usize
-        .checked_add(
-            key_count
-                .checked_mul(20)
-                .ok_or_else(|| WormholeNttError::MalformedVaa("guardian key length overflow".into()))?,
-        )
-        .ok_or_else(|| WormholeNttError::MalformedVaa("guardian set length overflow".into()))?;
+    let keys_end =
+        8usize
+            .checked_add(key_count.checked_mul(20).ok_or_else(|| {
+                WormholeNttError::MalformedVaa("guardian key length overflow".into())
+            })?)
+            .ok_or_else(|| WormholeNttError::MalformedVaa("guardian set length overflow".into()))?;
     if data.len() < keys_end + 8 {
         return Err(WormholeNttError::MalformedVaa(format!(
             "Wormhole GuardianSet account truncated: expected at least {} bytes, got {}",
@@ -827,7 +829,9 @@ impl SolanaWormholeGuardianSetProvider {
             .json(&payload)
             .send()
             .await
-            .map_err(|e| WormholeNttError::Transport(format!("getAccountInfo transport error: {e}")))?;
+            .map_err(|e| {
+                WormholeNttError::Transport(format!("getAccountInfo transport error: {e}"))
+            })?;
 
         if !resp.status().is_success() {
             return Err(WormholeNttError::Transport(format!(
@@ -836,10 +840,9 @@ impl SolanaWormholeGuardianSetProvider {
             )));
         }
 
-        let body: Value = resp
-            .json()
-            .await
-            .map_err(|e| WormholeNttError::Transport(format!("getAccountInfo invalid JSON: {e}")))?;
+        let body: Value = resp.json().await.map_err(|e| {
+            WormholeNttError::Transport(format!("getAccountInfo invalid JSON: {e}"))
+        })?;
 
         if let Some(err) = body.get("error") {
             return Err(WormholeNttError::Transport(format!(
@@ -933,7 +936,8 @@ pub fn peek_guardian_set_index(raw_vaa: &[u8]) -> Result<u32, WormholeNttError> 
     ]))
 }
 
-/// Parses a binary Wormhole VAA (version 1) synchronously using a `StaticGuardianSetProvider`.
+/// Parses a binary Wormhole VAA (version 1) synchronously using a `StaticGuardianSetProvider` (test/dev only).
+#[cfg(any(test, feature = "in-memory-store"))]
 pub fn parse_and_verify_vaa(
     raw_vaa: &[u8],
     min_guardian_quorum: usize,
@@ -949,7 +953,8 @@ pub fn parse_and_verify_vaa(
     )
 }
 
-/// Parses a binary Wormhole VAA (version 1) synchronously at an explicit Unix timestamp.
+/// Parses a binary Wormhole VAA (version 1) synchronously at an explicit Unix timestamp (test/dev only).
+#[cfg(any(test, feature = "in-memory-store"))]
 pub fn parse_and_verify_vaa_at(
     raw_vaa: &[u8],
     min_guardian_quorum: usize,
@@ -1044,9 +1049,13 @@ pub async fn parse_and_verify_vaa_async_for_manager(
     guardian_sets: &dyn GuardianSetProvider,
     expected_ntt_manager: [u8; 32],
 ) -> Result<VerifiedVaa, WormholeNttError> {
-    let verified =
-        parse_and_verify_vaa_async(raw_vaa, min_guardian_quorum, trusted_emitters, guardian_sets)
-            .await?;
+    let verified = parse_and_verify_vaa_async(
+        raw_vaa,
+        min_guardian_quorum,
+        trusted_emitters,
+        guardian_sets,
+    )
+    .await?;
     validate_destination_ntt_manager(&verified, expected_ntt_manager)?;
     Ok(verified)
 }
@@ -1788,9 +1797,13 @@ mod tests {
         })
         .unwrap();
         let mismatched_amt_vaa = sign_vaa_raw_payload(&params, &mismatched_env, &signers).unwrap();
-        let err =
-            parse_and_verify_vaa(&mismatched_amt_vaa, 2, &trusted_emitters(), &static_provider)
-                .unwrap_err();
+        let err = parse_and_verify_vaa(
+            &mismatched_amt_vaa,
+            2,
+            &trusted_emitters(),
+            &static_provider,
+        )
+        .unwrap_err();
         assert!(
             matches!(err, WormholeNttError::MalformedVaa(ref m) if m.contains("trimmed_amount")),
             "expected trimmed_amount mismatch rejection, got {err:?}"
