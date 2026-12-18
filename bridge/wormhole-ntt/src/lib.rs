@@ -21,13 +21,18 @@ pub use types::{
 };
 pub use vaa::{
     arkhe_ntt_payload_v1_tag, compute_vaa_digest, decode_arkhe_ntt_payload_v1,
-    decode_arkhe_ntt_payload_v1_raw, encode_arkhe_ntt_payload_v1,
-    encode_arkhe_ntt_payload_v1_with_nonce, encode_vaa, ethereum_address_from_verifying_key,
-    guardian_address_from_signing_key, normalize_bytes32_id, parse_and_verify_vaa,
-    parse_and_verify_vaa_async, parse_and_verify_vaa_async_at, parse_and_verify_vaa_at,
-    parse_and_verify_vaa_with_guardian_set, parse_and_verify_vaa_with_guardian_set_at, sign_vaa,
-    sign_vaa_raw_payload, GuardianAddress, GuardianSet, GuardianSetProvider,
-    StaticGuardianSetProvider, VaaEnvelopeParams, ARKHE_NTT_PAYLOAD_V1_LEN,
+    decode_arkhe_ntt_payload_v1_raw, decode_native_token_transfer, decode_ntt_manager_message,
+    decode_transceiver_message, decode_wormhole_ntt_envelope, encode_arkhe_ntt_payload_v1,
+    encode_arkhe_ntt_payload_v1_with_nonce, encode_native_token_transfer,
+    encode_ntt_manager_message, encode_transceiver_message, encode_vaa,
+    encode_wormhole_ntt_envelope, ethereum_address_from_verifying_key,
+    guardian_address_from_signing_key, normalize_bytes32_id, ntt_manager_message_digest,
+    parse_and_verify_vaa, parse_and_verify_vaa_async, parse_and_verify_vaa_async_at,
+    parse_and_verify_vaa_at, parse_and_verify_vaa_with_guardian_set,
+    parse_and_verify_vaa_with_guardian_set_at, sign_vaa, sign_vaa_raw_payload, GuardianAddress,
+    GuardianSet, GuardianSetProvider, NativeTokenTransfer, NttManagerMessage,
+    StaticGuardianSetProvider, TransceiverMessage, VaaEnvelopeParams, ARKHE_NTT_PAYLOAD_V1_LEN,
+    DEFAULT_NTT_TRIMMED_DECIMALS, NATIVE_TOKEN_TRANSFER_PREFIX, WH_TRANSCEIVER_PAYLOAD_PREFIX,
 };
 
 /// Embedded compiled ABI for `arkhe-chain/contracts/bridges/src/wormhole-ntt/ArkheRoyaltyGateway.sol`.
@@ -46,7 +51,11 @@ pub fn parse_gateway_abi() -> Result<Vec<serde_json::Value>, WormholeNttError> {
         item.get("type").and_then(|v| v.as_str()) == Some("function")
             && item.get("name").and_then(|v| v.as_str()) == Some("verifyAndCompleteSettlement")
     });
-    if !has_bridge || !has_settle {
+    let has_complete_queued = entries.iter().any(|item| {
+        item.get("type").and_then(|v| v.as_str()) == Some("function")
+            && item.get("name").and_then(|v| v.as_str()) == Some("completeQueuedSettlement")
+    });
+    if !has_bridge || !has_settle || !has_complete_queued {
         return Err(WormholeNttError::InvalidRequest(
             "Wormhole NTT gateway ABI missing required transfer/settlement functions".into(),
         ));

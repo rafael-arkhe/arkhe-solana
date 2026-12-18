@@ -89,6 +89,19 @@
     },
     {
         "type": "function",
+        "name": "NATIVE_TOKEN_TRANSFER_PREFIX",
+        "inputs": [],
+        "outputs": [
+            {
+                "name": "",
+                "type": "bytes4",
+                "internalType": "bytes4"
+            }
+        ],
+        "stateMutability": "view"
+    },
+    {
+        "type": "function",
         "name": "PAUSER_ROLE",
         "inputs": [],
         "outputs": [
@@ -122,6 +135,19 @@
                 "name": "",
                 "type": "uint16",
                 "internalType": "uint16"
+            }
+        ],
+        "stateMutability": "view"
+    },
+    {
+        "type": "function",
+        "name": "WH_TRANSCEIVER_PAYLOAD_PREFIX",
+        "inputs": [],
+        "outputs": [
+            {
+                "name": "",
+                "type": "bytes4",
+                "internalType": "bytes4"
             }
         ],
         "stateMutability": "view"
@@ -201,6 +227,49 @@
     },
     {
         "type": "function",
+        "name": "completeQueuedSettlement",
+        "inputs": [
+            {
+                "name": "nttManagerMessageDigest",
+                "type": "bytes32",
+                "internalType": "bytes32"
+            }
+        ],
+        "outputs": [
+            {
+                "name": "vaaHash",
+                "type": "bytes32",
+                "internalType": "bytes32"
+            }
+        ],
+        "stateMutability": "nonpayable"
+    },
+    {
+        "type": "function",
+        "name": "computeNttManagerMessageDigest",
+        "inputs": [
+            {
+                "name": "sourceChainId",
+                "type": "uint16",
+                "internalType": "uint16"
+            },
+            {
+                "name": "encodedNttManagerMessage",
+                "type": "bytes",
+                "internalType": "bytes"
+            }
+        ],
+        "outputs": [
+            {
+                "name": "",
+                "type": "bytes32",
+                "internalType": "bytes32"
+            }
+        ],
+        "stateMutability": "pure"
+    },
+    {
+        "type": "function",
         "name": "computeTransferId",
         "inputs": [
             {
@@ -274,6 +343,93 @@
     },
     {
         "type": "function",
+        "name": "decodeNativeTokenTransfer",
+        "inputs": [
+            {
+                "name": "encoded",
+                "type": "bytes",
+                "internalType": "bytes"
+            }
+        ],
+        "outputs": [
+            {
+                "name": "ntt",
+                "type": "tuple",
+                "internalType": "struct ArkheRoyaltyGateway.NativeTokenTransfer",
+                "components": [
+                    {
+                        "name": "trimmedDecimals",
+                        "type": "uint8",
+                        "internalType": "uint8"
+                    },
+                    {
+                        "name": "trimmedAmount",
+                        "type": "uint64",
+                        "internalType": "uint64"
+                    },
+                    {
+                        "name": "sourceToken",
+                        "type": "bytes32",
+                        "internalType": "bytes32"
+                    },
+                    {
+                        "name": "to",
+                        "type": "bytes32",
+                        "internalType": "bytes32"
+                    },
+                    {
+                        "name": "toChain",
+                        "type": "uint16",
+                        "internalType": "uint16"
+                    },
+                    {
+                        "name": "additionalPayload",
+                        "type": "bytes",
+                        "internalType": "bytes"
+                    }
+                ]
+            }
+        ],
+        "stateMutability": "pure"
+    },
+    {
+        "type": "function",
+        "name": "decodeNttManagerMessage",
+        "inputs": [
+            {
+                "name": "encoded",
+                "type": "bytes",
+                "internalType": "bytes"
+            }
+        ],
+        "outputs": [
+            {
+                "name": "message",
+                "type": "tuple",
+                "internalType": "struct ArkheRoyaltyGateway.NttManagerMessage",
+                "components": [
+                    {
+                        "name": "id",
+                        "type": "bytes32",
+                        "internalType": "bytes32"
+                    },
+                    {
+                        "name": "sender",
+                        "type": "bytes32",
+                        "internalType": "bytes32"
+                    },
+                    {
+                        "name": "payload",
+                        "type": "bytes",
+                        "internalType": "bytes"
+                    }
+                ]
+            }
+        ],
+        "stateMutability": "pure"
+    },
+    {
+        "type": "function",
         "name": "decodeNttPayload",
         "inputs": [
             {
@@ -318,6 +474,134 @@
     },
     {
         "type": "function",
+        "name": "decodeTransceiverMessage",
+        "inputs": [
+            {
+                "name": "encoded",
+                "type": "bytes",
+                "internalType": "bytes"
+            }
+        ],
+        "outputs": [
+            {
+                "name": "message",
+                "type": "tuple",
+                "internalType": "struct ArkheRoyaltyGateway.TransceiverMessage",
+                "components": [
+                    {
+                        "name": "sourceNttManagerAddress",
+                        "type": "bytes32",
+                        "internalType": "bytes32"
+                    },
+                    {
+                        "name": "recipientNttManagerAddress",
+                        "type": "bytes32",
+                        "internalType": "bytes32"
+                    },
+                    {
+                        "name": "nttManagerPayload",
+                        "type": "bytes",
+                        "internalType": "bytes"
+                    },
+                    {
+                        "name": "transceiverPayload",
+                        "type": "bytes",
+                        "internalType": "bytes"
+                    }
+                ]
+            }
+        ],
+        "stateMutability": "pure"
+    },
+    {
+        "type": "function",
+        "name": "encodeNativeTokenTransfer",
+        "inputs": [
+            {
+                "name": "ntt",
+                "type": "tuple",
+                "internalType": "struct ArkheRoyaltyGateway.NativeTokenTransfer",
+                "components": [
+                    {
+                        "name": "trimmedDecimals",
+                        "type": "uint8",
+                        "internalType": "uint8"
+                    },
+                    {
+                        "name": "trimmedAmount",
+                        "type": "uint64",
+                        "internalType": "uint64"
+                    },
+                    {
+                        "name": "sourceToken",
+                        "type": "bytes32",
+                        "internalType": "bytes32"
+                    },
+                    {
+                        "name": "to",
+                        "type": "bytes32",
+                        "internalType": "bytes32"
+                    },
+                    {
+                        "name": "toChain",
+                        "type": "uint16",
+                        "internalType": "uint16"
+                    },
+                    {
+                        "name": "additionalPayload",
+                        "type": "bytes",
+                        "internalType": "bytes"
+                    }
+                ]
+            }
+        ],
+        "outputs": [
+            {
+                "name": "",
+                "type": "bytes",
+                "internalType": "bytes"
+            }
+        ],
+        "stateMutability": "pure"
+    },
+    {
+        "type": "function",
+        "name": "encodeNttManagerMessage",
+        "inputs": [
+            {
+                "name": "message",
+                "type": "tuple",
+                "internalType": "struct ArkheRoyaltyGateway.NttManagerMessage",
+                "components": [
+                    {
+                        "name": "id",
+                        "type": "bytes32",
+                        "internalType": "bytes32"
+                    },
+                    {
+                        "name": "sender",
+                        "type": "bytes32",
+                        "internalType": "bytes32"
+                    },
+                    {
+                        "name": "payload",
+                        "type": "bytes",
+                        "internalType": "bytes"
+                    }
+                ]
+            }
+        ],
+        "outputs": [
+            {
+                "name": "",
+                "type": "bytes",
+                "internalType": "bytes"
+            }
+        ],
+        "stateMutability": "pure"
+    },
+    {
+        "type": "function",
         "name": "encodeNttPayload",
         "inputs": [
             {
@@ -349,6 +633,47 @@
                 "name": "clientNonce",
                 "type": "bytes32",
                 "internalType": "bytes32"
+            }
+        ],
+        "outputs": [
+            {
+                "name": "",
+                "type": "bytes",
+                "internalType": "bytes"
+            }
+        ],
+        "stateMutability": "pure"
+    },
+    {
+        "type": "function",
+        "name": "encodeTransceiverMessage",
+        "inputs": [
+            {
+                "name": "message",
+                "type": "tuple",
+                "internalType": "struct ArkheRoyaltyGateway.TransceiverMessage",
+                "components": [
+                    {
+                        "name": "sourceNttManagerAddress",
+                        "type": "bytes32",
+                        "internalType": "bytes32"
+                    },
+                    {
+                        "name": "recipientNttManagerAddress",
+                        "type": "bytes32",
+                        "internalType": "bytes32"
+                    },
+                    {
+                        "name": "nttManagerPayload",
+                        "type": "bytes",
+                        "internalType": "bytes"
+                    },
+                    {
+                        "name": "transceiverPayload",
+                        "type": "bytes",
+                        "internalType": "bytes"
+                    }
+                ]
             }
         ],
         "outputs": [
@@ -597,6 +922,70 @@
     },
     {
         "type": "function",
+        "name": "pendingQueuedSettlements",
+        "inputs": [
+            {
+                "name": "",
+                "type": "bytes32",
+                "internalType": "bytes32"
+            }
+        ],
+        "outputs": [
+            {
+                "name": "vaaHash",
+                "type": "bytes32",
+                "internalType": "bytes32"
+            },
+            {
+                "name": "nttManagerMessageDigest",
+                "type": "bytes32",
+                "internalType": "bytes32"
+            },
+            {
+                "name": "workId",
+                "type": "bytes32",
+                "internalType": "bytes32"
+            },
+            {
+                "name": "provenanceHash",
+                "type": "bytes32",
+                "internalType": "bytes32"
+            },
+            {
+                "name": "emitterChainId",
+                "type": "uint16",
+                "internalType": "uint16"
+            },
+            {
+                "name": "emitterAddress",
+                "type": "bytes32",
+                "internalType": "bytes32"
+            },
+            {
+                "name": "sequence",
+                "type": "uint64",
+                "internalType": "uint64"
+            },
+            {
+                "name": "amount",
+                "type": "uint256",
+                "internalType": "uint256"
+            },
+            {
+                "name": "recipient",
+                "type": "address",
+                "internalType": "address"
+            },
+            {
+                "name": "queuedAt",
+                "type": "uint64",
+                "internalType": "uint64"
+            }
+        ],
+        "stateMutability": "view"
+    },
+    {
+        "type": "function",
         "name": "renounceRole",
         "inputs": [
             {
@@ -640,6 +1029,19 @@
                 "name": "",
                 "type": "address",
                 "internalType": "contract IERC20"
+            }
+        ],
+        "stateMutability": "view"
+    },
+    {
+        "type": "function",
+        "name": "royaltyTokenDecimals",
+        "inputs": [],
+        "outputs": [
+            {
+                "name": "",
+                "type": "uint8",
+                "internalType": "uint8"
             }
         ],
         "stateMutability": "view"
@@ -1051,6 +1453,55 @@
     },
     {
         "type": "event",
+        "name": "WormholeRoyaltyQueued",
+        "inputs": [
+            {
+                "name": "vaaHash",
+                "type": "bytes32",
+                "indexed": true,
+                "internalType": "bytes32"
+            },
+            {
+                "name": "nttManagerMessageDigest",
+                "type": "bytes32",
+                "indexed": true,
+                "internalType": "bytes32"
+            },
+            {
+                "name": "workId",
+                "type": "bytes32",
+                "indexed": true,
+                "internalType": "bytes32"
+            },
+            {
+                "name": "provenanceHash",
+                "type": "bytes32",
+                "indexed": false,
+                "internalType": "bytes32"
+            },
+            {
+                "name": "recipient",
+                "type": "address",
+                "indexed": false,
+                "internalType": "address"
+            },
+            {
+                "name": "amount",
+                "type": "uint256",
+                "indexed": false,
+                "internalType": "uint256"
+            },
+            {
+                "name": "queuedAt",
+                "type": "uint64",
+                "indexed": false,
+                "internalType": "uint64"
+            }
+        ],
+        "anonymous": false
+    },
+    {
+        "type": "event",
         "name": "WormholeRoyaltySettled",
         "inputs": [
             {
@@ -1263,6 +1714,17 @@
     },
     {
         "type": "error",
+        "name": "QueuedSettlementNotFound",
+        "inputs": [
+            {
+                "name": "nttManagerMessageDigest",
+                "type": "bytes32",
+                "internalType": "bytes32"
+            }
+        ]
+    },
+    {
+        "type": "error",
         "name": "ReentrancyGuardReentrantCall",
         "inputs": []
     },
@@ -1295,6 +1757,17 @@
                 "name": "actual",
                 "type": "uint256",
                 "internalType": "uint256"
+            }
+        ]
+    },
+    {
+        "type": "error",
+        "name": "TransferAlreadyQueued",
+        "inputs": [
+            {
+                "name": "nttManagerMessageDigest",
+                "type": "bytes32",
+                "internalType": "bytes32"
             }
         ]
     },

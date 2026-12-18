@@ -4,7 +4,7 @@ use base64::Engine as _;
 use ed25519_dalek::{
     Signature as Ed25519Signature, Verifier as _, VerifyingKey as Ed25519VerifyingKey,
 };
-use k256::ecdsa::SigningKey;
+use k256::ecdsa::{Signature, SigningKey};
 use postgresql_embedded::{PostgreSQL, SettingsBuilder, VersionReq};
 use serde_json::{json, Value};
 use sha3::{Digest, Keccak256};
@@ -73,6 +73,41 @@ fn deterministic_guardian_keys(count: usize) -> (Vec<SigningKey>, GuardianSet) {
         addresses.push(addr);
     }
     (signing_keys, GuardianSet::new(4, addresses))
+}
+
+/// secp256k1 curve order `n` (big-endian).
+const SECP256K1_ORDER_N: [u8; 32] = [
+    0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFE,
+    0xBA, 0xAE, 0xDC, 0xE6, 0xAF, 0x48, 0xA0, 0x3B, 0xBF, 0xD2, 0x5E, 0x8C, 0xD0, 0x36, 0x41, 0x41,
+];
+
+/// Replaces the guardian signature at `signature_slot` from `(r, s, v)` to its malleable
+/// high-s complement `(r, n - s, v ^ 1)` in place.
+fn malleate_guardian_signature_high_s(raw_vaa: &mut [u8], signature_slot: usize) {
+    let sig_start = 6 + signature_slot * 66 + 1;
+    let s_slice = &mut raw_vaa[sig_start + 32..sig_start + 64];
+    let mut borrow = 0u16;
+    for i in (0..32).rev() {
+        let n_byte = u16::from(SECP256K1_ORDER_N[i]);
+        let s_byte = u16::from(s_slice[i]) + borrow;
+        if n_byte >= s_byte {
+            s_slice[i] = (n_byte - s_byte) as u8;
+            borrow = 0;
+        } else {
+            s_slice[i] = (n_byte + 256 - s_byte) as u8;
+            borrow = 1;
+        }
+    }
+    assert_eq!(borrow, 0, "s must be strictly less than secp256k1 order n");
+    raw_vaa[sig_start + 64] ^= 1;
+
+    let mutated_sig =
+        Signature::from_slice(&raw_vaa[sig_start..sig_start + 64]).expect("valid secp256k1 sig");
+    assert_ne!(
+        mutated_sig.normalize_s(),
+        mutated_sig,
+        "malleated signature must have high-s component"
+    );
 }
 
 #[test]
@@ -215,6 +250,18 @@ fn parse_and_verify_vaa_enforces_double_keccak_and_secp256k1_guardians() {
             now_unix: 1_700_000_000
         }
     ));
+
+    // 9. Malleable high-s complement (r, n - s, v ^ 1) for guardian 0 fails closed with InvalidSignature
+    let mut high_s_vaa = valid_vaa.clone();
+    malleate_guardian_signature_high_s(&mut high_s_vaa, 0);
+    let err = parse_and_verify_vaa(&high_s_vaa, 13, &trusted, &provider).unwrap_err();
+    assert!(matches!(
+        err,
+        WormholeNttError::InvalidSignature {
+            guardian_index: 0,
+            ..
+        }
+    ));
 }
 
 #[tokio::test]
@@ -274,6 +321,83 @@ async fn relayer_verifies_vaa_and_prevents_replay_and_tampering() {
         .unwrap_err();
     assert!(matches!(err, WormholeNttError::InvalidSignature { .. }));
     assert_eq!(solana.calls.load(Ordering::SeqCst), 0);
+
+    // Malleable high-s guardian signature rejected by WormholeNttRelayer::relay_vaa
+    let mut high_s_vaa = vaa.clone();
+    malleate_guardian_signature_high_s(&mut high_s_vaa, 0);
+    let err = relayer
+        .relay_vaa(&high_s_vaa, &payload.work_id, &payload.provenance_hash)
+        .await
+        .unwrap_err();
+    assert!(matches!(
+        err,
+        WormholeNttError::InvalidSignature {
+            guardian_index: 0,
+            ..
+        }
+    ));
+    assert_eq!(solana.calls.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test]
+async fn relayer_preserves_verified_urn_work_id_on_settled_receipt() {
+    let (keys, guardian_set) = deterministic_guardian_keys(4);
+    let provider = Arc::new(StaticGuardianSetProvider::new([guardian_set]));
+
+    let mut trusted = HashMap::new();
+    trusted.insert(WormholeChainId::Ethereum.id(), hex::encode(emitter_bytes()));
+
+    let solana = Arc::new(MockSolanaNtt::default());
+    let store = Arc::new(InMemoryVaaStore::default());
+    let relayer = WormholeNttRelayer::new(solana.clone(), store, provider, trusted, 3)
+        .with_settlement_enabled(true);
+
+    let payload = sample_payload();
+    let expected_urn = "arkhe:work:ntt-001";
+    assert_eq!(payload.work_id, expected_urn);
+
+    let params = VaaEnvelopeParams {
+        guardian_set_index: 4,
+        signature_count: 3,
+        timestamp: 1_700_000_000,
+        nonce: 2,
+        emitter_chain: WormholeChainId::Ethereum.id(),
+        emitter_address_32: emitter_bytes(),
+        sequence: 88,
+        consistency_level: 15,
+    };
+    let signers: Vec<(u8, &SigningKey)> = keys
+        .iter()
+        .take(3)
+        .enumerate()
+        .map(|(idx, sk)| (idx as u8, sk))
+        .collect();
+    let vaa = sign_vaa(&params, &payload, &signers).unwrap();
+
+    // Mismatched URN must still fail closed with ProvenanceMismatch
+    let mismatch = relayer
+        .relay_vaa(&vaa, "arkhe:work:wrong-urn", &payload.provenance_hash)
+        .await;
+    assert!(matches!(
+        mismatch,
+        Err(WormholeNttError::ProvenanceMismatch { .. })
+    ));
+    assert_eq!(solana.calls.load(Ordering::SeqCst), 0);
+
+    // Verified URN must be preserved verbatim on the settled receipt (not overwritten by 64-char hex digest)
+    let receipt = relayer
+        .relay_vaa(&vaa, expected_urn, &payload.provenance_hash)
+        .await
+        .expect("verified URN settlement must succeed");
+    assert_eq!(receipt.work_id, expected_urn);
+    assert_eq!(receipt.provenance_hash, payload.provenance_hash);
+    assert_eq!(solana.calls.load(Ordering::SeqCst), 1);
+
+    let stored = relayer
+        .get_receipt(&receipt.vaa_hash)
+        .await
+        .expect("settled receipt must be stored");
+    assert_eq!(stored.work_id, expected_urn);
 }
 
 async fn temporary_postgres() -> (PostgreSQL, PgPool) {

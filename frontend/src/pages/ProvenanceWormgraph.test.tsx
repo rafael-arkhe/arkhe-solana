@@ -165,11 +165,17 @@ describe('ProvenanceWormgraph AKG-MMR-v2 file upload, Demo Offline proof, and re
 
     await waitFor(() => {
       expect(proofTextarea.value).toBe(proofJson);
+      const loadStatus = screen.getByTestId('wormgraph-proof-load-status');
+      expect(loadStatus.getAttribute('role')).toBe('status');
+      expect(loadStatus.getAttribute('aria-live')).toBe('polite');
+      expect(loadStatus.getAttribute('aria-atomic')).toBe('true');
+      expect(loadStatus.textContent).toContain('proof.json');
     });
 
     await user.click(screen.getByRole('button', { name: /Verificar Inclusão/i }));
 
     await waitFor(() => {
+      expect(screen.queryByTestId('wormgraph-proof-load-status')).toBeNull();
       const status = screen.getByRole('status');
       expect(status.textContent).toContain(AKG_MMR_PROFILE_ID);
       expect(status.textContent).toContain('verificada localmente via WASM');
@@ -194,12 +200,18 @@ describe('ProvenanceWormgraph AKG-MMR-v2 file upload, Demo Offline proof, and re
       expect(hashInput.value).toBe(works[0].recordHashHex);
       expect(rootInput.value).toMatch(/^[0-9a-f]{64}$/);
       expect(proofTextarea.value).toContain(`"profile": "${AKG_MMR_PROFILE_ID}"`);
+      const loadStatus = screen.getByTestId('wormgraph-proof-load-status');
+      expect(loadStatus.getAttribute('role')).toBe('status');
+      expect(loadStatus.getAttribute('aria-live')).toBe('polite');
+      expect(loadStatus.getAttribute('aria-atomic')).toBe('true');
+      expect(loadStatus.textContent).toContain('AKG-MMR-v2');
     });
 
     // Click 2: Verificar Inclusão
     await user.click(screen.getByRole('button', { name: /Verificar Inclusão/i }));
 
     await waitFor(() => {
+      expect(screen.queryByTestId('wormgraph-proof-load-status')).toBeNull();
       const status = screen.getByRole('status');
       expect(status.textContent).toContain(AKG_MMR_PROFILE_ID);
       expect(status.textContent).toContain('verificada localmente via WASM');
@@ -274,6 +286,7 @@ describe('ProvenanceWormgraph AKG-MMR-v2 file upload, Demo Offline proof, and re
       expect(alert.textContent).toContain(
         'Não foi possível ler o arquivo de prova .json selecionado.',
       );
+      expect(screen.queryByTestId('wormgraph-proof-load-status')).toBeNull();
     });
   });
 });

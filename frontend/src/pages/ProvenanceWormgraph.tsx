@@ -55,6 +55,7 @@ export default function ProvenanceWormgraph() {
   const [proofInput, setProofInput] = useState('');
   const [proofFileName, setProofFileName] = useState<string | null>(null);
   const [isLoadingDemoProof, setIsLoadingDemoProof] = useState(false);
+  const [proofLoadStatus, setProofLoadStatus] = useState<string | null>(null);
   const [verifyError, setVerifyError] = useState<string | null>(null);
   const [isVerifying, setIsVerifying] = useState(false);
   const [verificationResult, setVerificationResult] = useState<MmrVerificationResult | null>(null);
@@ -79,6 +80,7 @@ export default function ProvenanceWormgraph() {
       if (localMatch) {
         setSelectedWork(localMatch);
         setRecordHashHex(localMatch.recordHashHex);
+        setProofLoadStatus(null);
         return;
       }
 
@@ -102,6 +104,7 @@ export default function ProvenanceWormgraph() {
 
       setSelectedWork(record);
       setRecordHashHex(record.recordHashHex);
+      setProofLoadStatus(null);
     } catch (err) {
       setSelectedWork(null);
       setSearchError(formatSolanaError(err));
@@ -127,6 +130,7 @@ export default function ProvenanceWormgraph() {
             setSelectedWork(localMatch);
             setRecordHashHex(localMatch.recordHashHex);
             setSearchError(null);
+            setProofLoadStatus(null);
           }
           return;
         }
@@ -145,6 +149,7 @@ export default function ProvenanceWormgraph() {
           setSelectedWork(record);
           setRecordHashHex(record.recordHashHex);
           setSearchError(null);
+          setProofLoadStatus(null);
         } else {
           setSelectedWork(null);
           setSearchError(
@@ -173,6 +178,7 @@ export default function ProvenanceWormgraph() {
         if (cancelled || !bundle) return;
         setExpectedRootOverride(bundle.rootHex);
         setProofInput(bundle.proofJson);
+        setProofLoadStatus(null);
         setVerifyError(null);
         setVerificationResult(null);
         setVerificationReceipt(null);
@@ -194,6 +200,7 @@ export default function ProvenanceWormgraph() {
   };
 
   const handleProofFileSelect = async (file: File) => {
+    setProofLoadStatus(null);
     setVerifyError(null);
     setVerificationResult(null);
     setVerificationReceipt(null);
@@ -207,6 +214,7 @@ export default function ProvenanceWormgraph() {
       }
       setProofInput(text);
       setProofFileName(file.name);
+      setProofLoadStatus(t('wormgraph.verifyProofFileLoadedStatus', { fileName: file.name }));
     } catch {
       setVerifyError(t('wormgraph.verifyProofFileReadError'));
     }
@@ -214,6 +222,7 @@ export default function ProvenanceWormgraph() {
 
   const handleLoadDemoProof = async () => {
     if (!isDemo) return;
+    setProofLoadStatus(null);
     setVerifyError(null);
     setVerificationResult(null);
     setVerificationReceipt(null);
@@ -246,6 +255,7 @@ export default function ProvenanceWormgraph() {
       setExpectedRootOverride(generated.root_hash_hex);
       setProofInput(formattedProof);
       setProofFileName(null);
+      setProofLoadStatus(t('wormgraph.demoSampleLoadedStatus'));
     } catch (err) {
       setVerifyError(err instanceof Error ? err.message : t('wormgraph.loadDemoProofError'));
     } finally {
@@ -280,6 +290,7 @@ export default function ProvenanceWormgraph() {
   };
   const handleVerifySubmit = async (event: FormEvent) => {
     event.preventDefault();
+    setProofLoadStatus(null);
     setVerifyError(null);
     setVerificationResult(null);
     setVerificationReceipt(null);
@@ -447,6 +458,7 @@ export default function ProvenanceWormgraph() {
                     setSelectedWork(w);
                     setRecordHashHex(w.recordHashHex);
                     setSearchError(null);
+                    setProofLoadStatus(null);
                     setVerifyError(null);
                     setVerificationResult(null);
                     setVerificationReceipt(null);
@@ -609,11 +621,20 @@ export default function ProvenanceWormgraph() {
               id="verify-proof"
               rows={4}
               value={proofInput}
-              onChange={(e) => setProofInput(e.target.value)}
+              onChange={(e) => {
+                setProofInput(e.target.value);
+                setProofLoadStatus(null);
+              }}
               placeholder='{"profile":"AKG-MMR-v2","leaf_index":0,"total_leaves":1,"hashes":[],"directions":[]}'
               className={getFormControlClassName('primary', 'w-full px-3.5 py-2 font-code-sm')}
             />
           </FormField>
+
+          {proofLoadStatus && (
+            <StatusBanner variant="status" dataTestId="wormgraph-proof-load-status">
+              <span>{proofLoadStatus}</span>
+            </StatusBanner>
+          )}
 
           {verifyError && (
             <StatusBanner variant="error">
@@ -672,7 +693,7 @@ export default function ProvenanceWormgraph() {
             <button
               type="submit"
               disabled={!recordHashHex.trim() || !proofInput.trim() || isVerifying}
-              className="px-4 py-2.5 rounded-lg bg-[#7c3aed] hover:bg-[#6d28d9] disabled:opacity-50 disabled:cursor-not-allowed text-white text-xs font-medium transition-colors inline-flex items-center gap-2"
+              className="px-4 py-2.5 rounded-lg bg-[#7c3aed] hover:bg-[#6d28d9] disabled:opacity-50 disabled:cursor-not-allowed text-white text-xs font-medium transition-colors inline-flex items-center gap-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-tertiary focus-visible:ring-offset-2 focus-visible:ring-offset-surface-container-low"
             >
               {isVerifying ? (
                 <>

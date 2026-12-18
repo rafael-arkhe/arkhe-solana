@@ -154,11 +154,15 @@ export const SOLANA_APP_CATALOG = {
   'wormgraph.proofDropzoneSelected': 'Arquivo de prova carregado: {fileName}',
   'wormgraph.proofDropzoneDescription':
     'Importe o arquivo .json da prova AKG-MMR-v2 ou cole o conteúdo manualmente abaixo.',
+  'wormgraph.verifyProofFileLoadedStatus':
+    'Arquivo de prova {fileName} carregado. Pronto para verificação local.',
   'wormgraph.verifyProofFileReadError':
     'Não foi possível ler o arquivo de prova .json selecionado.',
   'wormgraph.verifyProofFileEmptyError': 'O arquivo de prova .json selecionado está vazio.',
   'wormgraph.loadDemoProofButton': 'Carregar prova de exemplo',
   'wormgraph.loadingDemoProofButton': 'Gerando prova de exemplo...',
+  'wormgraph.demoSampleLoadedStatus':
+    'Prova de exemplo AKG-MMR-v2 carregada localmente. Pronta para verificação.',
   'wormgraph.loadDemoProofError': 'Não foi possível gerar a prova de exemplo no Modo Demo Offline.',
   'wormgraph.demoSampleNoWorksError':
     'Nenhuma obra disponível no Modo Demo Offline para gerar a prova de exemplo.',
