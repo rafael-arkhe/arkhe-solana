@@ -4,10 +4,12 @@ export type IdlFieldType =
   | 'publicKey'
   | 'u64'
   | 'u8'
+  | 'bool'
   | 'bytes'
   | 'string'
-  | { array: ['u8', 32] }
-  | { array: [{ array: ['u8', 32] }, 16] };
+  | { array: [IdlFieldType, number] }
+  | { vec: IdlFieldType }
+  | { defined: string };
 
 export type ArkheVerify = {
   version: '0.1.0';
@@ -21,9 +23,13 @@ export type ArkheVerify = {
       | 'proposeAuthority'
       | 'acceptAuthority'
       | 'postMmrRoot'
+      | 'configureSlhDsaEmergencyRoot'
+      | 'emergencyRotateAuthorityWithStark'
       | 'setSlhDsaCommitment'
+      | 'verifyMmrInclusion'
       | 'anchorRecord'
-      | 'settleRoyalty';
+      | 'settleRoyalty'
+      | 'settleRoyaltyWithMmrProof';
     accounts: Array<{
       name: string;
       isMut: boolean;
@@ -44,15 +50,28 @@ export type ArkheVerify = {
       }>;
     };
   }>;
+  types: Array<{
+    name: 'MmrInclusionProofArgs' | 'CompactStarkRotationProof';
+    type: {
+      kind: 'struct';
+      fields: Array<{
+        name: string;
+        type: IdlFieldType;
+      }>;
+    };
+  }>;
   events: Array<{
     name:
       | 'CheckpointInitializedEvent'
       | 'AuthorityProposedEvent'
-      | 'AuthorityTransferredEvent'
+      | 'AuthorityAcceptedEvent'
       | 'MmrRootPostedEvent'
       | 'WorkAnchoredEvent'
       | 'RoyaltySettledEvent'
-      | 'SlhDsaCommitmentUpdatedEvent';
+      | 'MmrInclusionVerifiedEvent'
+      | 'SlhDsaCommitmentUpdatedEvent'
+      | 'SlhDsaEmergencyRootConfiguredEvent'
+      | 'EmergencyAuthorityRotatedEvent';
     fields: Array<{
       name: string;
       type: IdlFieldType;
@@ -70,7 +89,7 @@ export const IDL: ArkheVerify = idlJson as ArkheVerify;
 
 export function formatIdlType(type: IdlFieldType): string {
   if (typeof type === 'string') return type;
-  const [inner, len] = type.array;
-  const innerStr = typeof inner === 'string' ? inner : formatIdlType(inner);
-  return `[${innerStr}; ${len}]`;
+  if ('array' in type) return `[${formatIdlType(type.array[0])}; ${type.array[1]}]`;
+  if ('vec' in type) return `Vec<${formatIdlType(type.vec)}>`;
+  return type.defined;
 }

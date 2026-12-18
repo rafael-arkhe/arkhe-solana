@@ -5,6 +5,7 @@ import userEvent from '@testing-library/user-event';
 import { useState } from 'react';
 import { MemoryRouter, Route, Routes, useNavigate } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { AppRoutes, RouteLoadingFallback } from '../App';
 import {
   getNetworkOptions,
   SOLANA_CUSTOM_RPC_STORAGE_KEY,
@@ -29,6 +30,9 @@ let currentAirdropStatus: AirdropStatus = { state: 'idle', message: null, signat
 let currentCustomRpcEditorOpen = false;
 
 vi.mock('@solana/wallet-adapter-react', () => ({
+  useConnection: () => ({
+    connection: {},
+  }),
   useWallet: () => ({
     connected: true,
     publicKey: null,
@@ -88,12 +92,28 @@ vi.mock('../solana/SolanaWorkspaceContext', () => ({
         lastUpdated: Date.now(),
         error: null,
       },
+      refreshTelemetry: vi.fn(),
       balanceSol: currentMode === 'demo' ? null : currentBalanceSol,
       airdropStatus:
         currentMode === 'demo'
           ? { state: 'idle' as const, message: null, signature: null }
           : currentAirdropStatus,
       requestDevnetAirdrop: mockRequestDevnetAirdrop,
+      programId: '85bCURXZaXqGuFG6iwAUVnjexm5FwNZwUj9odzUAJwaY',
+      works: [],
+      isLoadingWorks: false,
+      worksError: null,
+      refreshWorks: vi.fn(),
+      mmrCheckpoint: null,
+      isLoadingCheckpoint: false,
+      refreshMmrCheckpoint: vi.fn(),
+      activities: [],
+      clearActivities: vi.fn(),
+      executeAnchorTransaction: vi.fn(),
+      registerDemoWork: vi.fn(),
+      settleDemoRoyalty: vi.fn(),
+      getDemoProofForWork: () => null,
+      getRecordExplorerUrl: () => null,
     };
   },
 }));
@@ -427,5 +447,50 @@ describe('AppShell accessibility', () => {
     expect(header).not.toBeNull();
     expect(header?.textContent).toContain('#312.450.000');
     expect(header?.textContent).not.toContain('#312,450,000');
+  });
+
+  it('exposes accessible role="status" and aria-busy="true" on RouteLoadingFallback', () => {
+    render(<RouteLoadingFallback label="Carregando Arquitetura..." />);
+
+    const status = screen.getByRole('status');
+    expect(status.getAttribute('aria-busy')).toBe('true');
+    expect(status.getAttribute('aria-live')).toBe('polite');
+    expect(status.textContent).toContain('Carregando Arquitetura...');
+  });
+
+  it('renders /creator synchronously and lazy-loads all secondary routes offline', async () => {
+    currentMode = 'demo';
+
+    // /creator must render synchronously without waiting for React.lazy Suspense
+    const creatorRender = render(
+      <MemoryRouter initialEntries={['/creator']}>
+        <AppRoutes />
+      </MemoryRouter>,
+    );
+    expect(
+      screen.getByRole('heading', { level: 1, name: /Obras Ancoradas na Solana/i }),
+    ).toBeTruthy();
+    creatorRender.unmount();
+
+    const lazyRouteExpectations: Array<{ path: string; heading: RegExp }> = [
+      { path: '/', heading: /Obras Ancoradas na Solana/i },
+      { path: '/architecture', heading: /Arquitetura do Protocolo Arkhe/i },
+      { path: '/wormgraph', heading: /WormGraph|Proveniência/i },
+      { path: '/royalties', heading: /Royalties|Liquidação/i },
+      { path: '/registration', heading: /Registrar|Registro/i },
+      { path: '/benchmark', heading: /Benchmark BLAKE3/i },
+    ];
+
+    for (const { path, heading } of lazyRouteExpectations) {
+      const { unmount } = render(
+        <MemoryRouter initialEntries={[path]}>
+          <AppRoutes />
+        </MemoryRouter>,
+      );
+
+      const h1 = await screen.findByRole('heading', { level: 1, name: heading });
+      expect(h1).toBeTruthy();
+      unmount();
+    }
   });
 });

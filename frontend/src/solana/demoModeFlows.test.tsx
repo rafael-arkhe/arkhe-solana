@@ -299,8 +299,11 @@ describe('Demo Offline end-to-end consumer flows under React 19 StrictMode', () 
     navigateFn!(`/wormgraph?sig=${encodeURIComponent(registered.signature)}&mode=demo`);
 
     await waitFor(() => {
+      const hashInput = screen.getByLabelText(/Resumo BLAKE3 da Obra/i) as HTMLInputElement;
+      expect(hashInput.value).toBe(newHash);
       const proofTextarea = screen.getByLabelText(/Prova de Inclusão/i) as HTMLTextAreaElement;
       expect(proofTextarea.value).toContain('"profile":"AKG-MMR-v2"');
+      expect(proofTextarea.value).toContain('"leaf_index":2');
       expect(proofTextarea.value).toContain('"total_leaves":3');
     });
 

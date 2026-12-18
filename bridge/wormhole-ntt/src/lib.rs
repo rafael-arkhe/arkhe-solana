@@ -2,12 +2,15 @@
 
 pub mod client;
 pub mod error;
+#[path = "../../http_config.rs"]
+pub mod http_config;
 pub mod relayer;
 pub mod types;
 pub mod vaa;
 
 pub use client::{VaaProvider, WormholescanClient};
 pub use error::WormholeNttError;
+pub use http_config::{build_bridge_http_client, send_with_transient_retries, BridgeHttpConfig};
 #[cfg(any(test, feature = "in-memory-store"))]
 pub use relayer::InMemoryVaaStore;
 pub use relayer::{

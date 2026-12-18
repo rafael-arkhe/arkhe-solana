@@ -2,6 +2,8 @@
 
 pub mod client;
 pub mod error;
+#[path = "../../http_config.rs"]
+pub mod http_config;
 pub mod postgres_store;
 pub mod relayer;
 pub mod solana_rpc;
@@ -9,6 +11,7 @@ pub mod types;
 
 pub use client::{AttestationProvider, CircleIrisClient};
 pub use error::CctpError;
+pub use http_config::{build_bridge_http_client, send_with_transient_retries, BridgeHttpConfig};
 #[cfg(any(test, feature = "in-memory-store"))]
 pub use relayer::InMemoryNonceStore;
 pub use relayer::{CctpRelayer, PostgresNonceStore, SettlementNonceStore, SolanaSettlementPort};

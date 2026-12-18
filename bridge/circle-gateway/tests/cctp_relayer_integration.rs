@@ -1,5 +1,4 @@
 use async_trait::async_trait;
-use axum::{routing::get, Json, Router};
 use circle_gateway::{
     deterministic_settlement_nonce, parse_gateway_abi, AttestationProvider, CctpBurnEvent,
     CctpBurnRequest, CctpDomain, CctpError, CctpRelayer, CircleAttestation, CircleIrisClient,
@@ -7,7 +6,6 @@ use circle_gateway::{
     SolanaSettlementPort,
 };
 use postgresql_embedded::{PostgreSQL, SettingsBuilder, VersionReq};
-use serde_json::json;
 use sqlx::PgPool;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
@@ -272,49 +270,62 @@ async fn circle_iris_client_times_out_on_stalled_socket() {
         Err(CctpError::InvalidRequest(_))
     ));
 
-    let app = Router::new().route(
-        "/v2/messages/{source_domain}",
-        get(|| async {
-            tokio::time::sleep(Duration::from_secs(3)).await;
-            Json(json!({ "messages": [{ "status": "complete", "attestation": "0x01" }] }))
-        }),
-    );
-
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let server = tokio::spawn(async move {
-        axum::serve(listener, app).await.unwrap();
+        let mut held_streams = Vec::new();
+        while let Ok((stream, _)) = listener.accept().await {
+            held_streams.push(stream);
+        }
     });
 
-    let client = CircleIrisClient::with_timeouts(
-        format!("http://{addr}"),
-        Duration::from_millis(150),
-        Duration::from_millis(150),
-    )
-    .expect("valid CircleIrisClient with bounded timeouts");
+    let client = Arc::new(
+        CircleIrisClient::with_timeouts(
+            format!("http://{addr}"),
+            Duration::from_secs(1),
+            Duration::from_millis(150),
+        )
+        .expect("valid CircleIrisClient timeouts"),
+    );
 
-    let started = Instant::now();
+    let start = Instant::now();
     let err = tokio::time::timeout(
         Duration::from_secs(1),
         client.fetch_attestation(
             CctpDomain::Ethereum.id(),
             &format!("0x{}", "1".repeat(64)),
-            &"b".repeat(64),
+            &format!("0x{}", "a".repeat(64)),
         ),
     )
     .await
     .expect("CircleIrisClient must time out before outer 1s guard")
-    .unwrap_err();
+    .expect_err("stalled socket must fail with timeout error");
+    let elapsed = start.elapsed();
 
     assert!(
         matches!(err, CctpError::Transport(_)),
-        "expected Transport timeout error, got {err:?}"
+        "expected Transport error on stalled socket, got {err:?}"
     );
     assert!(
-        started.elapsed() < Duration::from_secs(1),
-        "request should abort promptly near configured 150ms timeout, took {:?}",
-        started.elapsed()
+        elapsed >= Duration::from_millis(100) && elapsed < Duration::from_secs(2),
+        "expected request to time out near 150ms, elapsed={elapsed:?}"
     );
+
+    // Verify that when wired into CctpRelayer, a timed-out attestation fetch releases
+    // the in-flight nonce so a subsequent attempt is not blocked by DuplicateNonce.
+    let solana = Arc::new(MockSolanaPort::default());
+    let store = Arc::new(InMemoryNonceStore::default());
+    let relayer = CctpRelayer::new(client, solana.clone(), store);
+    let event = sample_event();
+
+    let first_err = relayer.relay_burn_event(&event).await.unwrap_err();
+    assert!(matches!(first_err, CctpError::Transport(_)));
+    let second_err = relayer.relay_burn_event(&event).await.unwrap_err();
+    assert!(
+        matches!(second_err, CctpError::Transport(_)),
+        "timed-out attempt must release in-flight nonce rather than stranding DuplicateNonce, got {second_err:?}"
+    );
+    assert_eq!(solana.calls.load(Ordering::SeqCst), 0);
 
     server.abort();
 }

@@ -1,17 +1,97 @@
 import { ThemeProvider } from '@arkhe/ui/shell';
+import { type ComponentType, lazy, Suspense } from 'react';
 import { BrowserRouter, Navigate, Route, Routes, useLocation } from 'react-router-dom';
 import { AppShell } from './components/AppShell';
 import CreatorDashboard from './pages/CreatorDashboard';
-import FullstackArchitecture from './pages/FullstackArchitecture';
-import ProvenanceWormgraph from './pages/ProvenanceWormgraph';
-import RoyaltiesSolanaBlinks from './pages/RoyaltiesSolanaBlinks';
-import WorkRegistrationC2Pa from './pages/WorkRegistrationC2Pa';
 import { SolanaProvider } from './solana/SolanaProvider';
-import WebGPUBenchmarkPage from './ui/pages/WebGPUBenchmarkPage';
+
+const FullstackArchitecture = lazy(() => import('./pages/FullstackArchitecture'));
+const ProvenanceWormgraph = lazy(() => import('./pages/ProvenanceWormgraph'));
+const RoyaltiesSolanaBlinks = lazy(() => import('./pages/RoyaltiesSolanaBlinks'));
+const WorkRegistrationC2Pa = lazy(() => import('./pages/WorkRegistrationC2Pa'));
+const WebGPUBenchmarkPage = lazy(() => import('./ui/pages/WebGPUBenchmarkPage'));
+
+export interface RouteLoadingFallbackProps {
+  label?: string;
+}
+
+export function RouteLoadingFallback({ label = 'Carregando seção...' }: RouteLoadingFallbackProps) {
+  return (
+    <div
+      role="status"
+      aria-live="polite"
+      aria-busy="true"
+      className="bg-surface-container-low border border-outline-variant rounded-xl p-6 flex items-center gap-3 text-sm text-on-surface-variant"
+    >
+      <span
+        aria-hidden="true"
+        className="inline-block w-4 h-4 rounded-full border-2 border-primary border-t-transparent animate-spin shrink-0"
+      />
+      <span>{label}</span>
+    </div>
+  );
+}
+
+export interface LazyRouteDefinition {
+  path: '/architecture' | '/wormgraph' | '/royalties' | '/registration' | '/benchmark';
+  label: string;
+  Component: ComponentType;
+}
+
+export const LAZY_ROUTES: readonly LazyRouteDefinition[] = [
+  {
+    path: '/architecture',
+    label: 'Arquitetura',
+    Component: FullstackArchitecture,
+  },
+  {
+    path: '/wormgraph',
+    label: 'WormGraph',
+    Component: ProvenanceWormgraph,
+  },
+  {
+    path: '/royalties',
+    label: 'Royalties',
+    Component: RoyaltiesSolanaBlinks,
+  },
+  {
+    path: '/registration',
+    label: 'Registrar Obra',
+    Component: WorkRegistrationC2Pa,
+  },
+  {
+    path: '/benchmark',
+    label: 'Benchmark',
+    Component: WebGPUBenchmarkPage,
+  },
+];
 
 function CreatorRedirect() {
   const location = useLocation();
   return <Navigate to={{ pathname: '/creator', search: location.search }} replace />;
+}
+
+export function AppRoutes() {
+  return (
+    <Routes>
+      <Route element={<AppShell />}>
+        <Route path="/" element={<CreatorRedirect />} />
+        <Route path="/creator" element={<CreatorDashboard />} />
+        {LAZY_ROUTES.map(({ path, label, Component }) => (
+          <Route
+            key={path}
+            path={path}
+            element={
+              <Suspense fallback={<RouteLoadingFallback label={`Carregando ${label}...`} />}>
+                <Component />
+              </Suspense>
+            }
+          />
+        ))}
+        <Route path="*" element={<CreatorRedirect />} />
+      </Route>
+    </Routes>
+  );
 }
 
 function App() {
@@ -19,18 +99,7 @@ function App() {
     <ThemeProvider defaultTheme="dark">
       <BrowserRouter>
         <SolanaProvider>
-          <Routes>
-            <Route element={<AppShell />}>
-              <Route path="/" element={<CreatorRedirect />} />
-              <Route path="/creator" element={<CreatorDashboard />} />
-              <Route path="/architecture" element={<FullstackArchitecture />} />
-              <Route path="/wormgraph" element={<ProvenanceWormgraph />} />
-              <Route path="/royalties" element={<RoyaltiesSolanaBlinks />} />
-              <Route path="/registration" element={<WorkRegistrationC2Pa />} />
-              <Route path="/benchmark" element={<WebGPUBenchmarkPage />} />
-              <Route path="*" element={<CreatorRedirect />} />
-            </Route>
-          </Routes>
+          <AppRoutes />
         </SolanaProvider>
       </BrowserRouter>
     </ThemeProvider>
