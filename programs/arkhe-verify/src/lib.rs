@@ -3,7 +3,7 @@
 use crate::program::ArkheVerify;
 use anchor_lang::prelude::*;
 use anchor_lang::solana_program::{
-    blake3, ed25519_program, hash::hash as sha256_hash, instruction::Instruction,
+    blake3, ed25519_program, hash::hash as sha256_hash, instruction::Instruction, program::invoke,
     sysvar::instructions as sysvar_instructions,
 };
 use anchor_lang::system_program;
@@ -88,8 +88,15 @@ pub const SLH_DSA_STARK_PROOF_VERSION_V1: u8 = 1;
 /// Separador de domínio BLAKE3 para entradas públicas da rotação emergencial SLH-DSA via STARK.
 pub const SLH_DSA_STARK_DOMAIN: &[u8] = b"ARKHE-SOLANA-SLH-DSA-STARK-ROTATION-V1";
 
-/// Separador de domínio BLAKE3 para vínculo Fiat-Shamir da prova STARK compacta.
-pub const SLH_DSA_STARK_FRI_BIND_DOMAIN: &[u8] = b"ARKHE-STARK-FRI-BIND-V1";
+/// Sobrecarga fixa (em bytes) de uma transação legacy Solana para `emergency_rotate_authority_with_stark`
+/// (1 assinatura = 65 B, cabeçalho = 3 B, 4 chaves = 129 B, blockhash = 32 B, metadados da instrução = 8 B,
+/// discriminador + argumentos fixos = 181 B => 418 B antes de `proof_bytes`).
+pub const EMERGENCY_ROTATE_TX_FIXED_OVERHEAD_BYTES: usize = 237 + 181;
+
+/// Estima o tamanho serializado de uma transação legacy Solana para `emergency_rotate_authority_with_stark`.
+pub fn estimate_emergency_rotate_tx_bytes(proof_bytes_len: usize) -> usize {
+    EMERGENCY_ROTATE_TX_FIXED_OVERHEAD_BYTES.saturating_add(proof_bytes_len)
+}
 
 /// Timelock mínimo em slots para ativação de um programa verificador STARK emergencial
 /// (~24 horas considerando ~400 ms por slot na Solana: 86_400 s / 0,4 s = 216_000 slots).
@@ -228,37 +235,29 @@ pub fn compute_emergency_stark_public_inputs_digest(
     .to_bytes()
 }
 
-/// Calcula a tag Fiat-Shamir BLAKE3 vinculando `fri_root`, `public_inputs_digest`
-/// e o corpo compacto da abertura FRI (`proof_bytes[32..]`).
-pub fn compute_compact_stark_binding_tag(
-    fri_root: &[u8; 32],
-    public_inputs_digest: &[u8; 32],
-    fri_opening_payload: &[u8],
-) -> [u8; 32] {
-    blake3::hashv(&[
-        SLH_DSA_STARK_FRI_BIND_DOMAIN,
-        fri_root,
-        public_inputs_digest,
-        fri_opening_payload,
-    ])
-    .to_bytes()
-}
-
-/// Valida fail-closed uma rotação emergencial de autoridade via compromisso SLH-DSA
-/// e prova STARK compacta, garantindo conformidade com o teto de 1232 B/tx da Solana.
+/// Valida fail-closed as pré-condições de uma rotação emergencial de autoridade via compromisso
+/// SLH-DSA antes de delegar a verificação criptográfica STARK via CPI para `emergency_verifier_program`,
+/// garantindo conformidade estrita com o teto de 1232 B/tx da Solana.
 #[allow(clippy::too_many_arguments)]
 pub fn validate_emergency_stark_rotation(
     checkpoint_authority: Pubkey,
     checkpoint_slh_dsa_root_commitment: [u8; 32],
     checkpoint_emergency_rotation_epoch: u64,
-    stark_emergency_enabled: bool,
+    checkpoint_emergency_verifier_program: Pubkey,
+    provided_verifier_program: Pubkey,
     new_authority: Pubkey,
     rotation_epoch: u64,
     envelope_hash: [u8; 32],
     stark_proof: &CompactStarkRotationProof,
-) -> Result<()> {
-    require!(
-        stark_emergency_enabled,
+) -> Result<[u8; 32]> {
+    require_keys_neq!(
+        checkpoint_emergency_verifier_program,
+        Pubkey::default(),
+        ArkheError::StarkEmergencyVerificationDisabled
+    );
+    require_keys_eq!(
+        provided_verifier_program,
+        checkpoint_emergency_verifier_program,
         ArkheError::StarkEmergencyVerificationDisabled
     );
     require!(
@@ -302,6 +301,10 @@ pub fn validate_emergency_stark_rotation(
             && stark_proof.proof_bytes.len() <= MAX_COMPACT_STARK_PROOF_LEN,
         ArkheError::InvalidStarkRotationProof
     );
+    require!(
+        estimate_emergency_rotate_tx_bytes(stark_proof.proof_bytes.len()) <= MAX_SOLANA_TX_BYTES,
+        ArkheError::InvalidStarkRotationProof
+    );
 
     let expected_public_inputs = compute_emergency_stark_public_inputs_digest(
         &crate::ID,
@@ -316,17 +319,7 @@ pub fn validate_emergency_stark_rotation(
         ArkheError::InvalidStarkRotationProof
     );
 
-    let expected_tag = compute_compact_stark_binding_tag(
-        &stark_proof.fri_root,
-        &stark_proof.public_inputs_digest,
-        &stark_proof.proof_bytes[32..],
-    );
-    require!(
-        stark_proof.proof_bytes[..32] == expected_tag,
-        ArkheError::InvalidStarkRotationProof
-    );
-
-    Ok(())
+    Ok(expected_public_inputs)
 }
 
 /// Separador de domínio de folha `AKG-MMR-v2`: `BLAKE3(0x00 || leaf)`.
@@ -1025,8 +1018,9 @@ pub mod arkhe_verify {
         Ok(())
     }
 
-    /// Substitui `checkpoint.authority` mediante prova STARK compacta atestando verificação
-    /// off-chain de quórum `SLH-DSA-SHA2-128s` sobre `slh_dsa_root_commitment` (< 1232 B/tx).
+    /// Substitui `checkpoint.authority` mediante delegação CPI fail-closed para
+    /// `checkpoint.emergency_verifier_program` (`verify_slh_dsa_rotation_proof`),
+    /// exigindo retorno `Ok(())` do verificador externo e conformidade estrita com < 1232 B/tx.
     pub fn emergency_rotate_authority_with_stark(
         ctx: Context<EmergencyRotateAuthorityWithStark>,
         new_authority: Pubkey,
@@ -1035,18 +1029,31 @@ pub mod arkhe_verify {
         stark_proof: CompactStarkRotationProof,
     ) -> Result<()> {
         let checkpoint = &mut ctx.accounts.checkpoint;
-        let verifier_configured = checkpoint.emergency_verifier_program != Pubkey::default()
-            && ctx.accounts.emergency_verifier_program.key()
-                == checkpoint.emergency_verifier_program;
-        validate_emergency_stark_rotation(
+        let verifier_program_key = ctx.accounts.emergency_verifier_program.key();
+        let public_inputs_digest = validate_emergency_stark_rotation(
             checkpoint.authority,
             checkpoint.slh_dsa_root_commitment,
             checkpoint.emergency_rotation_epoch,
-            verifier_configured,
+            checkpoint.emergency_verifier_program,
+            verifier_program_key,
             new_authority,
             rotation_epoch,
             envelope_hash,
             &stark_proof,
+        )?;
+        require!(
+            ctx.accounts.emergency_verifier_program.executable,
+            ArkheError::StarkEmergencyVerificationDisabled
+        );
+
+        let cpi_ix = build_verify_slh_dsa_rotation_proof_cpi_instruction(
+            checkpoint.emergency_verifier_program,
+            public_inputs_digest,
+            &stark_proof.proof_bytes,
+        )?;
+        invoke(
+            &cpi_ix,
+            &[ctx.accounts.emergency_verifier_program.to_account_info()],
         )?;
 
         let slot = Clock::get()?.slot;
@@ -2722,14 +2729,14 @@ mod tests {
         }
     }
 
-    fn make_valid_compact_stark_proof(
+    fn make_compact_stark_proof_envelope(
         current_authority: &Pubkey,
         new_authority: &Pubkey,
         slh_dsa_root_commitment: [u8; 32],
         rotation_epoch: u64,
         envelope_hash: [u8; 32],
         fri_root: [u8; 32],
-        fri_opening: &[u8],
+        proof_bytes: Vec<u8>,
     ) -> CompactStarkRotationProof {
         let public_inputs_digest = compute_emergency_stark_public_inputs_digest(
             &crate::ID,
@@ -2739,10 +2746,6 @@ mod tests {
             rotation_epoch,
             &envelope_hash,
         );
-        let tag = compute_compact_stark_binding_tag(&fri_root, &public_inputs_digest, fri_opening);
-        let mut proof_bytes = Vec::with_capacity(32 + fri_opening.len());
-        proof_bytes.extend_from_slice(&tag);
-        proof_bytes.extend_from_slice(fri_opening);
         CompactStarkRotationProof {
             version: SLH_DSA_STARK_PROOF_VERSION_V1,
             slh_dsa_root_commitment,
@@ -2753,55 +2756,131 @@ mod tests {
     }
 
     #[test]
-    fn emergency_rotate_authority_rejects_invalid_stark_and_respects_tx_size() {
+    fn emergency_rotate_fails_closed_when_verifier_unset_or_mismatched() {
         let current_authority = Pubkey::new_unique();
         let new_authority = Pubkey::new_unique();
+        let configured_verifier = Pubkey::new_unique();
+        let rogue_verifier = Pubkey::new_unique();
         let commitment = blake3::hash(b"arkhe-slh-dsa-quorum-root-v1").to_bytes();
         let envelope_hash = blake3::hash(b"slh-dsa-emergency-envelope-1").to_bytes();
         let fri_root = blake3::hash(b"fri-merkle-root-v1").to_bytes();
-        let fri_opening = vec![0xA5u8; 192];
+        let proof_bytes = vec![0xA5u8; 224];
 
-        let valid_proof = make_valid_compact_stark_proof(
+        let proof_envelope = make_compact_stark_proof_envelope(
             &current_authority,
             &new_authority,
             commitment,
             1,
             envelope_hash,
             fri_root,
-            &fri_opening,
+            proof_bytes.clone(),
         );
 
-        assert!(validate_emergency_stark_rotation(
+        // Fail-closed quando `emergency_verifier_program == Pubkey::default()` (estado padrão).
+        let unset_err = validate_emergency_stark_rotation(
             current_authority,
             commitment,
             0,
-            false,
+            Pubkey::default(),
+            Pubkey::default(),
             new_authority,
             1,
             envelope_hash,
-            &valid_proof,
+            &proof_envelope,
         )
-        .is_err());
+        .unwrap_err();
+        assert_eq!(
+            unset_err,
+            error!(ArkheError::StarkEmergencyVerificationDisabled)
+        );
 
-        assert!(validate_emergency_stark_rotation(
+        // Fail-closed mesmo se o chamador informar um programa verificador arbitrário enquanto o PDA está zerado.
+        let unset_with_provided_err = validate_emergency_stark_rotation(
             current_authority,
             commitment,
             0,
-            true,
+            Pubkey::default(),
+            configured_verifier,
             new_authority,
             1,
             envelope_hash,
-            &valid_proof,
+            &proof_envelope,
         )
-        .is_ok());
+        .unwrap_err();
+        assert_eq!(
+            unset_with_provided_err,
+            error!(ArkheError::StarkEmergencyVerificationDisabled)
+        );
 
-        let mut wrong_commitment_proof = valid_proof.clone();
+        // Fail-closed quando a conta de verificador passada diverge do `emergency_verifier_program` no PDA.
+        let mismatch_err = validate_emergency_stark_rotation(
+            current_authority,
+            commitment,
+            0,
+            configured_verifier,
+            rogue_verifier,
+            new_authority,
+            1,
+            envelope_hash,
+            &proof_envelope,
+        )
+        .unwrap_err();
+        assert_eq!(
+            mismatch_err,
+            error!(ArkheError::StarkEmergencyVerificationDisabled)
+        );
+
+        // Pré-validação aceita apenas quando o verificador coincide e encaminha o digest para a CPI.
+        let digest = validate_emergency_stark_rotation(
+            current_authority,
+            commitment,
+            0,
+            configured_verifier,
+            configured_verifier,
+            new_authority,
+            1,
+            envelope_hash,
+            &proof_envelope,
+        )
+        .expect("pré-validação com verificador configurado deve produzir digest para CPI");
+        assert_eq!(digest, proof_envelope.public_inputs_digest);
+
+        // Construtor de instrução CPI falha fechado para `Pubkey::default()` e serializa corretamente o payload.
+        assert_eq!(
+            build_verify_slh_dsa_rotation_proof_cpi_instruction(
+                Pubkey::default(),
+                digest,
+                &proof_bytes
+            )
+            .unwrap_err(),
+            error!(ArkheError::StarkEmergencyVerificationDisabled)
+        );
+        let cpi_ix = build_verify_slh_dsa_rotation_proof_cpi_instruction(
+            configured_verifier,
+            digest,
+            &proof_bytes,
+        )
+        .expect("instrução CPI válida");
+        assert_eq!(cpi_ix.program_id, configured_verifier);
+        assert!(cpi_ix.accounts.is_empty());
+        assert_eq!(
+            &cpi_ix.data[..8],
+            &verify_slh_dsa_rotation_proof_discriminator()
+        );
+        let decoded_args = VerifySlhDsaRotationProofArgs::try_from_slice(&cpi_ix.data[8..])
+            .expect("argumentos CPI Borsh válidos");
+        assert_eq!(decoded_args.public_inputs_digest, digest);
+        assert_eq!(decoded_args.proof_bytes, proof_bytes);
+
+        // Rejeita compromisso SLH-DSA divergente, replay de época e assinatura SLH-DSA bruta (7856 B > 1232 B/tx).
+        let mut wrong_commitment_proof = proof_envelope.clone();
         wrong_commitment_proof.slh_dsa_root_commitment[0] ^= 0xff;
         assert!(validate_emergency_stark_rotation(
             current_authority,
             commitment,
             0,
-            true,
+            configured_verifier,
+            configured_verifier,
             new_authority,
             1,
             envelope_hash,
@@ -2809,39 +2888,27 @@ mod tests {
         )
         .is_err());
 
-        let mut tampered_proof = valid_proof.clone();
-        tampered_proof.proof_bytes[40] ^= 0x01;
-        assert!(validate_emergency_stark_rotation(
-            current_authority,
-            commitment,
-            0,
-            true,
-            new_authority,
-            1,
-            envelope_hash,
-            &tampered_proof,
-        )
-        .is_err());
-
         assert!(validate_emergency_stark_rotation(
             current_authority,
             commitment,
             1,
-            true,
+            configured_verifier,
+            configured_verifier,
             new_authority,
             1,
             envelope_hash,
-            &valid_proof,
+            &proof_envelope,
         )
         .is_err());
 
-        let mut raw_slh_sig_proof = valid_proof.clone();
+        let mut raw_slh_sig_proof = proof_envelope.clone();
         raw_slh_sig_proof.proof_bytes = vec![0x42u8; 7856];
         assert!(validate_emergency_stark_rotation(
             current_authority,
             commitment,
             0,
-            true,
+            configured_verifier,
+            configured_verifier,
             new_authority,
             1,
             envelope_hash,
@@ -2849,18 +2916,129 @@ mod tests {
         )
         .is_err());
 
+        // Limite estrito de 1232 B/tx para a transação serializada de rotação emergencial.
         let ix_data = crate::instruction::EmergencyRotateAuthorityWithStark {
             new_authority,
             rotation_epoch: 1,
             envelope_hash,
-            stark_proof: valid_proof,
+            stark_proof: proof_envelope,
         }
         .data();
-        let estimated_serialized_tx_bytes = 212 + ix_data.len();
+        let estimated_serialized_tx_bytes = 237 + ix_data.len();
+        assert_eq!(
+            estimated_serialized_tx_bytes,
+            estimate_emergency_rotate_tx_bytes(proof_bytes.len())
+        );
         assert!(
-            estimated_serialized_tx_bytes < MAX_SOLANA_TX_BYTES,
+            estimated_serialized_tx_bytes <= MAX_SOLANA_TX_BYTES,
             "transação de rotação emergencial ({estimated_serialized_tx_bytes} B) excedeu o teto de {MAX_SOLANA_TX_BYTES} B/tx"
         );
+    }
+
+    #[test]
+    fn emergency_verifier_activation_requires_bpf_upgrade_authority_and_timelock() {
+        let upgrade_authority = Pubkey::new_unique();
+        let compromised_checkpoint_authority = Pubkey::new_unique();
+        let verifier_program = Pubkey::new_unique();
+        let propose_slot = 500_000u64;
+
+        // `checkpoint.authority` comprometida NÃO pode propor nem ativar verificador externo.
+        assert_eq!(
+            validate_emergency_verifier_proposal(
+                Some(upgrade_authority),
+                compromised_checkpoint_authority,
+                verifier_program,
+                propose_slot,
+            )
+            .unwrap_err(),
+            error!(ArkheError::UnauthorizedUpgradeAuthority)
+        );
+        assert_eq!(
+            validate_emergency_verifier_proposal(
+                None,
+                upgrade_authority,
+                verifier_program,
+                propose_slot,
+            )
+            .unwrap_err(),
+            error!(ArkheError::UnauthorizedUpgradeAuthority)
+        );
+
+        // Endereços inválidos (default, System Program, próprio programa) são rejeitados.
+        for invalid_program in [Pubkey::default(), system_program::ID, crate::ID] {
+            assert_eq!(
+                validate_emergency_verifier_proposal(
+                    Some(upgrade_authority),
+                    upgrade_authority,
+                    invalid_program,
+                    propose_slot,
+                )
+                .unwrap_err(),
+                error!(ArkheError::InvalidEmergencyVerifierProgram)
+            );
+        }
+
+        // Proposta válida pela `upgrade_authority` agenda ativação para `slot + 216_000` (~24h).
+        let activation_slot = validate_emergency_verifier_proposal(
+            Some(upgrade_authority),
+            upgrade_authority,
+            verifier_program,
+            propose_slot,
+        )
+        .expect("proposta válida pela upgrade_authority BPF");
+        assert_eq!(
+            activation_slot,
+            propose_slot + EMERGENCY_VERIFIER_TIMELOCK_SLOTS
+        );
+
+        // Ativação sem proposta pendente falha fechado.
+        assert_eq!(
+            validate_emergency_verifier_activation(
+                Some(upgrade_authority),
+                upgrade_authority,
+                Pubkey::default(),
+                activation_slot,
+                activation_slot,
+            )
+            .unwrap_err(),
+            error!(ArkheError::NoPendingEmergencyVerifier)
+        );
+
+        // Ativação antes do decurso do timelock de 24h falha mesmo com `upgrade_authority`.
+        assert_eq!(
+            validate_emergency_verifier_activation(
+                Some(upgrade_authority),
+                upgrade_authority,
+                verifier_program,
+                activation_slot,
+                activation_slot - 1,
+            )
+            .unwrap_err(),
+            error!(ArkheError::EmergencyVerifierTimelockNotElapsed)
+        );
+
+        // `checkpoint.authority` comprometida NÃO pode ativar mesmo após o timelock.
+        assert_eq!(
+            validate_emergency_verifier_activation(
+                Some(upgrade_authority),
+                compromised_checkpoint_authority,
+                verifier_program,
+                activation_slot,
+                activation_slot,
+            )
+            .unwrap_err(),
+            error!(ArkheError::UnauthorizedUpgradeAuthority)
+        );
+
+        // Apenas `upgrade_authority` BPF em `slot >= activation_slot` consegue ativar.
+        assert!(validate_emergency_verifier_activation(
+            Some(upgrade_authority),
+            upgrade_authority,
+            verifier_program,
+            activation_slot,
+            activation_slot,
+        )
+        .is_ok());
     }
 
     fn compact_u16_len(v: usize) -> usize {
