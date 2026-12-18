@@ -1844,4 +1844,105 @@ mod tests {
         assert_eq!(verified.recipient_ntt_manager_address, expected_manager);
         assert_eq!(refreshing.refreshes.load(Ordering::SeqCst), 2);
     }
+
+    #[tokio::test]
+    async fn solana_wormhole_guardian_set_provider_fetches_caches_and_refreshes_pda() {
+        use axum::{routing::post, Json, Router};
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use tokio::net::TcpListener;
+
+        let wormhole_core = [0x66u8; 32];
+        let wormhole_core_b58 = bs58::encode(wormhole_core).into_string();
+        let expected_pda = derive_wormhole_guardian_set_pda(&wormhole_core, 4).unwrap();
+        let expected_pda_b58 = bs58::encode(expected_pda).into_string();
+
+        let (keys, _) = test_guardian_keys(3);
+        let addrs: Vec<[u8; 20]> = keys
+            .iter()
+            .map(|k| ethereum_address_from_verifying_key(k.verifying_key()))
+            .collect();
+
+        // Borsh-encode GuardianSetData: index(u32 LE) + keys(Vec<[u8;20]>) + creation(u32 LE) + expiration(u32 LE)
+        let mut raw_account = Vec::new();
+        raw_account.extend_from_slice(&4u32.to_le_bytes());
+        raw_account.extend_from_slice(&(addrs.len() as u32).to_le_bytes());
+        for addr in &addrs {
+            raw_account.extend_from_slice(addr);
+        }
+        raw_account.extend_from_slice(&1_700_000_000u32.to_le_bytes());
+        raw_account.extend_from_slice(&0u32.to_le_bytes());
+        let data_b64 = base64::engine::general_purpose::STANDARD.encode(&raw_account);
+
+        let rpc_calls = Arc::new(AtomicUsize::new(0));
+        let rpc_calls_srv = rpc_calls.clone();
+        let pda_srv = expected_pda_b58.clone();
+        let data_srv = data_b64.clone();
+
+        let app = Router::new().route(
+            "/",
+            post(move |Json(req): Json<Value>| {
+                let rpc_calls_srv = rpc_calls_srv.clone();
+                let pda_srv = pda_srv.clone();
+                let data_srv = data_srv.clone();
+                async move {
+                    rpc_calls_srv.fetch_add(1, Ordering::SeqCst);
+                    assert_eq!(req["method"].as_str(), Some("getAccountInfo"));
+                    let requested_pda = req["params"][0].as_str().unwrap_or("");
+                    if requested_pda == pda_srv {
+                        Json(json!({
+                            "jsonrpc": "2.0",
+                            "id": 1,
+                            "result": {
+                                "context": { "slot": 500 },
+                                "value": { "data": [data_srv, "base64"] }
+                            }
+                        }))
+                    } else {
+                        Json(json!({
+                            "jsonrpc": "2.0",
+                            "id": 1,
+                            "result": { "context": { "slot": 500 }, "value": null }
+                        }))
+                    }
+                }
+            }),
+        );
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            axum::serve(listener, app).await.unwrap();
+        });
+
+        let provider =
+            SolanaWormholeGuardianSetProvider::new(format!("http://{addr}"), &wormhole_core_b58)
+                .unwrap();
+
+        let set1 = provider.get_guardian_set(4).await.unwrap();
+        assert_eq!(set1.index, 4);
+        assert_eq!(set1.keys, addrs);
+        assert_eq!(set1.expiration_time, None);
+        assert_eq!(rpc_calls.load(Ordering::SeqCst), 1);
+
+        // Second get_guardian_set hits cache (no extra RPC call).
+        let set2 = provider.get_guardian_set(4).await.unwrap();
+        assert_eq!(set2, set1);
+        assert_eq!(rpc_calls.load(Ordering::SeqCst), 1);
+
+        // refresh_guardian_set bypasses cache and queries RPC.
+        let set3 = provider.refresh_guardian_set(4).await.unwrap();
+        assert_eq!(set3, set1);
+        assert_eq!(rpc_calls.load(Ordering::SeqCst), 2);
+
+        // Missing on-chain PDA returns UnknownGuardianSet.
+        let err = provider.get_guardian_set(99).await.unwrap_err();
+        assert!(matches!(
+            err,
+            WormholeNttError::UnknownGuardianSet {
+                guardian_set_index: 99
+            }
+        ));
+
+        server.abort();
+    }
 }
