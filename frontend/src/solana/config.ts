@@ -96,9 +96,17 @@ export function getSolanaExplorerUrl(
   kind: 'tx' | 'address',
   value: string,
   network: SolanaNetworkId,
+  activeEndpoint?: string,
 ): string {
   const options = getNetworkOptions();
-  const suffix = options[network].explorerClusterParam;
+  const resolvedEndpoint = (activeEndpoint?.trim() || options[network].endpoint).replace(
+    /\/+$/,
+    '',
+  );
+  const suffix =
+    network === 'devnet' && resolvedEndpoint === DEFAULT_DEVNET_RPC
+      ? '?cluster=devnet'
+      : `?cluster=custom&customUrl=${encodeURIComponent(resolvedEndpoint)}`;
   return `https://explorer.solana.com/${kind}/${value}${suffix}`;
 }
 

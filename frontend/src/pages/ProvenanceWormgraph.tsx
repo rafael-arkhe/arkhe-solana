@@ -34,8 +34,15 @@ export async function readProofFileText(file: File): Promise<string> {
 export default function ProvenanceWormgraph() {
   const [searchParams] = useSearchParams();
   const { connection } = useConnection();
-  const { mode, works, network, mmrCheckpoint, isLoadingCheckpoint, refreshMmrCheckpoint } =
-    useSolanaWorkspace();
+  const {
+    mode,
+    works,
+    network,
+    networkOption,
+    mmrCheckpoint,
+    isLoadingCheckpoint,
+    refreshMmrCheckpoint,
+  } = useSolanaWorkspace();
   const { t } = useSolanaCopy();
   const isDemo = mode === 'demo';
 
@@ -442,7 +449,12 @@ export default function ProvenanceWormgraph() {
                 </div>
                 {isLiveExplorerRecord(isDemo, selectedWork) ? (
                   <a
-                    href={getSolanaExplorerUrl('tx', selectedWork.signature, network)}
+                    href={getSolanaExplorerUrl(
+                      'tx',
+                      selectedWork.signature,
+                      network,
+                      networkOption?.endpoint,
+                    )}
                     target="_blank"
                     rel="noopener noreferrer"
                     className="inline-flex items-center gap-1 text-xs text-tertiary hover:underline"

@@ -1,15 +1,31 @@
 import { ThemeToggle } from '@arkhe/ui/shell';
 import { useWallet } from '@solana/wallet-adapter-react';
 import { WalletMultiButton } from '@solana/wallet-adapter-react-ui';
-import { Box, Check, ChevronDown, Menu, Radio, RotateCcw, WifiOff, X } from 'lucide-react';
+import {
+  Box,
+  Check,
+  ChevronDown,
+  Coins,
+  Menu,
+  Radio,
+  RotateCcw,
+  SlidersHorizontal,
+  WifiOff,
+  X,
+} from 'lucide-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom';
-import { getNetworkOptions, type SolanaNetworkId } from '../solana/config';
+import {
+  type DevnetOnboardingStep,
+  getNetworkOptions,
+  type SolanaNetworkId,
+} from '../solana/config';
 import {
   buildUrlWithWorkspaceMode,
   parseExplicitWorkspaceModeFromSearch,
 } from '../solana/demoWorkspace';
 import { useSolanaWorkspace, type WorkspaceMode } from '../solana/SolanaWorkspaceContext';
+import { DevnetOnboardingModal } from './DevnetOnboardingModal';
 import { ErrorBoundary } from './ErrorBoundary';
 import { ShellListbox, type ShellListboxOption } from './ShellListbox';
 
@@ -39,6 +55,11 @@ export function AppShell({ defaultMobileNavOpen = false }: AppShellProps = {}) {
     network,
     networkOption,
     setNetwork,
+    rpcPool,
+    onboardingOpen: contextOnboardingOpen,
+    onboardingStep: contextOnboardingStep,
+    openDevnetOnboarding: contextOpenDevnetOnboarding,
+    closeDevnetOnboarding: contextCloseDevnetOnboarding,
     telemetry,
     balanceSol,
   } = useSolanaWorkspace();
@@ -46,9 +67,34 @@ export function AppShell({ defaultMobileNavOpen = false }: AppShellProps = {}) {
   const location = useLocation();
   const navigate = useNavigate();
   const [mobileNavOpen, setMobileNavOpen] = useState(defaultMobileNavOpen);
+  const [localOnboardingOpen, setLocalOnboardingOpen] = useState(false);
+  const [localOnboardingStep, setLocalOnboardingStep] = useState<DevnetOnboardingStep>(1);
   const [prevPathname, setPrevPathname] = useState(location.pathname);
   const mainRef = useRef<HTMLElement>(null);
   const mobileToggleRef = useRef<HTMLButtonElement>(null);
+  const onboardingTriggerRef = useRef<HTMLElement | null>(null);
+
+  const isOnboardingOpen = contextOnboardingOpen ?? localOnboardingOpen;
+  const activeOnboardingStep = contextOnboardingStep ?? localOnboardingStep;
+
+  const handleOpenOnboarding = (step: DevnetOnboardingStep, trigger?: HTMLElement | null) => {
+    onboardingTriggerRef.current =
+      trigger ?? (document.activeElement instanceof HTMLElement ? document.activeElement : null);
+    if (contextOpenDevnetOnboarding) {
+      contextOpenDevnetOnboarding(step, onboardingTriggerRef.current);
+    } else {
+      setLocalOnboardingStep(step);
+      setLocalOnboardingOpen(true);
+    }
+  };
+
+  const handleCloseOnboarding = () => {
+    if (contextCloseDevnetOnboarding) {
+      contextCloseDevnetOnboarding();
+    } else {
+      setLocalOnboardingOpen(false);
+    }
+  };
 
   if (location.pathname !== prevPathname) {
     setPrevPathname(location.pathname);
@@ -62,10 +108,12 @@ export function AppShell({ defaultMobileNavOpen = false }: AppShellProps = {}) {
     return (Object.keys(options) as SolanaNetworkId[]).map((id) => ({
       value: id,
       label: options[id].label,
-      description: options[id].endpoint,
+      description: id === network ? networkOption.endpoint : options[id].endpoint,
     }));
-  }, []);
+  }, [network, networkOption.endpoint]);
   const isDemo = mode === 'demo';
+  const activeRpcHealth = rpcPool?.endpoints.find((ep) => ep.url === rpcPool.activeEndpoint);
+  const isZeroBalance = !isDemo && connected && balanceSol !== null && balanceSol <= 0;
 
   useEffect(() => {
     if (!mobileNavOpen) return;
@@ -257,6 +305,23 @@ export function AppShell({ defaultMobileNavOpen = false }: AppShellProps = {}) {
                     <div className="flex items-center gap-1.5 text-sm font-medium text-on-surface">
                       <Radio className="w-3.5 h-3.5 text-tertiary shrink-0" aria-hidden="true" />
                       <span>{opt.label}</span>
+                      {selected && activeRpcHealth && !isDemo && (
+                        <span
+                          className={`px-1.5 py-0.5 rounded-full text-[10px] font-medium ${
+                            activeRpcHealth.status === 'healthy'
+                              ? 'bg-secondary-fixed/15 text-secondary-fixed'
+                              : activeRpcHealth.status === 'degraded'
+                                ? 'bg-solana-warning-soft text-solana-warning'
+                                : 'bg-surface-container text-on-surface-variant'
+                          }`}
+                        >
+                          {activeRpcHealth.status === 'healthy'
+                            ? 'Saudável'
+                            : activeRpcHealth.status === 'degraded'
+                              ? 'Degradado'
+                              : 'RPC'}
+                        </span>
+                      )}
                     </div>
                     {opt.description && (
                       <p className="font-code-sm text-[11px] text-on-surface-variant truncate mt-0.5">
@@ -274,14 +339,44 @@ export function AppShell({ defaultMobileNavOpen = false }: AppShellProps = {}) {
               )}
             />
 
-            {/* Connected SOL balance pill (Live mode only) */}
-            {!isDemo && connected && balanceSol !== null && (
-              <div
-                data-testid="sol-balance-pill"
-                className="hidden md:flex items-center px-2.5 h-9 rounded-lg bg-surface-container-low border border-outline-variant font-code-sm text-xs tabular-nums text-secondary"
+            {/* RPC & Devnet Onboarding Trigger (Live mode only) */}
+            {!isDemo && (
+              <button
+                type="button"
+                data-testid="devnet-onboarding-trigger"
+                onClick={(event) => handleOpenOnboarding(1, event.currentTarget)}
+                aria-label="Configurar RPC e assistente Devnet"
+                title="Configurar RPC e assistente Devnet"
+                className="p-2 h-9 rounded-lg bg-surface-container-low border border-outline-variant hover:border-outline text-on-surface-variant hover:text-on-surface transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-tertiary"
               >
-                {balanceSol.toFixed(3)} SOL
-              </div>
+                <SlidersHorizontal className="w-4 h-4" aria-hidden="true" />
+              </button>
+            )}
+
+            {/* Connected SOL balance pill (Live mode only; zero-balance opens Step 3 Devnet funding) */}
+            {!isDemo && connected && balanceSol !== null && (
+              <button
+                type="button"
+                data-testid="sol-balance-pill"
+                onClick={(event) =>
+                  handleOpenOnboarding(isZeroBalance ? 3 : 2, event.currentTarget)
+                }
+                aria-label={
+                  isZeroBalance
+                    ? 'Saldo zerado: abrir assistente Devnet para obter SOL'
+                    : `Saldo conectado: ${balanceSol.toFixed(3)} SOL. Abrir assistente Devnet.`
+                }
+                className={`hidden md:inline-flex items-center gap-1.5 px-2.5 h-9 rounded-lg border font-code-sm text-xs tabular-nums transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-tertiary ${
+                  isZeroBalance
+                    ? 'bg-solana-warning-soft border-solana-warning-border text-solana-warning hover:bg-solana-warning/15'
+                    : 'bg-surface-container-low border-outline-variant hover:border-outline text-secondary'
+                }`}
+              >
+                {isZeroBalance && <Coins className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />}
+                <span>
+                  {balanceSol.toFixed(3)} SOL{isZeroBalance ? ' · Obter SOL' : ''}
+                </span>
+              </button>
             )}
 
             {/* Theme Toggle */}
@@ -375,6 +470,15 @@ export function AppShell({ defaultMobileNavOpen = false }: AppShellProps = {}) {
           <Outlet />
         </ErrorBoundary>
       </main>
+
+      {isOnboardingOpen && (
+        <DevnetOnboardingModal
+          isOpen={isOnboardingOpen}
+          onClose={handleCloseOnboarding}
+          initialStep={activeOnboardingStep}
+          triggerRef={onboardingTriggerRef}
+        />
+      )}
     </div>
   );
 }

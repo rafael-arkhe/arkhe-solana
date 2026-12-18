@@ -142,6 +142,19 @@ const SolanaWorkspaceContext = createContext<SolanaWorkspaceContextValue | null>
 interface SolanaWorkspaceProviderProps {
   network: SolanaNetworkId;
   setNetwork: (network: SolanaNetworkId) => void;
+  rpcPool?: RpcPoolState;
+  probeRpcEndpoint?: (endpoint?: string) => Promise<RpcEndpointHealth | null>;
+  failoverToNextHealthyRpc?: (reason?: string) => Promise<string | null>;
+  setCustomRpcUrl?: (url: string | null) => { ok: boolean; error?: string };
+  selectRpcEndpoint?: (endpoint: string) => void;
+  reportRpcSuccess?: (endpoint: string, slot: number, latencyMs: number) => void;
+  reportRpcFailure?: (
+    endpoint: string,
+    error: unknown,
+    autoFailover: boolean,
+  ) => Promise<string | null>;
+  isTransactionInFlight?: boolean;
+  setTransactionInFlight?: (inFlight: boolean) => void;
   children: ReactNode;
 }
 
@@ -161,6 +174,15 @@ const PAUSED_TELEMETRY: RpcTelemetry = {
 function SolanaWorkspaceProviderInner({
   network,
   setNetwork,
+  rpcPool,
+  probeRpcEndpoint,
+  failoverToNextHealthyRpc,
+  setCustomRpcUrl,
+  selectRpcEndpoint,
+  reportRpcSuccess,
+  reportRpcFailure,
+  isTransactionInFlight = false,
+  setTransactionInFlight,
   children,
   routerLocation,
   routerNavigate,
@@ -176,7 +198,29 @@ function SolanaWorkspaceProviderInner({
     return typeof window !== 'undefined' ? resolveWorkspaceMode(window.location.search) : 'live';
   });
 
-  const networkOption = useMemo(() => getNetworkOptions()[network], [network]);
+  const [onboardingOpen, setOnboardingOpen] = useState(false);
+  const [onboardingStep, setOnboardingStep] = useState<DevnetOnboardingStep>(1);
+
+  const openDevnetOnboarding = useCallback((step: DevnetOnboardingStep = 1) => {
+    setOnboardingStep(step);
+    setOnboardingOpen(true);
+  }, []);
+
+  const closeDevnetOnboarding = useCallback(() => {
+    setOnboardingOpen(false);
+  }, []);
+
+  const networkOption = useMemo(() => {
+    const base = getNetworkOptions()[network];
+    if (!rpcPool || rpcPool.activeEndpoint === base.endpoint) {
+      return base;
+    }
+    return {
+      ...base,
+      endpoint: rpcPool.activeEndpoint,
+      explorerClusterParam: `?cluster=custom&customUrl=${encodeURIComponent(rpcPool.activeEndpoint)}`,
+    };
+  }, [network, rpcPool]);
   const programIdObj = useMemo(() => getArkheProgramId(), []);
   const programId = programIdObj.toBase58();
 
@@ -314,12 +358,29 @@ function SolanaWorkspaceProviderInner({
     };
   }, [syncModeFromSearch]);
 
+  const safeProbeRpcEndpoint = useCallback(
+    async (endpoint?: string): Promise<RpcEndpointHealth | null> => {
+      if (mode === 'demo' || !probeRpcEndpoint) return null;
+      return probeRpcEndpoint(endpoint);
+    },
+    [mode, probeRpcEndpoint],
+  );
+
+  const safeFailoverToNextHealthyRpc = useCallback(
+    async (reason?: string): Promise<string | null> => {
+      if (mode === 'demo' || !failoverToNextHealthyRpc) return null;
+      return failoverToNextHealthyRpc(reason);
+    },
+    [mode, failoverToNextHealthyRpc],
+  );
+
   const refreshTelemetry = useCallback(async () => {
     if (mode === 'demo') return;
     const start = performance.now();
     try {
       const slot = await connection.getSlot('confirmed');
       const latencyMs = Math.max(1, Math.round(performance.now() - start));
+      reportRpcSuccess?.(networkOption.endpoint, slot, latencyMs);
       setLiveTelemetry({
         slot,
         latencyMs,
@@ -333,8 +394,9 @@ function SolanaWorkspaceProviderInner({
         status: 'error',
         error: formatSolanaError(err),
       }));
+      await reportRpcFailure?.(networkOption.endpoint, err, true);
     }
-  }, [connection, mode]);
+  }, [connection, mode, networkOption.endpoint, reportRpcSuccess, reportRpcFailure]);
 
   const refreshBalance = useCallback(async () => {
     if (mode === 'demo') return;
@@ -366,10 +428,11 @@ function SolanaWorkspaceProviderInner({
     } catch (err) {
       setLiveWorks([]);
       setLiveWorksError(formatSolanaError(err));
+      void reportRpcFailure?.(networkOption.endpoint, err, true);
     } finally {
       setIsLoadingLiveWorks(false);
     }
-  }, [connection, publicKey, mode]);
+  }, [connection, publicKey, mode, networkOption.endpoint, reportRpcFailure]);
 
   const refreshMmrCheckpoint = useCallback(async () => {
     if (mode === 'demo') return;
@@ -475,6 +538,7 @@ function SolanaWorkspaceProviderInner({
           ...prev.filter((item) => item.id !== id),
         ]);
 
+        setTransactionInFlight?.(true);
         try {
           if (!publicKey) {
             throw new Error('Conecte uma carteira Solana para assinar esta transação.');
@@ -537,6 +601,8 @@ function SolanaWorkspaceProviderInner({
             ),
           );
           return null;
+        } finally {
+          setTransactionInFlight?.(false);
         }
       };
 
@@ -552,6 +618,7 @@ function SolanaWorkspaceProviderInner({
       refreshWorks,
       refreshMmrCheckpoint,
       refreshTelemetry,
+      setTransactionInFlight,
     ],
   );
 
@@ -580,9 +647,20 @@ function SolanaWorkspaceProviderInner({
       network,
       networkOption,
       setNetwork,
+      rpcPool,
+      probeRpcEndpoint: safeProbeRpcEndpoint,
+      failoverToNextHealthyRpc: safeFailoverToNextHealthyRpc,
+      setCustomRpcUrl,
+      selectRpcEndpoint,
+      isTransactionInFlight,
+      onboardingOpen,
+      onboardingStep,
+      openDevnetOnboarding,
+      closeDevnetOnboarding,
       programId,
       telemetry: mode === 'demo' ? PAUSED_TELEMETRY : liveTelemetry,
       refreshTelemetry,
+      refreshBalance,
       balanceSol: mode === 'demo' ? null : liveBalanceSol,
       works: mode === 'demo' ? demoWorks : liveWorks,
       isLoadingWorks: mode === 'demo' ? false : isLoadingLiveWorks,
@@ -604,9 +682,20 @@ function SolanaWorkspaceProviderInner({
       network,
       networkOption,
       setNetwork,
+      rpcPool,
+      safeProbeRpcEndpoint,
+      safeFailoverToNextHealthyRpc,
+      setCustomRpcUrl,
+      selectRpcEndpoint,
+      isTransactionInFlight,
+      onboardingOpen,
+      onboardingStep,
+      openDevnetOnboarding,
+      closeDevnetOnboarding,
       programId,
       liveTelemetry,
       refreshTelemetry,
+      refreshBalance,
       liveBalanceSol,
       demoWorks,
       liveWorks,

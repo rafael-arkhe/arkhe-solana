@@ -196,7 +196,12 @@ export function ActivityFeedPanel() {
                           </span>
                         )}
                         <a
-                          href={getSolanaExplorerUrl('tx', item.signature, network)}
+                          href={getSolanaExplorerUrl(
+                            'tx',
+                            item.signature,
+                            network,
+                            networkOption?.endpoint,
+                          )}
                           target="_blank"
                           rel="noopener noreferrer"
                           className="inline-flex items-center gap-1 text-xs font-medium text-tertiary hover:underline"

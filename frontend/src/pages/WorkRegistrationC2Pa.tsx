@@ -37,7 +37,8 @@ import { useSolanaWorkspace } from '../solana/SolanaWorkspaceContext';
 
 export default function WorkRegistrationC2Pa() {
   const { connected, publicKey } = useWallet();
-  const { mode, works, network, executeAnchorTransaction, registerDemoWork } = useSolanaWorkspace();
+  const { mode, works, network, networkOption, executeAnchorTransaction, registerDemoWork } =
+    useSolanaWorkspace();
   const { t } = useSolanaCopy();
   const isDemo = mode === 'demo';
   const effectiveAuthority = useMemo(
@@ -368,7 +369,12 @@ export default function WorkRegistrationC2Pa() {
               action={
                 isLiveExplorerRecord(isDemo) ? (
                   <a
-                    href={getSolanaExplorerUrl('tx', lastSignature, network)}
+                    href={getSolanaExplorerUrl(
+                      'tx',
+                      lastSignature,
+                      network,
+                      networkOption?.endpoint,
+                    )}
                     target="_blank"
                     rel="noopener noreferrer"
                     className="inline-flex items-center gap-1 text-xs font-medium text-tertiary hover:underline shrink-0"
@@ -432,7 +438,12 @@ export default function WorkRegistrationC2Pa() {
                   </div>
                   {isLiveExplorerRecord(isDemo, item) ? (
                     <a
-                      href={getSolanaExplorerUrl('tx', item.signature, network)}
+                      href={getSolanaExplorerUrl(
+                        'tx',
+                        item.signature,
+                        network,
+                        networkOption?.endpoint,
+                      )}
                       target="_blank"
                       rel="noopener noreferrer"
                       className="inline-flex items-center gap-1 text-xs text-tertiary hover:underline shrink-0"

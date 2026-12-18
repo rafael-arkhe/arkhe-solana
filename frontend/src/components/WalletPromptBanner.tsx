@@ -1,6 +1,8 @@
 import { useWalletModal } from '@solana/wallet-adapter-react-ui';
-import { AlertCircle, RotateCcw, Wallet } from 'lucide-react';
-import { useSolanaWorkspace } from '../solana/SolanaWorkspaceContext';
+import { AlertCircle, Coins, RefreshCw, RotateCcw, Server, Wallet, WifiOff } from 'lucide-react';
+import { useState } from 'react';
+import { classifySolanaError, type SolanaErrorCategory } from '../anchor/client';
+import { type DevnetOnboardingStep, useSolanaWorkspace } from '../solana/SolanaWorkspaceContext';
 import { StatusBanner } from './StatusBanner';
 
 interface ConnectWalletBannerProps {
@@ -51,30 +53,132 @@ export function ConnectWalletBanner({ actionLabel }: ConnectWalletBannerProps) {
   );
 }
 
-interface RpcErrorBannerProps {
+export interface RpcErrorBannerProps {
   message: string;
   onRetry: () => void;
+  category?: SolanaErrorCategory;
+  onFailover?: () => Promise<string | null>;
+  onOpenOnboarding?: (step?: DevnetOnboardingStep) => void;
 }
 
-export function RpcErrorBanner({ message, onRetry }: RpcErrorBannerProps) {
+export function RpcErrorBanner({
+  message,
+  onRetry,
+  category,
+  onFailover,
+  onOpenOnboarding,
+}: RpcErrorBannerProps) {
+  const workspace = useSolanaWorkspace();
+  const [isFailingOver, setIsFailingOver] = useState(false);
+  const [failoverFeedback, setFailoverFeedback] = useState<string | null>(null);
+
+  const classified = classifySolanaError(message);
+  const effectiveCategory = category ?? classified.category;
+  const isInsufficientFunds = effectiveCategory === 'insufficient_funds';
+  const onboardingStep: DevnetOnboardingStep = isInsufficientFunds ? 3 : 1;
+
+  const handleFailover = async () => {
+    setIsFailingOver(true);
+    setFailoverFeedback(null);
+    try {
+      const result = onFailover
+        ? await onFailover()
+        : await workspace?.failoverToNextHealthyRpc?.('Failover iniciado pelo banner de erro RPC');
+      if (typeof result === 'string' && result.length > 0) {
+        setFailoverFeedback(`RPC alternado para ${result}.`);
+        onRetry();
+      } else {
+        setFailoverFeedback(
+          'Nenhum fallback saudável respondeu. Configure um RPC personalizado ou use Demo Offline.',
+        );
+      }
+    } finally {
+      setIsFailingOver(false);
+    }
+  };
+
+  const handleOpenWizard = (trigger: HTMLElement) => {
+    if (onOpenOnboarding) {
+      onOpenOnboarding(onboardingStep);
+      return;
+    }
+    workspace?.openDevnetOnboarding?.(onboardingStep, trigger);
+  };
+
+  const title = isInsufficientFunds
+    ? 'Saldo insuficiente em SOL na carteira'
+    : effectiveCategory === 'rate_limited'
+      ? 'Limite de requisições (HTTP 429) no RPC Solana'
+      : 'Erro de conexão com o RPC Solana';
+
   return (
     <StatusBanner
       variant="error"
-      title="Erro de conexão com o RPC Solana"
+      title={title}
       className="rounded-xl p-4 sm:items-center"
       icon={<AlertCircle className="w-5 h-5 text-error shrink-0 mt-0.5" aria-hidden="true" />}
       action={
-        <button
-          type="button"
-          onClick={onRetry}
-          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-surface-container border border-error hover:border-on-error-container text-error text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-tertiary focus-visible:ring-offset-2 focus-visible:ring-offset-surface-container"
-        >
-          <RotateCcw className="w-3.5 h-3.5" aria-hidden="true" />
-          <span>Tentar novamente</span>
-        </button>
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={onRetry}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-surface-container border border-error hover:border-on-error-container text-error text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-tertiary focus-visible:ring-offset-2 focus-visible:ring-offset-surface-container"
+          >
+            <RotateCcw className="w-3.5 h-3.5" aria-hidden="true" />
+            <span>Tentar novamente</span>
+          </button>
+
+          {!isInsufficientFunds && (
+            <button
+              type="button"
+              data-testid="rpc-error-failover-btn"
+              disabled={isFailingOver}
+              onClick={() => void handleFailover()}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-surface-container border border-outline-interactive hover:border-outline text-on-surface text-xs font-medium transition-colors disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-tertiary focus-visible:ring-offset-2 focus-visible:ring-offset-surface-container"
+            >
+              <RefreshCw
+                className={`w-3.5 h-3.5 text-tertiary ${isFailingOver ? 'animate-spin' : ''}`}
+                aria-hidden="true"
+              />
+              <span>{isFailingOver ? 'Alternando RPC...' : 'Alternar RPC saudável'}</span>
+            </button>
+          )}
+
+          <button
+            type="button"
+            data-testid="rpc-error-onboarding-btn"
+            onClick={(event) => handleOpenWizard(event.currentTarget)}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#7c3aed] hover:bg-[#6d28d9] text-white text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-tertiary focus-visible:ring-offset-2 focus-visible:ring-offset-surface-container"
+          >
+            {isInsufficientFunds ? (
+              <>
+                <Coins className="w-3.5 h-3.5" aria-hidden="true" />
+                <span>Obter Devnet SOL</span>
+              </>
+            ) : (
+              <>
+                <Server className="w-3.5 h-3.5" aria-hidden="true" />
+                <span>Configurar RPC</span>
+              </>
+            )}
+          </button>
+
+          <button
+            type="button"
+            data-testid="rpc-error-demo-btn"
+            onClick={() => workspace?.setMode?.('demo')}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-solana-warning-border bg-solana-warning-soft hover:bg-solana-warning/15 text-solana-warning text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-tertiary focus-visible:ring-offset-2 focus-visible:ring-offset-surface-container"
+          >
+            <WifiOff className="w-3.5 h-3.5" aria-hidden="true" />
+            <span>Usar Demo Offline</span>
+          </button>
+        </div>
       }
     >
       <p className="text-xs text-on-surface-variant">{message}</p>
+      {failoverFeedback && (
+        <p className="text-xs text-on-surface mt-1 font-medium">{failoverFeedback}</p>
+      )}
     </StatusBanner>
   );
 }

@@ -37,8 +37,16 @@ function WorkRowSkeleton() {
 
 export default function CreatorDashboard() {
   const { connected, publicKey } = useWallet();
-  const { mode, works, isLoadingWorks, worksError, refreshWorks, network, programId } =
-    useSolanaWorkspace();
+  const {
+    mode,
+    works,
+    isLoadingWorks,
+    worksError,
+    refreshWorks,
+    network,
+    networkOption,
+    programId,
+  } = useSolanaWorkspace();
   const [copiedValue, setCopiedValue] = useState<string | null>(null);
   const [copyAnnouncement, setCopyAnnouncement] = useState('');
   const copyTimerRef = useRef<number | null>(null);
@@ -272,7 +280,12 @@ export default function CreatorDashboard() {
                                 )}
                               </IconActionButton>
                               <IconActionLink
-                                href={getSolanaExplorerUrl('tx', work.signature, network)}
+                                href={getSolanaExplorerUrl(
+                                  'tx',
+                                  work.signature,
+                                  network,
+                                  networkOption?.endpoint,
+                                )}
                                 external
                                 className="hover:text-tertiary"
                                 aria-label="Abrir transação no Solana Explorer"

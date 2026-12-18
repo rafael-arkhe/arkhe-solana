@@ -1079,23 +1079,105 @@ export interface ClassifiedSolanaError {
 }
 
 /**
- * Normalizes Solana wallet and RPC errors into actionable pt-BR messages.
+ * Classifies Solana wallet and RPC errors into structured categories with pt-BR recovery guidance.
  */
-export function formatSolanaError(error: unknown): string {
+export function classifySolanaError(error: unknown): ClassifiedSolanaError {
   const raw = error instanceof Error ? error.message : String(error ?? 'Erro desconhecido');
   const lower = raw.toLowerCase();
 
-  if (lower.includes('user rejected') || lower.includes('rejected the request')) {
-    return 'Assinatura cancelada pelo usuário na carteira. Nenhuma transação foi enviada.';
+  if (
+    lower.includes('user rejected') ||
+    lower.includes('rejected the request') ||
+    lower.includes('user declined') ||
+    lower.includes('assinatura cancelada')
+  ) {
+    return {
+      category: 'user_rejected',
+      message: 'Assinatura cancelada pelo usuário na carteira. Nenhuma transação foi enviada.',
+      rawMessage: raw,
+      recoveryAction: 'none',
+    };
   }
-  if (lower.includes('timeout') || lower.includes('failed to fetch') || lower.includes('network')) {
-    return 'Falha de comunicação ou tempo limite no RPC Solana. Verifique a rede e tente novamente.';
+
+  if (
+    lower.includes('429') ||
+    lower.includes('too many requests') ||
+    lower.includes('rate limit') ||
+    lower.includes('rate-limit') ||
+    lower.includes('rate_limited') ||
+    lower.includes('limite de requisições')
+  ) {
+    return {
+      category: 'rate_limited',
+      message:
+        'Limite de requisições (HTTP 429) atingido no RPC Solana. Alterne para outro endpoint saudável ou configure um RPC personalizado.',
+      rawMessage: raw,
+      recoveryAction: 'failover_rpc',
+      onboardingStep: 1,
+    };
   }
-  if (lower.includes('insufficient funds') || lower.includes('attempt to debit an account')) {
-    return 'Saldo insuficiente em SOL para pagar as taxas de transação na rede selecionada.';
+
+  if (
+    lower.includes('insufficient funds') ||
+    lower.includes('attempt to debit an account') ||
+    lower.includes('insufficient lamports') ||
+    lower.includes('saldo insuficiente')
+  ) {
+    return {
+      category: 'insufficient_funds',
+      message:
+        'Saldo insuficiente em SOL para pagar as taxas de transação na rede selecionada. Solicite um airdrop na Devnet ou use o faucet oficial.',
+      rawMessage: raw,
+      recoveryAction: 'open_faucet',
+      onboardingStep: 3,
+    };
   }
+
+  if (
+    lower.includes('timeout') ||
+    lower.includes('timed out') ||
+    lower.includes('failed to fetch') ||
+    lower.includes('network') ||
+    lower.includes('econnrefused') ||
+    lower.includes('enotfound') ||
+    lower.includes('502') ||
+    lower.includes('503') ||
+    lower.includes('504') ||
+    lower.includes('rpc indisponível') ||
+    lower.includes('falha de comunicação')
+  ) {
+    return {
+      category: 'rpc_unreachable',
+      message:
+        'Falha de comunicação ou tempo limite no RPC Solana. Verifique a rede, alterne para um endpoint de fallback ou configure um RPC personalizado.',
+      rawMessage: raw,
+      recoveryAction: 'failover_rpc',
+      onboardingStep: 1,
+    };
+  }
+
   if (lower.includes('program that does not exist') || lower.includes('executable')) {
-    return 'Programa arkhe_verify não implantado neste cluster/Program ID. Configure VITE_ARKHE_PROGRAM_ID ou utilize o Localnet.';
+    return {
+      category: 'program_missing',
+      message:
+        'Programa arkhe_verify não implantado neste cluster/Program ID. Configure VITE_ARKHE_PROGRAM_ID ou utilize o Localnet.',
+      rawMessage: raw,
+      recoveryAction: 'open_rpc_wizard',
+      onboardingStep: 1,
+    };
   }
-  return raw;
+
+  return {
+    category: 'unknown',
+    message: raw,
+    rawMessage: raw,
+    recoveryAction: 'retry',
+  };
+}
+
+/**
+ * Normalizes Solana wallet and RPC errors into actionable pt-BR messages.
+ */
+export function formatSolanaError(error: unknown): string {
+  return classifySolanaError(error).message;
 }
