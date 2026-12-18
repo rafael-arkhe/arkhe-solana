@@ -3,8 +3,8 @@ use base64::Engine as _;
 use borsh::{BorshDeserialize, BorshSerialize};
 use chrono::{DateTime, Utc};
 use circle_gateway::{
-    CctpBurnEvent, CctpError, CctpRelayer, CctpSettlementReceipt, CircleIrisClient, RoyaltySplit,
-    SettlementNonceStore, SolanaSettlementPort as CctpSolanaSettlementPort,
+    CctpError, CctpRelayer, CctpSettlementReceipt, CircleIrisClient, ManagedCctpSolanaConfig,
+    ManagedCctpSolanaPort, RoyaltySplit, SettlementNonceStore,
 };
 use ed25519_dalek::{Signer, SigningKey};
 use reqwest::Client;
@@ -24,8 +24,8 @@ use std::time::Duration;
 use thiserror::Error;
 use uuid::Uuid;
 use wormhole_ntt::{
-    NttMode, NttSettlementReceipt, SolanaNttPort, StaticGuardianSetProvider, VaaReplayStore,
-    VerifiedVaa, WormholeNttError, WormholeNttRelayer,
+    GuardianSetProvider, ManagedWormholeExecutorConfig, ManagedWormholeExecutorPort, NttMode,
+    NttSettlementReceipt, VaaReplayStore, WormholeNttError, WormholeNttRelayer,
 };
 use zeroize::Zeroize;
 
@@ -586,6 +586,8 @@ pub struct AnchorSettlementOutcome {
     pub bridge_protocol: Option<SettlementProtocol>,
     pub bridge_tx_count: u64,
     pub bridge_receipt_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bridge_status: Option<String>,
 }
 
 impl AnchorSettlementOutcome {
@@ -597,6 +599,19 @@ impl AnchorSettlementOutcome {
             bridge_protocol: None,
             bridge_tx_count: 0,
             bridge_receipt_id: None,
+            bridge_status: None,
+        }
+    }
+
+    pub fn queued(protocol: SettlementProtocol, outbox_id: impl Into<String>) -> Self {
+        Self {
+            onchain_write: false,
+            solana_tx_count: 0,
+            solana_tx_signatures: Vec::new(),
+            bridge_protocol: Some(protocol),
+            bridge_tx_count: 0,
+            bridge_receipt_id: Some(outbox_id.into()),
+            bridge_status: Some("queued".to_owned()),
         }
     }
 }
@@ -1769,10 +1784,7 @@ impl SettlementAnchorPort for NoopSettlementAnchor {
     }
 }
 
-/// Fail-closed bridge dispatcher stub with zero in-memory receipt synthesis.
-///
-/// Server-side cross-chain bridge execution (Circle CCTP / Wormhole NTT) is out of scope
-/// for the non-custodial MCP server and always fails closed.
+/// Test-only fail-closed bridge dispatcher stub with zero in-memory receipt synthesis.
 #[cfg(test)]
 #[derive(Clone, Default)]
 pub struct BridgeSettlementDispatcher;
@@ -2264,105 +2276,57 @@ impl VaaReplayStore for PgVaaReplayStore {
     }
 }
 
-/// Adapter wiring `circle_gateway::SolanaSettlementPort` to real `RpcSolanaSettlement::settle_royalty`.
-#[derive(Clone)]
-pub struct RpcCctpSolanaPort {
-    rpc: Arc<RpcSolanaSettlement>,
-}
-
-impl RpcCctpSolanaPort {
-    pub fn new(rpc: Arc<RpcSolanaSettlement>) -> Self {
-        Self { rpc }
-    }
-}
-
-#[async_trait]
-impl CctpSolanaSettlementPort for RpcCctpSolanaPort {
-    async fn mint_and_settle(
-        &self,
-        event: &CctpBurnEvent,
-        _attestation_hex: &str,
-        deterministic_nonce: &str,
-    ) -> Result<String, CctpError> {
-        let record_hash = derive_record_hash(&event.provenance_hash)
-            .map_err(|e| CctpError::InvalidRequest(e.to_string()))?;
-        let settlement_id = derive_record_hash(deterministic_nonce)
-            .map_err(|e| CctpError::InvalidRequest(e.to_string()))?;
-        let recipient = Pubkey::from_str(event.mint_recipient.trim()).map_err(|e| {
-            CctpError::InvalidRequest(format!("invalid Solana mint_recipient: {e}"))
-        })?;
-
-        let receipt = self
-            .rpc
-            .settle_royalty(SolanaRoyaltySettlementRequest {
-                record_hash,
-                amount_lamports: event.amount_minor_units,
-                recipient,
-                settlement_id,
-                expiry_slot_window: None,
-            })
-            .await
-            .map_err(|e| CctpError::SolanaDispatch(e.to_string()))?;
-
-        Ok(receipt.tx_signature)
-    }
-}
-
-/// Adapter wiring `wormhole_ntt::SolanaNttPort` to real `RpcSolanaSettlement::settle_royalty`.
-#[derive(Clone)]
-pub struct RpcWormholeSolanaPort {
-    rpc: Arc<RpcSolanaSettlement>,
-}
-
-impl RpcWormholeSolanaPort {
-    pub fn new(rpc: Arc<RpcSolanaSettlement>) -> Self {
-        Self { rpc }
-    }
-}
-
-#[async_trait]
-impl SolanaNttPort for RpcWormholeSolanaPort {
-    async fn complete_ntt_settlement(
-        &self,
-        vaa: &VerifiedVaa,
-        deterministic_nonce: &str,
-    ) -> Result<String, WormholeNttError> {
-        let record_hash = derive_record_hash(&vaa.payload.provenance_hash)
-            .map_err(|e| WormholeNttError::InvalidRequest(e.to_string()))?;
-        let settlement_id = derive_record_hash(deterministic_nonce)
-            .map_err(|e| WormholeNttError::InvalidRequest(e.to_string()))?;
-        let recipient = Pubkey::from_str(vaa.payload.recipient.trim()).map_err(|e| {
-            WormholeNttError::InvalidRequest(format!("invalid Solana recipient: {e}"))
-        })?;
-
-        let receipt = self
-            .rpc
-            .settle_royalty(SolanaRoyaltySettlementRequest {
-                record_hash,
-                amount_lamports: vaa.payload.amount_minor_units,
-                recipient,
-                settlement_id,
-                expiry_slot_window: None,
-            })
-            .await
-            .map_err(|e| WormholeNttError::SolanaDispatch(e.to_string()))?;
-
-        Ok(receipt.tx_signature)
-    }
-}
-
 /// Configuration for live bridge relayers. Unconfigured protocols fail closed.
-#[derive(Debug, Clone, Default)]
+#[derive(Clone, Default)]
 pub struct BridgeRelayerConfig {
     pub circle_iris_base_url: Option<String>,
+    pub circle_executor_base_url: Option<String>,
+    pub solana_rpc_url: Option<String>,
+    pub wormhole_executor_base_url: Option<String>,
+    pub wormhole_ntt_manager_program_id: Option<String>,
     pub wormhole_trusted_emitters: HashMap<u16, String>,
     pub wormhole_min_guardian_quorum: Option<usize>,
+    pub wormhole_guardian_set_provider: Option<Arc<dyn GuardianSetProvider>>,
 }
 
-/// Durable PostgreSQL + Solana RPC dispatcher wiring live `CctpRelayer` and `WormholeNttRelayer`.
-/// Fails closed if an unconfigured bridge protocol is requested.
+impl std::fmt::Debug for BridgeRelayerConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("BridgeRelayerConfig")
+            .field("circle_iris_base_url", &self.circle_iris_base_url)
+            .field("circle_executor_base_url", &self.circle_executor_base_url)
+            .field("solana_rpc_url", &self.solana_rpc_url)
+            .field(
+                "wormhole_executor_base_url",
+                &self.wormhole_executor_base_url,
+            )
+            .field(
+                "wormhole_ntt_manager_program_id",
+                &self.wormhole_ntt_manager_program_id,
+            )
+            .field(
+                "wormhole_trusted_emitters_count",
+                &self.wormhole_trusted_emitters.len(),
+            )
+            .field(
+                "wormhole_min_guardian_quorum",
+                &self.wormhole_min_guardian_quorum,
+            )
+            .field(
+                "wormhole_guardian_set_provider_configured",
+                &self.wormhole_guardian_set_provider.is_some(),
+            )
+            .finish()
+    }
+}
+
+/// Durable PostgreSQL outbox dispatcher for non-custodial cross-chain bridge settlement.
+///
+/// Validates incoming `BridgeDispatchSpec` requests and enqueues idempotent rows into
+/// `bridge_settlement_outbox` without holding Solana bridge signing keys. The standalone
+/// `arkhe-bridge-relayer` daemon claims and settles queued rows asynchronously.
 #[derive(Clone)]
 pub struct DurableBridgeSettlementDispatcher {
+    pool: PgPool,
     #[allow(dead_code)]
     solana_rpc: Option<Arc<RpcSolanaSettlement>>,
     cctp_relayer: Option<CctpRelayer>,
@@ -2371,6 +2335,18 @@ pub struct DurableBridgeSettlementDispatcher {
 }
 
 impl DurableBridgeSettlementDispatcher {
+    /// Creates a strictly non-custodial outbox dispatcher backed only by PostgreSQL.
+    pub fn new_outbox(pool: PgPool) -> Self {
+        let receipt_store = PgCrossChainReceiptStore::new(pool.clone());
+        Self {
+            pool,
+            solana_rpc: None,
+            cctp_relayer: None,
+            ntt_relayer: None,
+            receipt_store,
+        }
+    }
+
     pub fn from_config(
         pool: PgPool,
         solana_rpc: Option<Arc<RpcSolanaSettlement>>,
@@ -2379,18 +2355,31 @@ impl DurableBridgeSettlementDispatcher {
         let receipt_store = PgCrossChainReceiptStore::new(pool.clone());
         let live_rpc = solana_rpc.filter(|rpc| rpc.has_signer());
 
+        let solana_rpc_url = config
+            .solana_rpc_url
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+
         let cctp_relayer = match (
             config
                 .circle_iris_base_url
                 .as_deref()
                 .map(str::trim)
                 .filter(|s| !s.is_empty()),
-            &live_rpc,
+            config
+                .circle_executor_base_url
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty()),
+            solana_rpc_url,
         ) {
-            (Some(iris_url), Some(rpc)) => {
+            (Some(iris_url), Some(executor_url), Some(rpc_url)) => {
                 let iris = CircleIrisClient::new(iris_url)
                     .map_err(|e| SettlementError::InvalidConfig(e.to_string()))?;
-                let solana_port = RpcCctpSolanaPort::new(Arc::clone(rpc));
+                let solana_port =
+                    ManagedCctpSolanaPort::new(ManagedCctpSolanaConfig::new(executor_url, rpc_url))
+                        .map_err(|e| SettlementError::InvalidConfig(e.to_string()))?;
                 let nonce_store = PgSettlementNonceStore::new(pool.clone());
                 Some(CctpRelayer::new(
                     Arc::new(iris),
@@ -2404,16 +2393,37 @@ impl DurableBridgeSettlementDispatcher {
         let ntt_relayer = match (
             !config.wormhole_trusted_emitters.is_empty(),
             config.wormhole_min_guardian_quorum.filter(|&q| q > 0),
-            &live_rpc,
+            config
+                .wormhole_executor_base_url
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty()),
+            solana_rpc_url,
+            config
+                .wormhole_ntt_manager_program_id
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty()),
+            config.wormhole_guardian_set_provider.as_ref(),
         ) {
-            (true, Some(quorum), Some(rpc)) => {
-                let solana_port = RpcWormholeSolanaPort::new(Arc::clone(rpc));
-                let vaa_store = PgVaaReplayStore::new(pool);
+            (
+                true,
+                Some(quorum),
+                Some(executor_url),
+                Some(rpc_url),
+                Some(ntt_program_id),
+                Some(guardian_provider),
+            ) => {
+                let solana_port = ManagedWormholeExecutorPort::new(
+                    ManagedWormholeExecutorConfig::new(executor_url, rpc_url, ntt_program_id),
+                )
+                .map_err(|e| SettlementError::InvalidConfig(e.to_string()))?;
+                let vaa_store = PgVaaReplayStore::new(pool.clone());
                 Some(
                     WormholeNttRelayer::new(
                         Arc::new(solana_port),
                         Arc::new(vaa_store),
-                        Arc::new(StaticGuardianSetProvider::default()),
+                        Arc::clone(guardian_provider),
                         config.wormhole_trusted_emitters.clone(),
                         quorum,
                     )
@@ -2424,6 +2434,7 @@ impl DurableBridgeSettlementDispatcher {
         };
 
         Ok(Self {
+            pool,
             solana_rpc: live_rpc,
             cctp_relayer,
             ntt_relayer,
@@ -2437,12 +2448,18 @@ impl DurableBridgeSettlementDispatcher {
         ntt_relayer: Option<WormholeNttRelayer>,
         receipt_store: PgCrossChainReceiptStore,
     ) -> Self {
+        let pool = receipt_store.pool.clone();
         Self {
+            pool,
             solana_rpc,
             cctp_relayer,
             ntt_relayer,
             receipt_store,
         }
+    }
+
+    pub fn pool(&self) -> &PgPool {
+        &self.pool
     }
 
     pub fn receipt_store(&self) -> &PgCrossChainReceiptStore {
@@ -2458,6 +2475,77 @@ impl DurableBridgeSettlementDispatcher {
     }
 }
 
+/// Validates a cross-chain `BridgeDispatchSpec` before enqueuing into `bridge_settlement_outbox`.
+pub fn validate_bridge_dispatch_spec(spec: &BridgeDispatchSpec) -> Result<(), SettlementError> {
+    if spec.work_id.trim().is_empty() {
+        return Err(SettlementError::InvalidBridgeSpec(
+            "bridge work_id must not be empty".into(),
+        ));
+    }
+    if spec.amount_minor_units == 0 {
+        return Err(SettlementError::InvalidBridgeSpec(
+            "bridge amount_minor_units must be positive".into(),
+        ));
+    }
+    if spec.currency.trim().is_empty() {
+        return Err(SettlementError::InvalidBridgeSpec(
+            "bridge currency must not be empty".into(),
+        ));
+    }
+    Pubkey::from_str(spec.recipient.trim()).map_err(|e| {
+        SettlementError::InvalidBridgeSpec(format!("invalid Solana recipient pubkey: {e}"))
+    })?;
+
+    match spec.protocol {
+        SettlementProtocol::SolanaNative => Err(SettlementError::InvalidBridgeSpec(
+            "solana_native is not a cross-chain bridge outbox protocol".into(),
+        )),
+        SettlementProtocol::CircleCctp => {
+            if spec
+                .message_hash
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .is_none()
+            {
+                return Err(SettlementError::InvalidBridgeSpec(
+                    "circle_cctp requires non-empty message_hash".into(),
+                ));
+            }
+            if spec
+                .source_tx_hash
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .is_none()
+            {
+                return Err(SettlementError::InvalidBridgeSpec(
+                    "circle_cctp requires non-empty source_tx_hash".into(),
+                ));
+            }
+            Ok(())
+        }
+        SettlementProtocol::WormholeNtt => {
+            let raw_b64 = spec
+                .raw_vaa_base64
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| {
+                    SettlementError::InvalidBridgeSpec(
+                        "wormhole_ntt requires non-empty raw_vaa_base64".into(),
+                    )
+                })?;
+            base64::engine::general_purpose::STANDARD
+                .decode(raw_b64)
+                .map_err(|e| {
+                    SettlementError::InvalidBridgeSpec(format!("invalid raw_vaa_base64: {e}"))
+                })?;
+            Ok(())
+        }
+    }
+}
+
 #[async_trait]
 impl SettlementAnchorPort for DurableBridgeSettlementDispatcher {
     async fn anchor_and_dispatch(
@@ -2468,174 +2556,77 @@ impl SettlementAnchorPort for DurableBridgeSettlementDispatcher {
             return Ok(AnchorSettlementOutcome::none());
         };
 
-        let work_id = {
-            let trimmed = spec.work_id.trim();
-            if trimmed.is_empty() {
-                input.work_id.trim()
-            } else {
-                trimmed
-            }
-        };
-        if work_id.is_empty() {
+        let idempotency_key = input.idempotency_key.trim();
+        if idempotency_key.is_empty() {
             return Err(SettlementError::InvalidBridgeSpec(
-                "bridge settlement work_id must not be empty".into(),
+                "bridge outbox requires non-empty idempotency_key".into(),
             ));
         }
+
+        validate_bridge_dispatch_spec(&spec)?;
 
         let provenance_hash = spec
             .provenance_hash
             .as_deref()
             .map(str::trim)
             .filter(|s| !s.is_empty())
-            .unwrap_or_else(|| input.content_hash.trim());
-        if provenance_hash.is_empty() {
-            return Err(SettlementError::InvalidBridgeSpec(
-                "bridge settlement provenance_hash must not be empty".into(),
-            ));
-        }
+            .or_else(|| {
+                let c = input.content_hash.trim();
+                (!c.is_empty()).then_some(c)
+            })
+            .or_else(|| {
+                let e = input.evidence_hash.trim();
+                (!e.is_empty()).then_some(e)
+            })
+            .ok_or_else(|| {
+                SettlementError::InvalidBridgeSpec(
+                    "bridge outbox requires non-empty provenance_hash, content_hash, or evidence_hash"
+                        .into(),
+                )
+            })?;
 
-        match spec.protocol {
-            SettlementProtocol::CircleCctp => {
-                let Some(relayer) = &self.cctp_relayer else {
-                    return Err(SettlementError::BridgeDispatchUnsupported(
-                        "Circle CCTP bridge relayer is not configured".into(),
-                    ));
-                };
+        let payload = serde_json::to_value(&spec).map_err(|e| {
+            SettlementError::InvalidBridgeSpec(format!("failed to serialize bridge spec: {e}"))
+        })?;
+        let protocol_str = spec.protocol.as_db_str();
 
-                let source_tx_hash = spec
-                    .source_tx_hash
-                    .as_deref()
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    .ok_or_else(|| {
-                        SettlementError::InvalidBridgeSpec(
-                            "Circle CCTP bridge settlement requires source_tx_hash".into(),
-                        )
-                    })?
-                    .to_owned();
-                let message_hash = spec
-                    .message_hash
-                    .as_deref()
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    .ok_or_else(|| {
-                        SettlementError::InvalidBridgeSpec(
-                            "Circle CCTP bridge settlement requires message_hash".into(),
-                        )
-                    })?
-                    .to_owned();
-                let message_bytes = match spec
-                    .message_bytes_hex
-                    .as_deref()
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                {
-                    Some(raw_hex) => {
-                        let stripped = raw_hex.strip_prefix("0x").unwrap_or(raw_hex);
-                        hex::decode(stripped).map_err(|e| {
-                            SettlementError::InvalidBridgeSpec(format!(
-                                "invalid Circle CCTP message_bytes_hex: {e}"
-                            ))
-                        })?
-                    }
-                    None => Vec::new(),
-                };
+        sqlx::query(
+            r#"
+            INSERT INTO bridge_settlement_outbox (
+                idempotency_key,
+                protocol,
+                status,
+                work_id,
+                content_hash,
+                evidence_hash,
+                provenance_hash,
+                payload
+            )
+            VALUES ($1, $2, 'queued', $3, $4, $5, $6, $7)
+            ON CONFLICT (idempotency_key, protocol) DO NOTHING
+            "#,
+        )
+        .bind(idempotency_key)
+        .bind(protocol_str)
+        .bind(spec.work_id.trim())
+        .bind(input.content_hash.trim())
+        .bind(input.evidence_hash.trim())
+        .bind(provenance_hash)
+        .bind(payload)
+        .execute(&self.pool)
+        .await
+        .map_err(|e| {
+            SettlementError::DispatchFailed(format!(
+                "failed to enqueue bridge settlement outbox: {e}"
+            ))
+        })?;
 
-                let event = CctpBurnEvent {
-                    work_id: work_id.to_owned(),
-                    provenance_hash: provenance_hash.to_owned(),
-                    source_domain: spec.source_chain_id,
-                    destination_domain: spec.destination_chain_id,
-                    cctp_nonce: format!("0x{:064x}", spec.bridge_nonce),
-                    source_tx_hash,
-                    amount_minor_units: spec.amount_minor_units,
-                    mint_recipient: spec.recipient.trim().to_owned(),
-                    message_bytes,
-                    message_hash,
-                };
-
-                let receipt = relayer
-                    .relay_burn_event(&event)
-                    .await
-                    .map_err(|err| match err {
-                        CctpError::DuplicateNonce { nonce } => {
-                            SettlementError::DuplicateReceipt(nonce)
-                        }
-                        CctpError::InvalidRequest(msg) | CctpError::InvalidSplits(msg) => {
-                            SettlementError::InvalidBridgeSpec(msg)
-                        }
-                        other => SettlementError::DispatchFailed(other.to_string()),
-                    })?;
-
-                Ok(AnchorSettlementOutcome {
-                    onchain_write: true,
-                    solana_tx_count: 1,
-                    solana_tx_signatures: vec![receipt.solana_tx_signature],
-                    bridge_protocol: Some(SettlementProtocol::CircleCctp),
-                    bridge_tx_count: 1,
-                    bridge_receipt_id: Some(receipt.deterministic_nonce),
-                })
-            }
-            SettlementProtocol::WormholeNtt => {
-                let Some(relayer) = &self.ntt_relayer else {
-                    return Err(SettlementError::BridgeDispatchUnsupported(
-                        "Wormhole NTT bridge relayer is not configured".into(),
-                    ));
-                };
-
-                let raw_vaa_b64 = spec
-                    .raw_vaa_base64
-                    .as_deref()
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    .ok_or_else(|| {
-                        SettlementError::InvalidBridgeSpec(
-                            "Wormhole NTT bridge settlement requires raw_vaa_base64".into(),
-                        )
-                    })?;
-                let raw_vaa = base64::engine::general_purpose::STANDARD
-                    .decode(raw_vaa_b64)
-                    .map_err(|e| {
-                        SettlementError::InvalidBridgeSpec(format!(
-                            "invalid Wormhole NTT raw_vaa_base64: {e}"
-                        ))
-                    })?;
-
-                let receipt = relayer
-                    .relay_vaa(&raw_vaa, work_id, provenance_hash)
-                    .await
-                    .map_err(|err| match err {
-                        WormholeNttError::VaaAlreadyConsumed { vaa_hash } => {
-                            SettlementError::DuplicateReceipt(vaa_hash)
-                        }
-                        WormholeNttError::SettlementDisabled(msg) => {
-                            SettlementError::BridgeDispatchUnsupported(msg)
-                        }
-                        WormholeNttError::InvalidRequest(msg) => {
-                            SettlementError::InvalidBridgeSpec(msg)
-                        }
-                        WormholeNttError::ProvenanceMismatch { .. } => {
-                            SettlementError::InvalidBridgeSpec(err.to_string())
-                        }
-                        other => SettlementError::DispatchFailed(other.to_string()),
-                    })?;
-
-                Ok(AnchorSettlementOutcome {
-                    onchain_write: true,
-                    solana_tx_count: 1,
-                    solana_tx_signatures: vec![receipt.solana_tx_signature],
-                    bridge_protocol: Some(SettlementProtocol::WormholeNtt),
-                    bridge_tx_count: 1,
-                    bridge_receipt_id: Some(receipt.deterministic_nonce),
-                })
-            }
-            SettlementProtocol::SolanaNative => Err(SettlementError::BridgeDispatchUnsupported(
-                "solana_native is not a cross-chain bridge protocol".into(),
-            )),
-        }
+        let outbox_id = format!("outbox:{protocol_str}:{idempotency_key}");
+        Ok(AnchorSettlementOutcome::queued(spec.protocol, outbox_id))
     }
 }
 
+#[cfg(test)]
 #[async_trait]
 impl RoyaltyReceiptSource for DurableBridgeSettlementDispatcher {
     async fn receipts_for_work(&self, work_id: &str) -> Vec<CrossChainReceipt> {
@@ -2655,6 +2646,7 @@ impl RoyaltyReceiptSource for BridgeSettlementDispatcher {
 mod tests {
     use super::*;
     use axum::{routing::post, Json, Router};
+    use circle_gateway::CctpBurnEvent;
     use ed25519_dalek::{Signer, SigningKey, Verifier};
     use serde_json::{json, Value};
     use tokio::net::TcpListener;
@@ -3202,6 +3194,19 @@ mod tests {
             .expect("settle_royalty_with_mmr_proof proof must Borsh-deserialize");
         assert_eq!(decoded_settle_proof, proof);
 
+        // Bounds check: out-of-bounds leaf_index rejected
+        let oob = MmrInclusionProofArgs {
+            leaf_index: 7,
+            total_leaves: 7,
+            siblings: vec![],
+            left_peaks: vec![],
+            right_peaks: vec![],
+        };
+        assert!(matches!(
+            build_verify_mmr_inclusion_instruction(&program_id, record_hash, &oob),
+            Err(SettlementError::InvalidBridgeSpec(_))
+        ));
+
         // Bounds check: depth > MAX_MMR_PROOF_DEPTH rejected
         let oversized = MmrInclusionProofArgs {
             siblings: vec![[0x11u8; 32]; MAX_MMR_PROOF_DEPTH + 1],
@@ -3375,7 +3380,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn settlement_anchor_port_seam_dispatches_cctp_ntt_and_fails_closed_when_unconfigured() {
+    async fn settlement_anchor_port_seam_dispatches_cctp_ntt_and_fails_closed_when_disabled() {
         let mut mock_port = MockSettlementAnchorPort::new();
         mock_port
             .expect_anchor_and_dispatch()
@@ -3386,16 +3391,10 @@ mod tests {
                     .as_ref()
                     .map(|b| b.protocol)
                     .unwrap_or(SettlementProtocol::SolanaNative);
-                Ok(AnchorSettlementOutcome {
-                    onchain_write: true,
-                    solana_tx_count: 1,
-                    solana_tx_signatures: vec![
-                        "5eykt4UsFv8P8NJdTREpY1vzqKqZKvdpKuc147dw2N9d".into()
-                    ],
-                    bridge_protocol: Some(protocol),
-                    bridge_tx_count: 1,
-                    bridge_receipt_id: Some("cctp-seam-receipt-1".into()),
-                })
+                Ok(AnchorSettlementOutcome::queued(
+                    protocol,
+                    "outbox:circle_cctp:idem-seam-1",
+                ))
             });
 
         let port: Arc<dyn SettlementAnchorPort> = Arc::new(mock_port);
@@ -3425,28 +3424,18 @@ mod tests {
             })
             .await
             .unwrap();
-        assert!(outcome.onchain_write);
+        assert_eq!(outcome.bridge_status.as_deref(), Some("queued"));
         assert_eq!(
             outcome.bridge_protocol,
             Some(SettlementProtocol::CircleCctp)
         );
         assert_eq!(
             outcome.bridge_receipt_id.as_deref(),
-            Some("cctp-seam-receipt-1")
+            Some("outbox:circle_cctp:idem-seam-1")
         );
 
-        let pool = sqlx::postgres::PgPoolOptions::new()
-            .connect_lazy("postgres://postgres:postgres@127.0.0.1:5432/arkhe_seam_unused")
-            .unwrap();
-        let unconfigured: Arc<dyn SettlementAnchorPort> =
-            Arc::new(DurableBridgeSettlementDispatcher::from_parts(
-                None,
-                None,
-                None,
-                PgCrossChainReceiptStore::new(pool),
-            ));
-
-        let none_outcome = unconfigured
+        let disabled: Arc<dyn SettlementAnchorPort> = Arc::new(NoopSettlementAnchor);
+        let none_outcome = disabled
             .anchor_and_dispatch(AnchorSettlementInput {
                 work_id: "work-seam-none".into(),
                 content_hash: "a".repeat(64),
@@ -3462,15 +3451,15 @@ mod tests {
             SettlementProtocol::CircleCctp,
             SettlementProtocol::WormholeNtt,
         ] {
-            let err = unconfigured
+            let err = disabled
                 .anchor_and_dispatch(AnchorSettlementInput {
-                    work_id: "work-seam-unconfigured".into(),
+                    work_id: "work-seam-disabled".into(),
                     content_hash: "a".repeat(64),
                     evidence_hash: "b".repeat(64),
-                    idempotency_key: "idem-seam-unconfigured".into(),
+                    idempotency_key: "idem-seam-disabled".into(),
                     bridge: Some(BridgeDispatchSpec {
                         protocol,
-                        work_id: "work-seam-unconfigured".into(),
+                        work_id: "work-seam-disabled".into(),
                         amount_minor_units: 100,
                         currency: "USDC".into(),
                         source_chain_id: 0,
@@ -3490,5 +3479,220 @@ mod tests {
                 .unwrap_err();
             assert!(matches!(err, SettlementError::BridgeDispatchUnsupported(_)));
         }
+    }
+
+    #[tokio::test]
+    async fn managed_bridge_ports_delegate_to_executors_and_confirm_on_solana_rpc() {
+        use axum::routing::post;
+        use axum::{Json, Router};
+        use circle_gateway::{
+            ManagedCctpSolanaConfig, ManagedCctpSolanaPort,
+            SolanaSettlementPort as CctpSolanaSettlementPort,
+        };
+        use serde_json::{json, Value};
+        use tokio::net::TcpListener;
+        use wormhole_ntt::{
+            ManagedWormholeExecutorConfig, ManagedWormholeExecutorPort, NttRoyaltyPayload,
+            SolanaNttPort, VerifiedVaa,
+        };
+
+        let ntt_program_id = bs58::encode([0x4Eu8; 32]).into_string();
+        let ntt_program_id_for_rpc = ntt_program_id.clone();
+
+        let app = Router::new()
+            .route(
+                "/v2/cctp/execute",
+                post(|Json(body): Json<Value>| async move {
+                    assert_eq!(body["source_domain"], json!(3));
+                    assert_eq!(body["destination_domain"], json!(5));
+                    Json::<Value>(json!({
+                        "solana_tx_signature": "5managedCctpSig1111111111111111111111111111"
+                    }))
+                }),
+            )
+            .route(
+                "/v1/ntt/execute",
+                post(|Json(body): Json<Value>| async move {
+                    assert_eq!(body["emitter_chain"], json!(23));
+                    Json::<Value>(json!({
+                        "solana_tx_signature": "5managedNttSig22222222222222222222222222222",
+                        "ntt_state_account": "NttState11111111111111111111111111111111111"
+                    }))
+                }),
+            )
+            .route(
+                "/solana-rpc",
+                post(move |Json(req): Json<Value>| {
+                    let owner = ntt_program_id_for_rpc.clone();
+                    async move {
+                        let id = req.get("id").cloned().unwrap_or(json!(1));
+                        match req.get("method").and_then(Value::as_str).unwrap_or("") {
+                            "getSignatureStatuses" => Json::<Value>(json!({
+                                "jsonrpc": "2.0",
+                                "id": id,
+                                "result": {
+                                    "context": { "slot": 100 },
+                                    "value": [{
+                                        "slot": 100,
+                                        "confirmations": 1,
+                                        "err": null,
+                                        "confirmationStatus": "confirmed"
+                                    }]
+                                }
+                            })),
+                            "getAccountInfo" => Json::<Value>(json!({
+                                "jsonrpc": "2.0",
+                                "id": id,
+                                "result": {
+                                    "context": { "slot": 100 },
+                                    "value": {
+                                        "data": ["", "base64"],
+                                        "executable": false,
+                                        "lamports": 1_000_000,
+                                        "owner": owner,
+                                        "rentEpoch": 0
+                                    }
+                                }
+                            })),
+                            other => panic!("unexpected Solana RPC method: {other}"),
+                        }
+                    }
+                }),
+            );
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            axum::serve(listener, app).await.unwrap();
+        });
+
+        let base = format!("http://{addr}");
+        let rpc_url = format!("{base}/solana-rpc");
+
+        let cctp_port = ManagedCctpSolanaPort::new(
+            ManagedCctpSolanaConfig::new(&base, &rpc_url).with_polling(Duration::from_millis(5), 3),
+        )
+        .unwrap();
+        let burn_event = CctpBurnEvent {
+            work_id: "work-contract-cctp".into(),
+            provenance_hash: "aa".repeat(32),
+            source_domain: 3,
+            destination_domain: 5,
+            cctp_nonce: "11".repeat(32),
+            source_tx_hash: "0xdeadbeef".into(),
+            amount_minor_units: 500_000,
+            mint_recipient: "So11111111111111111111111111111111111111112".into(),
+            message_bytes: vec![1, 2, 3, 4],
+            message_hash: "0x22".into(),
+        };
+        let cctp_sig = cctp_port
+            .mint_and_settle(&burn_event, "0xabcd", "nonce-cctp-1")
+            .await
+            .expect("managed CCTP port should succeed");
+        assert_eq!(cctp_sig, "5managedCctpSig1111111111111111111111111111");
+
+        let ntt_port = ManagedWormholeExecutorPort::new(
+            ManagedWormholeExecutorConfig::new(&base, &rpc_url, &ntt_program_id)
+                .with_polling(Duration::from_millis(5), 3),
+        )
+        .unwrap();
+        let vaa = VerifiedVaa {
+            version: 1,
+            guardian_set_index: 4,
+            signature_count: 13,
+            timestamp: 1_700_000_000,
+            nonce: 1,
+            emitter_chain: 23,
+            emitter_address: "bb".repeat(32),
+            sequence: 9,
+            consistency_level: 1,
+            vaa_hash: "cc".repeat(32),
+            payload: NttRoyaltyPayload {
+                work_id: "work-contract-ntt".into(),
+                provenance_hash: "aa".repeat(32),
+                amount_minor_units: 750_000,
+                recipient: "So11111111111111111111111111111111111111112".into(),
+                mode: NttMode::Locking,
+            },
+        };
+        let ntt_sig = ntt_port
+            .complete_ntt_settlement(&vaa, "nonce-ntt-1")
+            .await
+            .expect("managed NTT port should succeed");
+        assert_eq!(ntt_sig, "5managedNttSig22222222222222222222222222222");
+    }
+
+    #[tokio::test]
+    async fn dispatcher_uses_managed_bridge_ports_and_live_guardian_set() {
+        use wormhole_ntt::GuardianSet;
+
+        struct LiveGuardianProvider;
+
+        #[async_trait]
+        impl GuardianSetProvider for LiveGuardianProvider {
+            async fn get_guardian_set(&self, index: u32) -> Result<GuardianSet, WormholeNttError> {
+                Ok(GuardianSet::new(index, vec![[0x11u8; 20]]))
+            }
+        }
+
+        let pool = sqlx::postgres::PgPoolOptions::new()
+            .connect_lazy("postgres://postgres:postgres@127.0.0.1:5432/arkhe_seam_managed")
+            .unwrap();
+        let ntt_program_id = bs58::encode([0x4Eu8; 32]).into_string();
+        let mut trusted_emitters = HashMap::new();
+        trusted_emitters.insert(23u16, "aa".repeat(32));
+
+        // 1. With managed executor URLs + live GuardianSetProvider and NO SOL signer (`solana_rpc: None`),
+        //    both CCTP and Wormhole NTT relayers must be enabled.
+        let full_config = BridgeRelayerConfig {
+            circle_iris_base_url: Some("https://iris-api.circle.com".into()),
+            circle_executor_base_url: Some("https://cctp-executor.arkhe.test".into()),
+            solana_rpc_url: Some("https://api.mainnet-beta.solana.com".into()),
+            wormhole_executor_base_url: Some("https://wormhole-executor.arkhe.test".into()),
+            wormhole_ntt_manager_program_id: Some(ntt_program_id.clone()),
+            wormhole_trusted_emitters: trusted_emitters.clone(),
+            wormhole_min_guardian_quorum: Some(13),
+            wormhole_guardian_set_provider: Some(Arc::new(LiveGuardianProvider)),
+        };
+        let dispatcher =
+            DurableBridgeSettlementDispatcher::from_config(pool.clone(), None, &full_config)
+                .expect("managed bridge config should initialize without SOL signer");
+        assert!(
+            dispatcher.cctp_enabled(),
+            "CCTP relayer must be enabled via ManagedCctpSolanaPort without SOL signer"
+        );
+        assert!(
+            dispatcher.wormhole_ntt_enabled(),
+            "Wormhole NTT relayer must be enabled via ManagedWormholeExecutorPort + live GuardianSetProvider"
+        );
+
+        // 2. Without a live GuardianSetProvider, Wormhole NTT must fail closed (never fall back to StaticGuardianSetProvider::default()).
+        let missing_guardian_cfg = BridgeRelayerConfig {
+            wormhole_guardian_set_provider: None,
+            ..full_config.clone()
+        };
+        let no_guardian_dispatcher = DurableBridgeSettlementDispatcher::from_config(
+            pool.clone(),
+            None,
+            &missing_guardian_cfg,
+        )
+        .expect("missing guardian set provider should fail closed cleanly");
+        assert!(
+            !no_guardian_dispatcher.wormhole_ntt_enabled(),
+            "Wormhole NTT must fail closed when wormhole_guardian_set_provider is None"
+        );
+
+        // 3. Without a managed CCTP executor URL, CCTP must fail closed.
+        let missing_cctp_exec_cfg = BridgeRelayerConfig {
+            circle_executor_base_url: None,
+            ..full_config
+        };
+        let no_cctp_dispatcher =
+            DurableBridgeSettlementDispatcher::from_config(pool, None, &missing_cctp_exec_cfg)
+                .expect("missing CCTP executor URL should fail closed cleanly");
+        assert!(
+            !no_cctp_dispatcher.cctp_enabled(),
+            "CCTP must fail closed when circle_executor_base_url is None"
+        );
     }
 }

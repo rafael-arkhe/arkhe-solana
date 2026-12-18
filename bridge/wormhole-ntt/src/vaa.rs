@@ -486,6 +486,9 @@ pub fn encode_wormhole_ntt_envelope(
     encode_transceiver_message(&transceiver_msg)
 }
 
+/// Default non-zero Solana NTT manager address used when constructing test VAA envelopes.
+pub const DEFAULT_SOLANA_NTT_MANAGER_ADDRESS: [u8; 32] = [0x4E; 32];
+
 /// Decodes and validates an official Wormhole NTT `TransceiverMessage` (`0x9945ff10`) ->
 /// `NttManagerMessage` -> `NativeTokenTransfer` (`0x994e5454`) envelope, extracting and validating
 /// the 224-byte `ARKHE_NTT_PAYLOAD_V1` carried in `additionalPayload`.
@@ -501,15 +504,67 @@ pub fn decode_wormhole_ntt_envelope(
     ),
     WormholeNttError,
 > {
+    decode_wormhole_ntt_envelope_with_expected(
+        bytes,
+        crate::types::WormholeChainId::Solana.id(),
+        None,
+    )
+}
+
+/// Decodes and validates an official Wormhole NTT envelope against an expected destination
+/// `to_chain` and optional `recipient_ntt_manager_address`.
+pub fn decode_wormhole_ntt_envelope_with_expected(
+    bytes: &[u8],
+    expected_to_chain: u16,
+    expected_recipient_ntt_manager: Option<[u8; 32]>,
+) -> Result<
+    (
+        NttRoyaltyPayload,
+        [u8; 32],
+        TransceiverMessage,
+        NttManagerMessage,
+        NativeTokenTransfer,
+    ),
+    WormholeNttError,
+> {
     let transceiver_msg = decode_transceiver_message(bytes)?;
+    if transceiver_msg.source_ntt_manager_address == [0u8; 32] {
+        return Err(WormholeNttError::MalformedVaa(
+            "TransceiverMessage source_ntt_manager_address must be non-zero".into(),
+        ));
+    }
+    if transceiver_msg.recipient_ntt_manager_address == [0u8; 32] {
+        return Err(WormholeNttError::MalformedVaa(
+            "TransceiverMessage recipient_ntt_manager_address must be non-zero".into(),
+        ));
+    }
+    if let Some(expected_mgr) = expected_recipient_ntt_manager {
+        if transceiver_msg.recipient_ntt_manager_address != expected_mgr {
+            return Err(WormholeNttError::MalformedVaa(
+                "TransceiverMessage recipient_ntt_manager_address mismatch".into(),
+            ));
+        }
+    }
     let manager_msg = decode_ntt_manager_message(&transceiver_msg.ntt_manager_payload)?;
     let ntt = decode_native_token_transfer(&manager_msg.payload)?;
+    if ntt.to_chain != expected_to_chain {
+        return Err(WormholeNttError::MalformedVaa(format!(
+            "NativeTokenTransfer to_chain {} != expected {}",
+            ntt.to_chain, expected_to_chain
+        )));
+    }
     if ntt.trimmed_amount == 0 {
         return Err(WormholeNttError::MalformedVaa(
             "NativeTokenTransfer trimmed_amount must be positive".into(),
         ));
     }
     let (payload, client_nonce) = decode_arkhe_ntt_payload_v1_raw(&ntt.additional_payload)?;
+    if ntt.trimmed_amount != payload.amount_minor_units {
+        return Err(WormholeNttError::MalformedVaa(format!(
+            "NativeTokenTransfer trimmed_amount {} != ARKHE_NTT_PAYLOAD_V1 amount {}",
+            ntt.trimmed_amount, payload.amount_minor_units
+        )));
+    }
     let payload_recipient = encode_recipient_bytes32(&payload.recipient)?;
     if ntt.to != payload_recipient {
         return Err(WormholeNttError::MalformedVaa(
@@ -585,11 +640,15 @@ pub trait GuardianSetProvider: Send + Sync {
 }
 
 /// In-memory static `GuardianSetProvider` keyed by `guardian_set_index`.
+/// Restricted to test builds (`#[cfg(any(test, feature = "test-utils"))]`) so production code
+/// cannot accidentally substitute an empty or hardcoded guardian set.
+#[cfg(any(test, feature = "test-utils"))]
 #[derive(Debug, Clone, Default)]
 pub struct StaticGuardianSetProvider {
     sets: HashMap<u32, GuardianSet>,
 }
 
+#[cfg(any(test, feature = "test-utils"))]
 impl StaticGuardianSetProvider {
     pub fn new(sets: impl IntoIterator<Item = GuardianSet>) -> Self {
         let map = sets.into_iter().map(|s| (s.index, s)).collect();
@@ -610,6 +669,7 @@ impl StaticGuardianSetProvider {
     }
 }
 
+#[cfg(any(test, feature = "test-utils"))]
 #[async_trait]
 impl GuardianSetProvider for StaticGuardianSetProvider {
     async fn get_guardian_set(&self, index: u32) -> Result<GuardianSet, WormholeNttError> {
@@ -660,6 +720,7 @@ pub fn peek_guardian_set_index(raw_vaa: &[u8]) -> Result<u32, WormholeNttError> 
 }
 
 /// Parses a binary Wormhole VAA (version 1) synchronously using a `StaticGuardianSetProvider`.
+#[cfg(any(test, feature = "test-utils"))]
 pub fn parse_and_verify_vaa(
     raw_vaa: &[u8],
     min_guardian_quorum: usize,
@@ -676,6 +737,7 @@ pub fn parse_and_verify_vaa(
 }
 
 /// Parses a binary Wormhole VAA (version 1) synchronously at an explicit Unix timestamp.
+#[cfg(any(test, feature = "test-utils"))]
 pub fn parse_and_verify_vaa_at(
     raw_vaa: &[u8],
     min_guardian_quorum: usize,
@@ -722,7 +784,15 @@ pub async fn parse_and_verify_vaa_async_at(
     now_unix: u64,
 ) -> Result<VerifiedVaa, WormholeNttError> {
     let guardian_set_index = peek_guardian_set_index(raw_vaa)?;
-    let guardian_set = guardian_sets.get_guardian_set(guardian_set_index).await?;
+    let guardian_set = match guardian_sets.get_guardian_set(guardian_set_index).await {
+        Ok(set) => set,
+        Err(WormholeNttError::UnknownGuardianSet { .. }) => {
+            guardian_sets
+                .refresh_guardian_set(guardian_set_index)
+                .await?
+        }
+        Err(err) => return Err(err),
+    };
     match parse_and_verify_vaa_with_guardian_set_at(
         raw_vaa,
         min_guardian_quorum,
@@ -985,7 +1055,7 @@ fn encode_default_envelope_for_vaa(
         payload,
         [0u8; 32],
         params.emitter_address_32,
-        [0u8; 32],
+        DEFAULT_SOLANA_NTT_MANAGER_ADDRESS,
         [0u8; 32],
         crate::types::WormholeChainId::Solana.id(),
         message_id,
@@ -1388,5 +1458,132 @@ mod tests {
                 ..
             }
         ));
+    }
+
+    #[tokio::test]
+    async fn rejects_invalid_ntt_envelope_and_refreshes_unknown_guardian_set() {
+        let payload = test_payload();
+
+        // 1. Wrong destination chain (Ethereum = 2 instead of Solana = 1) must be rejected.
+        let wrong_chain = encode_wormhole_ntt_envelope(
+            &payload,
+            [0x11; 32],
+            [0xaa; 32],
+            DEFAULT_SOLANA_NTT_MANAGER_ADDRESS,
+            [0xbb; 32],
+            crate::types::WormholeChainId::Ethereum.id(),
+            [0x22; 32],
+            [0xaa; 32],
+            DEFAULT_NTT_TRIMMED_DECIMALS,
+        )
+        .unwrap();
+        assert!(matches!(
+            decode_wormhole_ntt_envelope(&wrong_chain),
+            Err(WormholeNttError::MalformedVaa(_))
+        ));
+
+        // 2. Zero recipient_ntt_manager_address must be rejected.
+        let zero_recipient_mgr = encode_wormhole_ntt_envelope(
+            &payload,
+            [0x11; 32],
+            [0xaa; 32],
+            [0u8; 32],
+            [0xbb; 32],
+            crate::types::WormholeChainId::Solana.id(),
+            [0x22; 32],
+            [0xaa; 32],
+            DEFAULT_NTT_TRIMMED_DECIMALS,
+        )
+        .unwrap();
+        assert!(matches!(
+            decode_wormhole_ntt_envelope(&zero_recipient_mgr),
+            Err(WormholeNttError::MalformedVaa(_))
+        ));
+
+        // 3. Mismatched trimmed_amount != payload.amount_minor_units must be rejected.
+        let arkhe_payload = encode_arkhe_ntt_payload_v1_with_nonce(&payload, [0x11; 32]).unwrap();
+        let mismatched_ntt = NativeTokenTransfer {
+            trimmed_decimals: DEFAULT_NTT_TRIMMED_DECIMALS,
+            trimmed_amount: payload.amount_minor_units + 1,
+            source_token: [0xbb; 32],
+            to: encode_recipient_bytes32(&payload.recipient).unwrap(),
+            to_chain: crate::types::WormholeChainId::Solana.id(),
+            additional_payload: arkhe_payload,
+        };
+        let mismatched_mgr = NttManagerMessage {
+            id: [0x22; 32],
+            sender: [0xaa; 32],
+            payload: encode_native_token_transfer(&mismatched_ntt).unwrap(),
+        };
+        let mismatched_env = encode_transceiver_message(&TransceiverMessage {
+            source_ntt_manager_address: [0xaa; 32],
+            recipient_ntt_manager_address: DEFAULT_SOLANA_NTT_MANAGER_ADDRESS,
+            ntt_manager_payload: encode_ntt_manager_message(&mismatched_mgr).unwrap(),
+            transceiver_payload: Vec::new(),
+        })
+        .unwrap();
+        assert!(matches!(
+            decode_wormhole_ntt_envelope(&mismatched_env),
+            Err(WormholeNttError::MalformedVaa(_))
+        ));
+
+        // 4. UnknownGuardianSet on initial lookup must trigger refresh_guardian_set and succeed.
+        let (keys, _) = test_guardian_keys(4);
+        let addrs: Vec<GuardianAddress> =
+            keys.iter().map(guardian_address_from_signing_key).collect();
+        let set = GuardianSet::new(9, addrs);
+        let signers: Vec<(u8, &SigningKey)> = keys
+            .iter()
+            .take(3)
+            .enumerate()
+            .map(|(i, k)| (i as u8, k))
+            .collect();
+        let mut params = test_params(3);
+        params.guardian_set_index = 9;
+        let vaa = sign_vaa(&params, &payload, &signers).unwrap();
+
+        struct RefreshingProvider {
+            set: GuardianSet,
+            refreshes: std::sync::atomic::AtomicUsize,
+        }
+
+        #[async_trait]
+        impl GuardianSetProvider for RefreshingProvider {
+            async fn get_guardian_set(&self, index: u32) -> Result<GuardianSet, WormholeNttError> {
+                Err(WormholeNttError::UnknownGuardianSet {
+                    guardian_set_index: index,
+                })
+            }
+
+            async fn refresh_guardian_set(
+                &self,
+                index: u32,
+            ) -> Result<GuardianSet, WormholeNttError> {
+                self.refreshes
+                    .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                if index == self.set.index {
+                    Ok(self.set.clone())
+                } else {
+                    Err(WormholeNttError::UnknownGuardianSet {
+                        guardian_set_index: index,
+                    })
+                }
+            }
+        }
+
+        let provider = RefreshingProvider {
+            set,
+            refreshes: std::sync::atomic::AtomicUsize::new(0),
+        };
+        let verified =
+            parse_and_verify_vaa_async_at(&vaa, 3, &trusted_emitters(), &provider, 1_800_000_000)
+                .await
+                .expect("unknown guardian set should be refreshed and verified");
+
+        assert_eq!(verified.guardian_set_index, 9);
+        assert_eq!(
+            provider.refreshes.load(std::sync::atomic::Ordering::SeqCst),
+            1
+        );
     }
 }
