@@ -27,6 +27,7 @@ export function ActivityFeedPanel() {
     mode,
     activities,
     network,
+    customRpcUrl,
     networkOption,
     telemetry,
     refreshWorks,
@@ -196,7 +197,7 @@ export function ActivityFeedPanel() {
                           </span>
                         )}
                         <a
-                          href={getSolanaExplorerUrl('tx', item.signature, network)}
+                          href={getSolanaExplorerUrl('tx', item.signature, network, customRpcUrl)}
                           target="_blank"
                           rel="noopener noreferrer"
                           className="inline-flex items-center gap-1 text-xs font-medium text-tertiary hover:underline"

@@ -184,9 +184,7 @@ function SolanaWorkspaceProviderInner({
   const [isCustomRpcEditorOpen, setIsCustomRpcEditorOpen] = useState(false);
   const openCustomRpcEditor = useCallback(() => setIsCustomRpcEditorOpen(true), []);
   const closeCustomRpcEditor = useCallback(() => setIsCustomRpcEditorOpen(false), []);
-  const requestDevnetAirdrop = useCallback(async (): Promise<{ signature: string } | null> => {
-    return null;
-  }, []);
+  const [airdropStatus, setAirdropStatus] = useState<AirdropStatus>(IDLE_AIRDROP_STATUS);
 
   // Resolve initial mode: explicit ?mode=demo|live overrides sessionStorage; bare routes inherit session mode.
   const [mode, setModeState] = useState<WorkspaceMode>(() => {
@@ -196,7 +194,10 @@ function SolanaWorkspaceProviderInner({
     return typeof window !== 'undefined' ? resolveWorkspaceMode(window.location.search) : 'live';
   });
 
-  const networkOption = useMemo(() => getNetworkOptions()[network], [network]);
+  const networkOption = useMemo(
+    () => getNetworkOptions(customRpcUrl)[network],
+    [network, customRpcUrl],
+  );
   const programIdObj = useMemo(() => getArkheProgramId(), []);
   const programId = programIdObj.toBase58();
 
@@ -369,6 +370,59 @@ function SolanaWorkspaceProviderInner({
       setLiveBalanceSol(null);
     }
   }, [connection, publicKey, mode]);
+
+  const airdropScopeKey = `${mode}:${network}:${customRpcUrl}:${publicKey?.toBase58() ?? ''}`;
+  const [prevAirdropScopeKey, setPrevAirdropScopeKey] = useState(airdropScopeKey);
+  if (airdropScopeKey !== prevAirdropScopeKey) {
+    setPrevAirdropScopeKey(airdropScopeKey);
+    if (airdropStatus.state !== 'idle') {
+      setAirdropStatus(IDLE_AIRDROP_STATUS);
+    }
+    if (mode === 'demo' && isCustomRpcEditorOpen) {
+      setIsCustomRpcEditorOpen(false);
+    }
+  }
+
+  const requestDevnetAirdrop = useCallback(async (): Promise<{ signature: string } | null> => {
+    if (mode === 'demo') return null;
+    if (!publicKey) {
+      setAirdropStatus({
+        state: 'error',
+        message: 'Conecte uma carteira Solana para solicitar 1 SOL de teste.',
+        signature: null,
+      });
+      return null;
+    }
+
+    setAirdropStatus({
+      state: 'requesting',
+      message: 'Solicitando 1 SOL no RPC Solana...',
+      signature: null,
+    });
+
+    try {
+      const signature = await connection.requestAirdrop(publicKey, LAMPORTS_PER_SOL);
+      const { blockhash, lastValidBlockHeight } = await connection.getLatestBlockhash('confirmed');
+      await connection.confirmTransaction(
+        { signature, blockhash, lastValidBlockHeight },
+        'confirmed',
+      );
+      await refreshBalance();
+      setAirdropStatus({
+        state: 'success',
+        message: '1 SOL recebido com sucesso na carteira.',
+        signature,
+      });
+      return { signature };
+    } catch (err) {
+      setAirdropStatus({
+        state: 'error',
+        message: formatSolanaError(err),
+        signature: null,
+      });
+      return null;
+    }
+  }, [mode, publicKey, connection, refreshBalance]);
 
   const refreshWorks = useCallback(async () => {
     if (mode === 'demo') return;
@@ -602,14 +656,14 @@ function SolanaWorkspaceProviderInner({
       setNetwork,
       customRpcUrl,
       setCustomRpcUrl,
-      isCustomRpcEditorOpen,
+      isCustomRpcEditorOpen: mode === 'demo' ? false : isCustomRpcEditorOpen,
       openCustomRpcEditor,
       closeCustomRpcEditor,
       programId,
       telemetry: mode === 'demo' ? PAUSED_TELEMETRY : liveTelemetry,
       refreshTelemetry,
       balanceSol: mode === 'demo' ? null : liveBalanceSol,
-      airdropStatus: IDLE_AIRDROP_STATUS,
+      airdropStatus: mode === 'demo' ? IDLE_AIRDROP_STATUS : airdropStatus,
       requestDevnetAirdrop,
       works: mode === 'demo' ? demoWorks : liveWorks,
       isLoadingWorks: mode === 'demo' ? false : isLoadingLiveWorks,
@@ -640,6 +694,7 @@ function SolanaWorkspaceProviderInner({
       liveTelemetry,
       refreshTelemetry,
       liveBalanceSol,
+      airdropStatus,
       requestDevnetAirdrop,
       demoWorks,
       liveWorks,

@@ -40,15 +40,59 @@ export function getConfiguredDevnetRpc(): string {
   return fromEnv && fromEnv.length > 0 ? fromEnv : DEFAULT_DEVNET_RPC;
 }
 
-export function validateCustomRpcUrl(_rawUrl: string): CustomRpcValidationResult {
+export function validateCustomRpcUrl(rawUrl: string): CustomRpcValidationResult {
+  const trimmed = rawUrl.trim();
+  if (!trimmed) {
+    return {
+      valid: false,
+      error: 'Informe uma URL de RPC válida (https://..., http://127.0.0.1 ou http://localhost).',
+    };
+  }
+
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    return {
+      valid: false,
+      error: 'URL de RPC inválida. Utilize https:// ou http://127.0.0.1 / http://localhost.',
+    };
+  }
+
+  if (parsed.protocol === 'https:') {
+    if (!parsed.hostname) {
+      return {
+        valid: false,
+        error: 'URL HTTPS inválida. Informe um domínio ou endereço de servidor RPC válido.',
+      };
+    }
+    return { valid: true, normalizedUrl: trimmed };
+  }
+
+  if (parsed.protocol === 'http:') {
+    if (parsed.hostname === '127.0.0.1' || parsed.hostname === 'localhost') {
+      return { valid: true, normalizedUrl: trimmed };
+    }
+    return {
+      valid: false,
+      error:
+        'URLs HTTP remotas não são permitidas por segurança. Use https:// ou http://127.0.0.1 / http://localhost.',
+    };
+  }
+
   return {
     valid: false,
-    error: 'Validação de RPC personalizado ainda não inicializada.',
+    error:
+      'Esquema de URL não suportado. Informe uma URL https:// ou http://127.0.0.1 / http://localhost.',
   };
 }
 
 export function getNetworkOptions(customRpcUrl?: string): Record<SolanaNetworkId, NetworkOption> {
-  const resolvedCustom = customRpcUrl?.trim() || getConfiguredDevnetRpc();
+  const validation = customRpcUrl ? validateCustomRpcUrl(customRpcUrl) : { valid: false };
+  const resolvedCustom =
+    validation.valid && validation.normalizedUrl
+      ? validation.normalizedUrl
+      : getConfiguredDevnetRpc();
   return {
     devnet: {
       id: 'devnet',

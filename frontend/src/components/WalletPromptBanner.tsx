@@ -58,7 +58,34 @@ export interface RpcErrorBannerProps {
   onExploreDemo?: () => void;
 }
 
-export function RpcErrorBanner({ message, onRetry }: RpcErrorBannerProps) {
+export function RpcErrorBanner({
+  message,
+  onRetry,
+  onUseCustomRpc,
+  onExploreDemo,
+}: RpcErrorBannerProps) {
+  const { setMode, openCustomRpcEditor, setNetwork } = useSolanaWorkspace();
+
+  const handleUseCustomRpc = () => {
+    if (onUseCustomRpc) {
+      onUseCustomRpc();
+      return;
+    }
+    if (openCustomRpcEditor) {
+      openCustomRpcEditor();
+      return;
+    }
+    setNetwork?.('custom');
+  };
+
+  const handleExploreDemo = () => {
+    if (onExploreDemo) {
+      onExploreDemo();
+      return;
+    }
+    setMode?.('demo');
+  };
+
   return (
     <StatusBanner
       variant="error"
@@ -66,14 +93,30 @@ export function RpcErrorBanner({ message, onRetry }: RpcErrorBannerProps) {
       className="rounded-xl p-4 sm:items-center"
       icon={<AlertCircle className="w-5 h-5 text-error shrink-0 mt-0.5" aria-hidden="true" />}
       action={
-        <button
-          type="button"
-          onClick={onRetry}
-          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-surface-container border border-error hover:border-on-error-container text-error text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-tertiary focus-visible:ring-offset-2 focus-visible:ring-offset-surface-container"
-        >
-          <RotateCcw className="w-3.5 h-3.5" aria-hidden="true" />
-          <span>Tentar novamente</span>
-        </button>
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={onRetry}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-surface-container border border-error hover:border-on-error-container text-error text-xs font-medium transition-colors whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-tertiary focus-visible:ring-offset-2 focus-visible:ring-offset-surface-container"
+          >
+            <RotateCcw className="w-3.5 h-3.5" aria-hidden="true" />
+            <span>Tentar novamente</span>
+          </button>
+          <button
+            type="button"
+            onClick={handleUseCustomRpc}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-surface-container border border-outline-interactive hover:border-outline text-on-surface text-xs font-medium transition-colors whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-tertiary focus-visible:ring-offset-2 focus-visible:ring-offset-surface-container"
+          >
+            <span>Usar RPC Personalizado</span>
+          </button>
+          <button
+            type="button"
+            onClick={handleExploreDemo}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-solana-warning-border bg-solana-warning-soft hover:bg-solana-warning/15 text-solana-warning text-xs font-medium transition-colors whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-tertiary focus-visible:ring-offset-2 focus-visible:ring-offset-surface-container"
+          >
+            <span>Explorar Demo Offline</span>
+          </button>
+        </div>
       }
     >
       <p className="text-xs text-on-surface-variant">{message}</p>
