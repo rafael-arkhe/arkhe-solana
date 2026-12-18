@@ -1,10 +1,9 @@
 use crate::error::BridgeRelayerError;
 use crate::solana::{SolanaAccountMeta, SolanaInstruction, SolanaPubkey, SolanaTxSubmitter};
 use async_trait::async_trait;
+use sha2::{Digest, Sha256};
 use std::sync::Arc;
-use wormhole_ntt::{
-    encode_receive_wormhole_message_instruction, SolanaNttPort, VerifiedVaa, WormholeNttError,
-};
+use wormhole_ntt::{SolanaNttPort, VerifiedVaa, WormholeNttError};
 
 /// Configuration for canonical Wormhole NTT Solana inbound settlement (`receive_wormhole_message`)
 /// requiring an on-chain Wormhole `PostedVaa` account and official NTT Manager / Transceiver PDAs.
@@ -73,7 +72,7 @@ impl NttInstructionBuilder {
         let recipient_pubkey = SolanaPubkey::from_base58(&vaa.payload.recipient).map_err(|e| {
             WormholeNttError::InvalidRequest(format!("invalid Solana recipient pubkey: {e}"))
         })?;
-        let data = encode_receive_wormhole_message_instruction();
+        let data = Sha256::digest(b"global:receive_wormhole_message")[..8].to_vec();
 
         Ok(SolanaInstruction {
             program_id: self.config.ntt_manager_program_id,
