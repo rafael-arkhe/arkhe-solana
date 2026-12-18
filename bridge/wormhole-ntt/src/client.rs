@@ -4,6 +4,7 @@ use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
 use base64::Engine;
 use reqwest::Client;
 use serde::Deserialize;
+use std::time::Duration;
 
 /// Port for fetching signed Wormhole VAAs by `(emitter_chain, emitter_address, sequence)`.
 #[async_trait]
@@ -36,14 +37,41 @@ pub struct WormholescanClient {
 }
 
 impl WormholescanClient {
+    pub const DEFAULT_CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
+    pub const DEFAULT_REQUEST_TIMEOUT: Duration = Duration::from_secs(15);
+
     pub fn new(base_url: impl Into<String>) -> Result<Self, WormholeNttError> {
+        Self::with_timeouts(
+            base_url,
+            Self::DEFAULT_CONNECT_TIMEOUT,
+            Self::DEFAULT_REQUEST_TIMEOUT,
+        )
+    }
+
+    pub fn with_timeouts(
+        base_url: impl Into<String>,
+        connect_timeout: Duration,
+        request_timeout: Duration,
+    ) -> Result<Self, WormholeNttError> {
         let base_url = base_url.into().trim_end_matches('/').to_owned();
         if base_url.is_empty() {
             return Err(WormholeNttError::InvalidRequest(
                 "wormholescan_api_base_url must not be empty".into(),
             ));
         }
+        if connect_timeout.is_zero() {
+            return Err(WormholeNttError::InvalidRequest(
+                "wormholescan connect_timeout must be greater than zero".into(),
+            ));
+        }
+        if request_timeout.is_zero() {
+            return Err(WormholeNttError::InvalidRequest(
+                "wormholescan request_timeout must be greater than zero".into(),
+            ));
+        }
         let http = Client::builder()
+            .connect_timeout(connect_timeout)
+            .timeout(request_timeout)
             .build()
             .map_err(|e| WormholeNttError::Transport(e.to_string()))?;
         Ok(Self { base_url, http })
