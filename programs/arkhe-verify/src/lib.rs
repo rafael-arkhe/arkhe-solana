@@ -21,13 +21,26 @@ pub const RECEIPT_SEED: &[u8] = b"receipt";
 /// Maximum UTF-8 byte length for a `Work.metadata_uri` string.
 pub const MAX_METADATA_URI_LEN: usize = 200;
 
-/// Domain separator for canonical Ed25519 royalty settlement vouchers.
-pub const ROYALTY_VOUCHER_DOMAIN: &[u8; 16] = b"ARKHE-ROYALTY-V1";
+/// Separador de domínio para vouchers canônicos Ed25519 de liquidação de royalties (v2).
+pub const ROYALTY_VOUCHER_DOMAIN_V2: &[u8; 16] = b"ARKHE-ROYALTY-V2";
 
-/// Exact byte length of a canonical royalty settlement voucher message:
+/// Modo de liquidação direta (`settle_royalty`, sem prova MMR inline).
+pub const ROYALTY_SETTLEMENT_MODE_DIRECT: u8 = 0x00;
+
+/// Modo de liquidação com prova de inclusão MMR obrigatória (`settle_royalty_with_mmr_proof`).
+pub const ROYALTY_SETTLEMENT_MODE_MMR: u8 = 0x01;
+
+/// Exact byte length of a canonical v2 royalty settlement voucher message:
 /// 16 (domain) + 32 (program_id) + 32 (record_hash) + 32 (recipient) + 8 (amount)
-/// + 32 (settlement_id) + 8 (expiry_slot) = 160 bytes.
-pub const ROYALTY_VOUCHER_MESSAGE_LEN: usize = 160;
+/// + 32 (settlement_id) + 8 (expiry_slot) + 1 (settlement_mode) = 161 bytes.
+pub const ROYALTY_VOUCHER_MESSAGE_LEN: usize = 161;
+
+/// Separador de domínio de 16 bytes (`"ARKHE-ANCHOR-V1\0"`) para pré-autorização Ed25519 de `anchor_record`.
+pub const ANCHOR_AUTH_DOMAIN: &[u8; 16] = b"ARKHE-ANCHOR-V1\0";
+
+/// Comprimento exato em bytes da mensagem canônica de pré-autorização de ancoragem:
+/// 16 (domain) + 32 (program_id) + 32 (record_hash) + 32 (authority) + 8 (expiry_slot) = 120 bytes.
+pub const ANCHOR_AUTH_MESSAGE_LEN: usize = 120;
 
 /// Minimum length of an Ed25519SigVerify precompile instruction header (2-byte header + 14-byte offsets).
 const ED25519_HEADER_LEN: usize = 16;
@@ -43,8 +56,13 @@ pub const MAX_MMR_PROOF_DEPTH: usize = 32;
 pub const MAX_MMR_PEAKS: usize = 32;
 
 /// Teto combinado de hashes (`siblings + left_peaks + right_peaks`) de uma prova `AKG-MMR-v2`
-/// que cabe em uma única transação legacy Solana de 1232 bytes (`verify_mmr_inclusion`).
-pub const MAX_MMR_SINGLE_TX_HASHES: usize = 30;
+/// que cabe em uma única transação legacy Solana de 1232 bytes para `verify_mmr_inclusion`.
+pub const MAX_VERIFY_MMR_SINGLE_TX_HASHES: usize = 30;
+
+/// Teto combinado de hashes (`siblings + left_peaks + right_peaks`) de uma prova `AKG-MMR-v2`
+/// que cabe em uma única transação legacy Solana de 1232 bytes para `settle_royalty_with_mmr_proof`
+/// (incluindo instrução `Ed25519SigVerify` de 273 bytes para voucher v2 de 161 bytes e 9 contas).
+pub const MAX_SETTLE_MMR_SINGLE_TX_HASHES: usize = 13;
 
 /// Número máximo de hashes aceitos em uma prova de inclusão `AKG-MMR-v2` (limite O(log N) para u64).
 pub const MAX_MMR_PROOF_HASHES: usize = 128;
@@ -212,11 +230,12 @@ pub fn mmr_bag_hash(total_leaves: u64, right_acc: &[u8; 32], left_peak: &[u8; 32
 
 /// Verifica estritamente uma prova de inclusão `AKG-MMR-v2` para `leaf` contra `expected_root`
 /// com profundidade, picos auxiliares e orçamento combinado limitados (`MAX_MMR_PROOF_DEPTH`,
-/// `MAX_MMR_PEAKS` e `MAX_MMR_SINGLE_TX_HASHES`).
+/// `MAX_MMR_PEAKS` e `max_hashes` específico da instrução).
 pub fn verify_akg_mmr_v2_inclusion(
     leaf: &[u8; 32],
     proof: &MmrInclusionProofArgs,
     expected_root: &[u8; 32],
+    max_hashes: usize,
 ) -> Result<()> {
     require!(*expected_root != [0u8; 32], ArkheError::InvalidMmrRoot);
     require!(proof.total_leaves > 0, ArkheError::InvalidLeafCount);
@@ -243,7 +262,7 @@ pub fn verify_akg_mmr_v2_inclusion(
         .checked_add(aux_peaks)
         .ok_or_else(|| error!(ArkheError::MmrProofDepthExceeded))?;
     require!(
-        total_hashes <= MAX_MMR_SINGLE_TX_HASHES,
+        total_hashes <= max_hashes,
         ArkheError::MmrProofDepthExceeded
     );
 
@@ -435,8 +454,8 @@ pub fn validate_royalty_settlement(
     Ok(())
 }
 
-/// Builds the canonical 160-byte message signed by `checkpoint.authority` for a
-/// royalty settlement voucher.
+/// Constrói a mensagem canônica v2 de 161 bytes assinada por `checkpoint.authority` para um
+/// voucher de liquidação de royalty com byte explícito de modo (`settlement_mode`).
 pub fn build_settlement_voucher_message(
     program_id: &Pubkey,
     record_hash: &[u8; 32],
@@ -444,15 +463,34 @@ pub fn build_settlement_voucher_message(
     amount: u64,
     settlement_id: &[u8; 32],
     expiry_slot: u64,
+    settlement_mode: u8,
 ) -> [u8; ROYALTY_VOUCHER_MESSAGE_LEN] {
     let mut message = [0u8; ROYALTY_VOUCHER_MESSAGE_LEN];
-    message[0..16].copy_from_slice(ROYALTY_VOUCHER_DOMAIN);
+    message[0..16].copy_from_slice(ROYALTY_VOUCHER_DOMAIN_V2);
     message[16..48].copy_from_slice(program_id.as_ref());
     message[48..80].copy_from_slice(record_hash);
     message[80..112].copy_from_slice(recipient.as_ref());
     message[112..120].copy_from_slice(&amount.to_le_bytes());
     message[120..152].copy_from_slice(settlement_id);
     message[152..160].copy_from_slice(&expiry_slot.to_le_bytes());
+    message[160] = settlement_mode;
+    message
+}
+
+/// Constrói a mensagem canônica de 120 bytes assinada por `checkpoint.authority` para
+/// pré-autorizar a ancoragem de um PDA global `Work` vinculando `(record_hash, authority, expiry_slot)`.
+pub fn build_anchor_authorization_message(
+    program_id: &Pubkey,
+    record_hash: &[u8; 32],
+    authority: &Pubkey,
+    expiry_slot: u64,
+) -> [u8; ANCHOR_AUTH_MESSAGE_LEN] {
+    let mut message = [0u8; ANCHOR_AUTH_MESSAGE_LEN];
+    message[0..16].copy_from_slice(ANCHOR_AUTH_DOMAIN);
+    message[16..48].copy_from_slice(program_id.as_ref());
+    message[48..80].copy_from_slice(record_hash);
+    message[80..112].copy_from_slice(authority.as_ref());
+    message[112..120].copy_from_slice(&expiry_slot.to_le_bytes());
     message
 }
 
@@ -710,7 +748,12 @@ pub mod arkhe_verify {
             ArkheError::InvalidLeafCount
         );
 
-        verify_akg_mmr_v2_inclusion(&leaf, &proof, &checkpoint.root)?;
+        verify_akg_mmr_v2_inclusion(
+            &leaf,
+            &proof,
+            &checkpoint.root,
+            MAX_VERIFY_MMR_SINGLE_TX_HASHES,
+        )?;
 
         let slot = Clock::get()?.slot;
         emit!(MmrInclusionVerifiedEvent {
@@ -725,12 +768,15 @@ pub mod arkhe_verify {
     }
 
     /// Anchors a 32-byte BLAKE3 work `record_hash` and C2PA `metadata_uri` into a
-    /// deterministic `Work` PDA bound to the signing creator `authority`.
+    /// deterministic `Work` PDA bound to the signing creator `authority` with Ed25519
+    /// pre-authorization signed by `checkpoint.authority`.
     pub fn anchor_record(
         ctx: Context<AnchorRecord>,
         record_hash: [u8; 32],
         metadata_uri: String,
+        expiry_slot: u64,
     ) -> Result<()> {
+        let _ = expiry_slot;
         let normalized_uri = validate_anchor_record(record_hash, &metadata_uri)?;
         let authority_key = ctx.accounts.authority.key();
         let slot = Clock::get()?.slot;
@@ -795,6 +841,7 @@ pub mod arkhe_verify {
             amount,
             &settlement_id,
             expiry_slot,
+            ROYALTY_SETTLEMENT_MODE_DIRECT,
         );
         verify_ed25519_voucher_instruction(&prev_ix, &checkpoint_authority, &expected_message)?;
 
@@ -844,7 +891,12 @@ pub mod arkhe_verify {
             checkpoint.leaf_count > 0 && proof.total_leaves == checkpoint.leaf_count,
             ArkheError::InvalidLeafCount
         );
-        verify_akg_mmr_v2_inclusion(&record_hash, &proof, &checkpoint.root)?;
+        verify_akg_mmr_v2_inclusion(
+            &record_hash,
+            &proof,
+            &checkpoint.root,
+            MAX_SETTLE_MMR_SINGLE_TX_HASHES,
+        )?;
 
         let slot = Clock::get()?.slot;
         emit!(MmrInclusionVerifiedEvent {
@@ -955,6 +1007,11 @@ pub struct VerifyMmrInclusion<'info> {
 #[instruction(record_hash: [u8; 32])]
 pub struct AnchorRecord<'info> {
     #[account(
+        seeds = [MMR_ROOT_SEED],
+        bump = checkpoint.bump,
+    )]
+    pub checkpoint: Account<'info, MmrRootCheckpoint>,
+    #[account(
         init,
         payer = authority,
         space = 8 + Work::INIT_SPACE,
@@ -964,6 +1021,9 @@ pub struct AnchorRecord<'info> {
     pub work: Account<'info, Work>,
     #[account(mut)]
     pub authority: Signer<'info>,
+    /// CHECK: Verified by address constraint to be the Solana Instructions sysvar.
+    #[account(address = sysvar_instructions::ID @ ArkheError::InvalidInstructionsSysvar)]
+    pub instructions_sysvar: UncheckedAccount<'info>,
     pub system_program: Program<'info, System>,
 }
 
@@ -1467,10 +1527,12 @@ mod tests {
             amount,
             &settlement_id,
             expiry_slot,
+            ROYALTY_SETTLEMENT_MODE_DIRECT,
         );
         assert_eq!(msg.len(), ROYALTY_VOUCHER_MESSAGE_LEN);
-        assert_eq!(&msg[0..16], ROYALTY_VOUCHER_DOMAIN);
+        assert_eq!(&msg[0..16], ROYALTY_VOUCHER_DOMAIN_V2);
         assert_eq!(&msg[16..48], crate::ID.as_ref());
+        assert_eq!(msg[160], ROYALTY_SETTLEMENT_MODE_DIRECT);
 
         // Valid inline Ed25519 instruction passes
         let valid_ix = make_ed25519_ix(&authority, &sig, &msg, u16::MAX, u16::MAX, u16::MAX);
@@ -1507,6 +1569,7 @@ mod tests {
             amount + 1,
             &settlement_id,
             expiry_slot,
+            ROYALTY_SETTLEMENT_MODE_DIRECT,
         );
         assert!(verify_ed25519_voucher_instruction(&valid_ix, &authority, &tampered_msg).is_err());
 
@@ -1723,25 +1786,49 @@ mod tests {
             for idx in 0..count {
                 let (root, proof) = build_reference_mmr_and_proof(&leaves, idx);
                 assert!(
-                    verify_akg_mmr_v2_inclusion(&leaves[idx], &proof, &root).is_ok(),
+                    verify_akg_mmr_v2_inclusion(
+                        &leaves[idx],
+                        &proof,
+                        &root,
+                        MAX_VERIFY_MMR_SINGLE_TX_HASHES
+                    )
+                    .is_ok(),
                     "prova válida falhou para count={count}, idx={idx}"
                 );
 
                 // Folha adulterada deve falhar.
                 let mut bad_leaf = leaves[idx];
                 bad_leaf[0] ^= 0xff;
-                assert!(verify_akg_mmr_v2_inclusion(&bad_leaf, &proof, &root).is_err());
+                assert!(verify_akg_mmr_v2_inclusion(
+                    &bad_leaf,
+                    &proof,
+                    &root,
+                    MAX_VERIFY_MMR_SINGLE_TX_HASHES
+                )
+                .is_err());
 
                 // Raiz adulterada deve falhar.
                 let mut bad_root = root;
                 bad_root[31] ^= 0x01;
-                assert!(verify_akg_mmr_v2_inclusion(&leaves[idx], &proof, &bad_root).is_err());
+                assert!(verify_akg_mmr_v2_inclusion(
+                    &leaves[idx],
+                    &proof,
+                    &bad_root,
+                    MAX_VERIFY_MMR_SINGLE_TX_HASHES
+                )
+                .is_err());
 
                 // Irmão adulterado deve falhar quando houver irmãos.
                 if !proof.siblings.is_empty() {
                     let mut bad_proof = proof.clone();
                     bad_proof.siblings[0][0] ^= 0x80;
-                    assert!(verify_akg_mmr_v2_inclusion(&leaves[idx], &bad_proof, &root).is_err());
+                    assert!(verify_akg_mmr_v2_inclusion(
+                        &leaves[idx],
+                        &bad_proof,
+                        &root,
+                        MAX_VERIFY_MMR_SINGLE_TX_HASHES
+                    )
+                    .is_err());
                 }
             }
         }
@@ -1760,25 +1847,36 @@ mod tests {
             left_peaks: vec![],
             right_peaks: vec![],
         };
-        assert!(verify_akg_mmr_v2_inclusion(&leaf, &deep_proof, &root).is_err());
+        assert!(verify_akg_mmr_v2_inclusion(
+            &leaf,
+            &deep_proof,
+            &root,
+            MAX_VERIFY_MMR_SINGLE_TX_HASHES
+        )
+        .is_err());
 
-        // Soma combinada (siblings + left_peaks + right_peaks) acima de MAX_MMR_SINGLE_TX_HASHES
+        // Soma combinada (siblings + left_peaks + right_peaks) acima de MAX_VERIFY_MMR_SINGLE_TX_HASHES
         // é rejeitada mesmo quando irmãos e picos ficam isoladamente abaixo de 32.
         let combined_overflow_proof = MmrInclusionProofArgs {
             leaf_index: 0,
             total_leaves: (1u64 << 16) + ((1u64 << 15) - 1),
             siblings: vec![[0x11u8; 32]; 16],
             left_peaks: vec![],
-            right_peaks: vec![[0x22u8; 32]; MAX_MMR_SINGLE_TX_HASHES - 15],
+            right_peaks: vec![[0x22u8; 32]; MAX_VERIFY_MMR_SINGLE_TX_HASHES - 15],
         };
         assert_eq!(
             combined_overflow_proof.siblings.len()
                 + combined_overflow_proof.left_peaks.len()
                 + combined_overflow_proof.right_peaks.len(),
-            MAX_MMR_SINGLE_TX_HASHES + 1
+            MAX_VERIFY_MMR_SINGLE_TX_HASHES + 1
         );
-        let combined_err = verify_akg_mmr_v2_inclusion(&leaf, &combined_overflow_proof, &root)
-            .expect_err("prova acima de MAX_MMR_SINGLE_TX_HASHES deve falhar");
+        let combined_err = verify_akg_mmr_v2_inclusion(
+            &leaf,
+            &combined_overflow_proof,
+            &root,
+            MAX_VERIFY_MMR_SINGLE_TX_HASHES,
+        )
+        .expect_err("prova acima de MAX_VERIFY_MMR_SINGLE_TX_HASHES deve falhar");
         assert!(
             combined_err.to_string().contains("MmrProofDepthExceeded"),
             "erro inesperado: {combined_err}"
@@ -1792,7 +1890,13 @@ mod tests {
             left_peaks: vec![],
             right_peaks: vec![],
         };
-        assert!(verify_akg_mmr_v2_inclusion(&leaf, &oob_proof, &root).is_err());
+        assert!(verify_akg_mmr_v2_inclusion(
+            &leaf,
+            &oob_proof,
+            &root,
+            MAX_VERIFY_MMR_SINGLE_TX_HASHES
+        )
+        .is_err());
 
         // Árvore vazia é rejeitada.
         let empty_proof = MmrInclusionProofArgs {
@@ -1802,7 +1906,13 @@ mod tests {
             left_peaks: vec![],
             right_peaks: vec![],
         };
-        assert!(verify_akg_mmr_v2_inclusion(&leaf, &empty_proof, &root).is_err());
+        assert!(verify_akg_mmr_v2_inclusion(
+            &leaf,
+            &empty_proof,
+            &root,
+            MAX_VERIFY_MMR_SINGLE_TX_HASHES
+        )
+        .is_err());
     }
 
     #[test]
