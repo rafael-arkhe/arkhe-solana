@@ -9,6 +9,7 @@ import {
   parseSettlementVoucherJson,
   validateSettlementVoucher,
 } from '../../solana/settlementVoucher';
+import { useInputBoundResult } from '../../solana/useInputBoundResult';
 import type { SettlementStep } from './RoyaltyStepperHeader';
 
 export function useRoyaltySettlementFlow(initialStep: SettlementStep = 1) {
@@ -41,7 +42,17 @@ export function useRoyaltySettlementFlow(initialStep: SettlementStep = 1) {
 
   const [formError, setFormError] = useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
-  const [lastSig, setLastSig] = useState<string | null>(null);
+  const settlementInputKey = JSON.stringify([
+    recordHashInput,
+    recipientInput,
+    amountSol,
+    voucherAuthorityInput,
+    settlementIdInput,
+    expirySlotInput,
+    voucherSignatureInput,
+    proofHexInput,
+  ]);
+  const [lastSig, setLastSig] = useInputBoundResult<string>(settlementInputKey);
 
   useEffect(() => {
     if (!authorityTouched && !voucherAuthorityInput && mmrCheckpoint?.authority) {
@@ -159,7 +170,7 @@ export function useRoyaltySettlementFlow(initialStep: SettlementStep = 1) {
 
   const handleSelectWork = (work: WorkspaceWorkRecord) => {
     setRecordHashInput(work.recordHashHex);
-    if (!recipientInput) setRecipientInput(work.authority);
+    setRecipientInput(work.authority);
     setFormError(null);
   };
 

@@ -53,8 +53,9 @@ export function FileDropzone({
     onChange?.(event);
     if (!disabled) {
       const file = event.target.files?.[0];
-      if (file) {
-        onFileSelect?.(file);
+      if (file && onFileSelect) {
+        onFileSelect(file);
+        event.target.value = '';
       }
     }
   };

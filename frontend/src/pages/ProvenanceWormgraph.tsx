@@ -30,6 +30,7 @@ import {
 } from '../mmr/verifier';
 import { truncateAddress } from '../solana/config';
 import { useSolanaWorkspace, type WorkspaceWorkRecord } from '../solana/SolanaWorkspaceContext';
+import { useInputBoundResult } from '../solana/useInputBoundResult';
 
 export async function readProofFileText(file: File): Promise<string> {
   return file.text();
@@ -65,12 +66,15 @@ export default function ProvenanceWormgraph() {
   const [proofLoadStatus, setProofLoadStatus] = useState<string | null>(null);
   const [verifyError, setVerifyError] = useState<string | null>(null);
   const [isVerifying, setIsVerifying] = useState(false);
-  const [verificationResult, setVerificationResult] = useState<MmrVerificationResult | null>(null);
   const [verificationReceipt, setVerificationReceipt] = useState<VerificationReceipt | null>(null);
   const [receiptCopied, setReceiptCopied] = useState(false);
   const [receiptError, setReceiptError] = useState<string | null>(null);
 
   const expectedRootHex = expectedRootOverride ?? mmrCheckpoint?.rootHex ?? '';
+  const verificationInputKey = JSON.stringify([recordHashHex, expectedRootHex, proofInput]);
+  const [verificationResult, setVerificationResult] =
+    useInputBoundResult<MmrVerificationResult>(verificationInputKey);
+
   const activeDemoProof = isDemo
     ? (getDemoProofForWork(selectedWork?.signature ?? '') ?? getDemoProofForWork(recordHashHex))
     : null;
@@ -146,9 +150,12 @@ export default function ProvenanceWormgraph() {
     if (!param) return;
 
     let cancelled = false;
+    const trimmed = param.trim();
+    setLookupInput(param);
+    if (!trimmed) return;
+
     const run = async () => {
       try {
-        const trimmed = param.trim();
         const normalizedHex = trimmed.replace(/^0x/i, '').toLowerCase();
         const localMatch = works.find(
           (w) => w.signature === trimmed || w.recordHashHex === normalizedHex,
@@ -180,6 +187,8 @@ export default function ProvenanceWormgraph() {
           }
           return;
         }
+        setIsSearching(true);
+        setSearchError(null);
         const record = await fetchAnchoredMemoBySignature(connection, trimmed);
         if (cancelled) return;
         if (record) {
@@ -198,12 +207,17 @@ export default function ProvenanceWormgraph() {
           setSelectedWork(null);
           setSearchError(formatSolanaError(err));
         }
+      } finally {
+        if (!cancelled) {
+          setIsSearching(false);
+        }
       }
     };
     void run();
 
     return () => {
       cancelled = true;
+      setIsSearching(false);
     };
   }, [searchParams, connection, isDemo, works, getDemoProofForWork]);
 

@@ -2,8 +2,9 @@
 
 import { cleanup, createEvent, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { MemoryRouter } from 'react-router-dom';
+import { MemoryRouter, useNavigate } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { AnchoredMemoRecord } from '../anchor/client';
 import {
   AKG_MMR_PROFILE_ID,
   generateAkgMmrV2RootAndProof,
@@ -16,12 +17,35 @@ import {
 } from '../solana/demoWorkspace';
 import ProvenanceWormgraph from './ProvenanceWormgraph';
 
+const mockFetchAnchoredMemoBySignature = vi.fn();
 const mockUseSolanaWorkspace = vi.fn();
 
+const WORK_1: AnchoredMemoRecord = {
+  signature: 'sig-work-alpha-11111111111111111111',
+  slot: 500_001,
+  blockTime: 1_765_463_528,
+  version: 'arkhe-memo-v1',
+  authority: 'Auth111111111111111111111111111111111111111',
+  recordHash: new Uint8Array(32).fill(0xaa),
+  recordHashHex: 'aa'.repeat(32),
+  metadataUri: 'ipfs://obra-alpha',
+};
+
+const WORK_2: AnchoredMemoRecord = {
+  signature: 'sig-work-beta-222222222222222222222',
+  slot: 500_002,
+  blockTime: 1_765_463_600,
+  version: 'arkhe-memo-v1',
+  authority: 'Auth222222222222222222222222222222222222222',
+  recordHash: new Uint8Array(32).fill(0xbb),
+  recordHashHex: 'bb'.repeat(32),
+  metadataUri: 'ipfs://obra-beta',
+};
+
+const mockConnection = {};
+
 vi.mock('@solana/wallet-adapter-react', () => ({
-  useConnection: () => ({
-    connection: {},
-  }),
+  useConnection: () => ({ connection: mockConnection }),
 }));
 
 vi.mock('../components/ActivityFeedPanel', () => ({
@@ -32,10 +56,28 @@ vi.mock('../solana/SolanaWorkspaceContext', () => ({
   useSolanaWorkspace: () => mockUseSolanaWorkspace(),
 }));
 
-function setupWorkspace(mode: 'demo' | 'live' = 'demo') {
+vi.mock('../anchor/client', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../anchor/client')>();
+  return {
+    ...actual,
+    fetchAnchoredMemoBySignature: (...args: unknown[]) => mockFetchAnchoredMemoBySignature(...args),
+    formatSolanaError: (err: unknown) => (err instanceof Error ? err.message : String(err)),
+  };
+});
+
+function setupWorkspace(
+  mode: 'demo' | 'live' = 'demo',
+  overrides?: Partial<{
+    works: AnchoredMemoRecord[];
+    mmrCheckpoint: ReturnType<typeof toDemoMmrCheckpoint> | null;
+  }>,
+) {
   const demoState = createInitialDemoState();
-  const works = toWorkspaceWorkRecords(demoState.works);
-  const mmrCheckpoint = toDemoMmrCheckpoint(demoState);
+  const works = overrides?.works ?? toWorkspaceWorkRecords(demoState.works);
+  const mmrCheckpoint =
+    overrides && 'mmrCheckpoint' in overrides
+      ? overrides.mmrCheckpoint
+      : toDemoMmrCheckpoint(demoState);
 
   mockUseSolanaWorkspace.mockReturnValue({
     mode,
@@ -59,8 +101,21 @@ function renderWormgraph(initialRoute = '/wormgraph?mode=demo') {
   );
 }
 
+function DeepLinkHarness({ nextSig }: { nextSig: string }) {
+  const navigate = useNavigate();
+  return (
+    <>
+      <button type="button" onClick={() => navigate(`/wormgraph?sig=${nextSig}`)}>
+        Ir para segunda assinatura
+      </button>
+      <ProvenanceWormgraph />
+    </>
+  );
+}
+
 describe('ProvenanceWormgraph AKG-MMR-v2 file upload, Demo Offline proof, and receipt export', () => {
   beforeEach(() => {
+    mockFetchAnchoredMemoBySignature.mockReset();
     setupWorkspace('demo');
   });
 
@@ -289,6 +344,156 @@ describe('ProvenanceWormgraph AKG-MMR-v2 file upload, Demo Offline proof, and re
         'Não foi possível ler o arquivo de prova .json selecionado.',
       );
       expect(screen.queryByTestId('wormgraph-proof-load-status')).toBeNull();
+    });
+  });
+
+  it('hides the verification success banner immediately when hash, root, proof, or selected work changes', async () => {
+    const leaves = [WORK_1.recordHashHex, WORK_2.recordHashHex];
+    const generated = await generateAkgMmrV2RootAndProof(leaves, 0);
+    const proofJson = JSON.stringify({
+      profile: generated.profile,
+      leaf_index: generated.leaf_index,
+      total_leaves: generated.total_leaves,
+      hashes: generated.inclusion_proof_hashes,
+      directions: generated.inclusion_proof_directions,
+    });
+    setupWorkspace('live', {
+      works: [WORK_1, WORK_2],
+      mmrCheckpoint: {
+        pda: 'CheckpointPDA1111111111111111111111111111111',
+        authority: WORK_1.authority,
+        root: new Uint8Array(32).fill(0xcc),
+        rootHex: generated.root_hash_hex,
+        leafCount: 2n,
+        updatedAtSlot: 500_005n,
+        bump: 255,
+      },
+    });
+
+    const user = userEvent.setup();
+    renderWormgraph('/wormgraph');
+
+    // Select first work chip and submit a valid proof
+    await user.click(screen.getByRole('button', { name: /sig-wo.*1111/i }));
+    const proofField = screen.getByLabelText(/Prova de Inclusão/i) as HTMLTextAreaElement;
+    fireEvent.change(proofField, { target: { value: proofJson } });
+    await user.click(screen.getByRole('button', { name: /Verificar Inclusão/i }));
+
+    await waitFor(() => {
+      expect(screen.getByText(/verificada localmente via WASM/i)).toBeTruthy();
+    });
+
+    // Editing recordHashHex invalidates the stale green banner
+    const hashField = screen.getByLabelText(/Resumo BLAKE3 da Obra/i) as HTMLInputElement;
+    await user.type(hashField, '1');
+    expect(screen.queryByText(/verificada localmente via WASM/i)).toBeNull();
+
+    // Restore valid hash, re-verify, then edit expectedRootHex -> banner hides
+    fireEvent.change(hashField, { target: { value: WORK_1.recordHashHex } });
+    await user.click(screen.getByRole('button', { name: /Verificar Inclusão/i }));
+    await waitFor(() => {
+      expect(screen.getByText(/verificada localmente via WASM/i)).toBeTruthy();
+    });
+    const rootField = screen.getByLabelText(/Raiz MMR Esperada/i) as HTMLInputElement;
+    await user.type(rootField, 'f');
+    expect(screen.queryByText(/verificada localmente via WASM/i)).toBeNull();
+
+    // Restore valid root, re-verify, then edit proofInput -> banner hides
+    fireEvent.change(rootField, { target: { value: generated.root_hash_hex } });
+    await user.click(screen.getByRole('button', { name: /Verificar Inclusão/i }));
+    await waitFor(() => {
+      expect(screen.getByText(/verificada localmente via WASM/i)).toBeTruthy();
+    });
+    await user.type(proofField, ' ');
+    expect(screen.queryByText(/verificada localmente via WASM/i)).toBeNull();
+
+    // Re-verify (trailing space is trimmed), then switch work chip -> banner hides
+    await user.click(screen.getByRole('button', { name: /Verificar Inclusão/i }));
+    await waitFor(() => {
+      expect(screen.getByText(/verificada localmente via WASM/i)).toBeTruthy();
+    });
+    await user.click(screen.getByRole('button', { name: /sig-wo.*2222/i }));
+    expect(screen.queryByText(/verificada localmente via WASM/i)).toBeNull();
+  });
+
+  it('syncs lookupInput with searchParams and toggles isSearching while deep-linked RPC fetch is pending', async () => {
+    setupWorkspace('live', { works: [WORK_1, WORK_2] });
+
+    let resolveFirstFetch!: (value: AnchoredMemoRecord | null) => void;
+    let resolveSecondFetch!: (value: AnchoredMemoRecord | null) => void;
+
+    mockFetchAnchoredMemoBySignature
+      .mockImplementationOnce(
+        () =>
+          new Promise<AnchoredMemoRecord | null>((resolve) => {
+            resolveFirstFetch = resolve;
+          }),
+      )
+      .mockImplementationOnce(
+        () =>
+          new Promise<AnchoredMemoRecord | null>((resolve) => {
+            resolveSecondFetch = resolve;
+          }),
+      );
+
+    const firstSig = 'deepLinkSigFirst9999999999999999999';
+    const secondSig = 'deepLinkSigSecond888888888888888888';
+
+    const user = userEvent.setup();
+    render(
+      <MemoryRouter initialEntries={[`/wormgraph?sig=${firstSig}`]}>
+        <DeepLinkHarness nextSig={secondSig} />
+      </MemoryRouter>,
+    );
+
+    const lookupField = screen.getByLabelText(
+      /Assinatura da transação ou resumo BLAKE3/i,
+    ) as HTMLInputElement;
+    expect(lookupField.value).toBe(firstSig);
+
+    // Loading state is active while RPC fetch is pending
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: /Consultando\.\.\./i })).toBeTruthy();
+    });
+
+    resolveFirstFetch({
+      signature: firstSig,
+      slot: 600_001,
+      blockTime: 1_765_464_000,
+      version: 'arkhe-memo-v1',
+      authority: 'AuthDeep11111111111111111111111111111111111',
+      recordHash: new Uint8Array(32).fill(0xee),
+      recordHashHex: 'ee'.repeat(32),
+      metadataUri: 'ipfs://obra-deeplink-1',
+    });
+
+    await waitFor(() => {
+      expect(screen.getByText('ipfs://obra-deeplink-1')).toBeTruthy();
+      expect(screen.getByRole('button', { name: /Buscar Obra/i })).toBeTruthy();
+    });
+
+    // Navigating to a new ?sig=... updates lookupInput and triggers loading again
+    await user.click(screen.getByRole('button', { name: 'Ir para segunda assinatura' }));
+
+    await waitFor(() => {
+      expect(lookupField.value).toBe(secondSig);
+      expect(screen.getByRole('button', { name: /Consultando\.\.\./i })).toBeTruthy();
+    });
+
+    resolveSecondFetch({
+      signature: secondSig,
+      slot: 600_002,
+      blockTime: 1_765_464_100,
+      version: 'arkhe-memo-v1',
+      authority: 'AuthDeep22222222222222222222222222222222222',
+      recordHash: new Uint8Array(32).fill(0xff),
+      recordHashHex: 'ff'.repeat(32),
+      metadataUri: 'ipfs://obra-deeplink-2',
+    });
+
+    await waitFor(() => {
+      expect(screen.getByText('ipfs://obra-deeplink-2')).toBeTruthy();
+      expect(screen.getByRole('button', { name: /Buscar Obra/i })).toBeTruthy();
     });
   });
 });
