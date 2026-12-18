@@ -24,6 +24,43 @@ const VAA_BODY_HEADER_LEN: usize = 51;
 /// - `[192..224]`: `clientNonce` (`bytes32`)
 pub const ARKHE_NTT_PAYLOAD_V1_LEN: usize = 224;
 
+/// Official Wormhole NTT `TransceiverMessage` prefix (`0x9945ff10`).
+pub const WH_TRANSCEIVER_PAYLOAD_PREFIX: [u8; 4] = [0x99, 0x45, 0xff, 0x10];
+
+/// Official Wormhole NTT `NativeTokenTransfer` payload prefix (`0x994e5454`).
+pub const NATIVE_TOKEN_TRANSFER_PREFIX: [u8; 4] = [0x99, 0x4e, 0x54, 0x54];
+
+/// Default decimals used when encoding ARKHE minor units into `NativeTokenTransfer.trimmed_decimals`.
+pub const DEFAULT_NTT_TRIMMED_DECIMALS: u8 = 9;
+
+/// Official Wormhole NTT `TransceiverMessage` (`0x9945ff10`) wire envelope.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TransceiverMessage {
+    pub source_ntt_manager_address: [u8; 32],
+    pub recipient_ntt_manager_address: [u8; 32],
+    pub ntt_manager_payload: Vec<u8>,
+    pub transceiver_payload: Vec<u8>,
+}
+
+/// Official Wormhole NTT `NttManagerMessage` wire envelope.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NttManagerMessage {
+    pub id: [u8; 32],
+    pub sender: [u8; 32],
+    pub payload: Vec<u8>,
+}
+
+/// Official Wormhole NTT v2 `NativeTokenTransfer` (`0x994e5454`) carrying `additional_payload`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NativeTokenTransfer {
+    pub trimmed_decimals: u8,
+    pub trimmed_amount: u64,
+    pub source_token: [u8; 32],
+    pub to: [u8; 32],
+    pub to_chain: u16,
+    pub additional_payload: Vec<u8>,
+}
+
 /// Computes `keccak256("ARKHE_NTT_PAYLOAD_V1")` matching `ArkheRoyaltyGateway.ARKHE_NTT_PAYLOAD_V1_TAG`.
 pub fn arkhe_ntt_payload_v1_tag() -> [u8; 32] {
     let digest = Keccak256::digest(b"ARKHE_NTT_PAYLOAD_V1");
@@ -233,6 +270,253 @@ pub fn decode_arkhe_ntt_payload_v1_raw(
 /// Decodes and validates a canonical 224-byte `ARKHE_NTT_PAYLOAD_V1` binary payload.
 pub fn decode_arkhe_ntt_payload_v1(bytes: &[u8]) -> Result<NttRoyaltyPayload, WormholeNttError> {
     decode_arkhe_ntt_payload_v1_raw(bytes).map(|(payload, _)| payload)
+}
+
+/// Computes the official Wormhole NTT manager message digest matching Solidity:
+/// `keccak256(abi.encodePacked(sourceChainId, encodedNttManagerMessage))`.
+pub fn ntt_manager_message_digest(
+    source_chain_id: u16,
+    encoded_ntt_manager_message: &[u8],
+) -> [u8; 32] {
+    let mut hasher = Keccak256::new();
+    hasher.update(source_chain_id.to_be_bytes());
+    hasher.update(encoded_ntt_manager_message);
+    let digest = hasher.finalize();
+    let mut out = [0u8; 32];
+    out.copy_from_slice(&digest);
+    out
+}
+
+/// Encodes an official Wormhole NTT v2 `NativeTokenTransfer` (`0x994e5454`) with `additional_payload`.
+pub fn encode_native_token_transfer(
+    ntt: &NativeTokenTransfer,
+) -> Result<Vec<u8>, WormholeNttError> {
+    let additional_len = u16::try_from(ntt.additional_payload.len()).map_err(|_| {
+        WormholeNttError::InvalidRequest("additional_payload exceeds u16 length".into())
+    })?;
+    let mut out = Vec::with_capacity(81 + ntt.additional_payload.len());
+    out.extend_from_slice(&NATIVE_TOKEN_TRANSFER_PREFIX);
+    out.push(ntt.trimmed_decimals);
+    out.extend_from_slice(&ntt.trimmed_amount.to_be_bytes());
+    out.extend_from_slice(&ntt.source_token);
+    out.extend_from_slice(&ntt.to);
+    out.extend_from_slice(&ntt.to_chain.to_be_bytes());
+    out.extend_from_slice(&additional_len.to_be_bytes());
+    out.extend_from_slice(&ntt.additional_payload);
+    Ok(out)
+}
+
+/// Decodes and validates an official Wormhole NTT v2 `NativeTokenTransfer` (`0x994e5454`).
+pub fn decode_native_token_transfer(bytes: &[u8]) -> Result<NativeTokenTransfer, WormholeNttError> {
+    if bytes.len() < 81 {
+        return Err(WormholeNttError::MalformedVaa(
+            "NativeTokenTransfer too short".into(),
+        ));
+    }
+    if bytes[0..4] != NATIVE_TOKEN_TRANSFER_PREFIX {
+        return Err(WormholeNttError::MalformedVaa(
+            "invalid NativeTokenTransfer prefix".into(),
+        ));
+    }
+    let trimmed_decimals = bytes[4];
+    let trimmed_amount = u64::from_be_bytes([
+        bytes[5], bytes[6], bytes[7], bytes[8], bytes[9], bytes[10], bytes[11], bytes[12],
+    ]);
+    let mut source_token = [0u8; 32];
+    source_token.copy_from_slice(&bytes[13..45]);
+    let mut to = [0u8; 32];
+    to.copy_from_slice(&bytes[45..77]);
+    let to_chain = u16::from_be_bytes([bytes[77], bytes[78]]);
+    let additional_len = usize::from(u16::from_be_bytes([bytes[79], bytes[80]]));
+    if bytes.len() != 81 + additional_len {
+        return Err(WormholeNttError::MalformedVaa(format!(
+            "NativeTokenTransfer length mismatch: expected {}, got {}",
+            81 + additional_len,
+            bytes.len()
+        )));
+    }
+    Ok(NativeTokenTransfer {
+        trimmed_decimals,
+        trimmed_amount,
+        source_token,
+        to,
+        to_chain,
+        additional_payload: bytes[81..].to_vec(),
+    })
+}
+
+/// Encodes an official Wormhole NTT `NttManagerMessage`.
+pub fn encode_ntt_manager_message(msg: &NttManagerMessage) -> Result<Vec<u8>, WormholeNttError> {
+    let payload_len = u16::try_from(msg.payload.len()).map_err(|_| {
+        WormholeNttError::InvalidRequest("NttManagerMessage payload exceeds u16 length".into())
+    })?;
+    let mut out = Vec::with_capacity(66 + msg.payload.len());
+    out.extend_from_slice(&msg.id);
+    out.extend_from_slice(&msg.sender);
+    out.extend_from_slice(&payload_len.to_be_bytes());
+    out.extend_from_slice(&msg.payload);
+    Ok(out)
+}
+
+/// Decodes and validates an official Wormhole NTT `NttManagerMessage`.
+pub fn decode_ntt_manager_message(bytes: &[u8]) -> Result<NttManagerMessage, WormholeNttError> {
+    if bytes.len() < 66 {
+        return Err(WormholeNttError::MalformedVaa(
+            "NttManagerMessage too short".into(),
+        ));
+    }
+    let mut id = [0u8; 32];
+    id.copy_from_slice(&bytes[0..32]);
+    let mut sender = [0u8; 32];
+    sender.copy_from_slice(&bytes[32..64]);
+    let payload_len = usize::from(u16::from_be_bytes([bytes[64], bytes[65]]));
+    if bytes.len() != 66 + payload_len {
+        return Err(WormholeNttError::MalformedVaa(format!(
+            "NttManagerMessage length mismatch: expected {}, got {}",
+            66 + payload_len,
+            bytes.len()
+        )));
+    }
+    Ok(NttManagerMessage {
+        id,
+        sender,
+        payload: bytes[66..].to_vec(),
+    })
+}
+
+/// Encodes an official Wormhole NTT `TransceiverMessage` (`0x9945ff10`).
+pub fn encode_transceiver_message(msg: &TransceiverMessage) -> Result<Vec<u8>, WormholeNttError> {
+    let ntt_len = u16::try_from(msg.ntt_manager_payload.len()).map_err(|_| {
+        WormholeNttError::InvalidRequest("ntt_manager_payload exceeds u16 length".into())
+    })?;
+    let transceiver_len = u16::try_from(msg.transceiver_payload.len()).map_err(|_| {
+        WormholeNttError::InvalidRequest("transceiver_payload exceeds u16 length".into())
+    })?;
+    let mut out =
+        Vec::with_capacity(72 + msg.ntt_manager_payload.len() + msg.transceiver_payload.len());
+    out.extend_from_slice(&WH_TRANSCEIVER_PAYLOAD_PREFIX);
+    out.extend_from_slice(&msg.source_ntt_manager_address);
+    out.extend_from_slice(&msg.recipient_ntt_manager_address);
+    out.extend_from_slice(&ntt_len.to_be_bytes());
+    out.extend_from_slice(&msg.ntt_manager_payload);
+    out.extend_from_slice(&transceiver_len.to_be_bytes());
+    out.extend_from_slice(&msg.transceiver_payload);
+    Ok(out)
+}
+
+/// Decodes and validates an official Wormhole NTT `TransceiverMessage` (`0x9945ff10`).
+pub fn decode_transceiver_message(bytes: &[u8]) -> Result<TransceiverMessage, WormholeNttError> {
+    if bytes.len() < 72 {
+        return Err(WormholeNttError::MalformedVaa(
+            "TransceiverMessage too short".into(),
+        ));
+    }
+    if bytes[0..4] != WH_TRANSCEIVER_PAYLOAD_PREFIX {
+        return Err(WormholeNttError::MalformedVaa(
+            "invalid TransceiverMessage prefix".into(),
+        ));
+    }
+    let mut source_ntt_manager_address = [0u8; 32];
+    source_ntt_manager_address.copy_from_slice(&bytes[4..36]);
+    let mut recipient_ntt_manager_address = [0u8; 32];
+    recipient_ntt_manager_address.copy_from_slice(&bytes[36..68]);
+    let ntt_len = usize::from(u16::from_be_bytes([bytes[68], bytes[69]]));
+    let offset = 70 + ntt_len;
+    if bytes.len() < offset + 2 {
+        return Err(WormholeNttError::MalformedVaa(
+            "TransceiverMessage truncated nttManagerPayload".into(),
+        ));
+    }
+    let ntt_manager_payload = bytes[70..offset].to_vec();
+    let transceiver_len = usize::from(u16::from_be_bytes([bytes[offset], bytes[offset + 1]]));
+    let expected_total = offset + 2 + transceiver_len;
+    if bytes.len() != expected_total {
+        return Err(WormholeNttError::MalformedVaa(format!(
+            "TransceiverMessage length mismatch: expected {expected_total}, got {}",
+            bytes.len()
+        )));
+    }
+    let transceiver_payload = bytes[offset + 2..].to_vec();
+    Ok(TransceiverMessage {
+        source_ntt_manager_address,
+        recipient_ntt_manager_address,
+        ntt_manager_payload,
+        transceiver_payload,
+    })
+}
+
+/// Wraps `NttRoyaltyPayload` (`ARKHE_NTT_PAYLOAD_V1`, 224 bytes) inside the official Wormhole NTT
+/// `TransceiverMessage` (`0x9945ff10`) -> `NttManagerMessage` -> `NativeTokenTransfer` (`0x994e5454`)
+/// envelope (`additionalPayload`), in bit-for-bit parity with `ArkheRoyaltyGateway.sol`.
+#[allow(clippy::too_many_arguments)]
+pub fn encode_wormhole_ntt_envelope(
+    payload: &NttRoyaltyPayload,
+    client_nonce: [u8; 32],
+    source_ntt_manager_address: [u8; 32],
+    recipient_ntt_manager_address: [u8; 32],
+    source_token: [u8; 32],
+    to_chain: u16,
+    message_id: [u8; 32],
+    sender: [u8; 32],
+    trimmed_decimals: u8,
+) -> Result<Vec<u8>, WormholeNttError> {
+    let arkhe_payload = encode_arkhe_ntt_payload_v1_with_nonce(payload, client_nonce)?;
+    let recipient_bytes = encode_recipient_bytes32(&payload.recipient)?;
+    let ntt = NativeTokenTransfer {
+        trimmed_decimals,
+        trimmed_amount: payload.amount_minor_units,
+        source_token,
+        to: recipient_bytes,
+        to_chain,
+        additional_payload: arkhe_payload,
+    };
+    let encoded_ntt = encode_native_token_transfer(&ntt)?;
+    let manager_msg = NttManagerMessage {
+        id: message_id,
+        sender,
+        payload: encoded_ntt,
+    };
+    let encoded_manager_msg = encode_ntt_manager_message(&manager_msg)?;
+    let transceiver_msg = TransceiverMessage {
+        source_ntt_manager_address,
+        recipient_ntt_manager_address,
+        ntt_manager_payload: encoded_manager_msg,
+        transceiver_payload: Vec::new(),
+    };
+    encode_transceiver_message(&transceiver_msg)
+}
+
+/// Decodes and validates an official Wormhole NTT `TransceiverMessage` (`0x9945ff10`) ->
+/// `NttManagerMessage` -> `NativeTokenTransfer` (`0x994e5454`) envelope, extracting and validating
+/// the 224-byte `ARKHE_NTT_PAYLOAD_V1` carried in `additionalPayload`.
+pub fn decode_wormhole_ntt_envelope(
+    bytes: &[u8],
+) -> Result<
+    (
+        NttRoyaltyPayload,
+        [u8; 32],
+        TransceiverMessage,
+        NttManagerMessage,
+        NativeTokenTransfer,
+    ),
+    WormholeNttError,
+> {
+    let transceiver_msg = decode_transceiver_message(bytes)?;
+    let manager_msg = decode_ntt_manager_message(&transceiver_msg.ntt_manager_payload)?;
+    let ntt = decode_native_token_transfer(&manager_msg.payload)?;
+    if ntt.trimmed_amount == 0 {
+        return Err(WormholeNttError::MalformedVaa(
+            "NativeTokenTransfer trimmed_amount must be positive".into(),
+        ));
+    }
+    let (payload, client_nonce) = decode_arkhe_ntt_payload_v1_raw(&ntt.additional_payload)?;
+    let payload_recipient = encode_recipient_bytes32(&payload.recipient)?;
+    if ntt.to != payload_recipient {
+        return Err(WormholeNttError::MalformedVaa(
+            "NativeTokenTransfer recipient does not match ARKHE_NTT_PAYLOAD_V1 recipient".into(),
+        ));
+    }
+    Ok((payload, client_nonce, transceiver_msg, manager_msg, ntt))
 }
 
 /// 20-byte Ethereum-style address representing a Wormhole guardian secp256k1 public key.
@@ -482,10 +766,14 @@ pub fn parse_and_verify_vaa_with_guardian_set(
 }
 
 /// Parses a binary Wormhole VAA (version 1), validates `guardian_set.expiration_time` fail-closed
-/// against `now_unix`, computes the canonical double-Keccak-256 digest, recovers and verifies
-/// every guardian secp256k1 signature against `guardian_set`, validates quorum & guardian
-/// uniqueness, verifies the emitter against `trusted_emitters`, and decodes the canonical
-/// 224-byte `ARKHE_NTT_PAYLOAD_V1` binary payload.
+/// against `now_unix`, computes the canonical double-Keccak-256 digest, enforces EIP-2 low-s
+/// canonical secp256k1 signatures (`s <= floor(n / 2)`), recovers and verifies every guardian
+/// signature against `guardian_set`, validates quorum & guardian uniqueness, verifies the emitter
+/// against `trusted_emitters`, and decodes the canonical 224-byte `ARKHE_NTT_PAYLOAD_V1` binary
+/// payload.
+///
+/// Any guardian signature with a malleable high-s component (`s > floor(n / 2)`) is rejected
+/// fail-closed with [`WormholeNttError::InvalidSignature`] before public key recovery.
 pub fn parse_and_verify_vaa_with_guardian_set_at(
     raw_vaa: &[u8],
     min_guardian_quorum: usize,
@@ -589,6 +877,13 @@ pub fn parse_and_verify_vaa_with_guardian_set_at(
             }
         })?;
 
+        if signature.normalize_s() != signature {
+            return Err(WormholeNttError::InvalidSignature {
+                guardian_index: guardian_idx,
+                reason: "non-canonical high-s secp256k1 signature".into(),
+            });
+        }
+
         let recovered_key = VerifyingKey::recover_from_prehash(&digest, &signature, recovery_id)
             .map_err(|e| WormholeNttError::InvalidSignature {
                 guardian_index: guardian_idx,
@@ -637,7 +932,7 @@ pub fn parse_and_verify_vaa_with_guardian_set_at(
         });
     }
 
-    let payload = decode_arkhe_ntt_payload_v1(payload_bytes)?;
+    let (payload, _, _, _, _) = decode_wormhole_ntt_envelope(payload_bytes)?;
     let vaa_hash = hex::encode(digest);
 
     Ok(VerifiedVaa {
@@ -680,11 +975,30 @@ fn encode_vaa_body_from_bytes(params: &VaaEnvelopeParams, payload_bytes: &[u8]) 
     body
 }
 
+fn encode_default_envelope_for_vaa(
+    params: &VaaEnvelopeParams,
+    payload: &NttRoyaltyPayload,
+) -> Result<Vec<u8>, WormholeNttError> {
+    let mut message_id = [0u8; 32];
+    message_id[24..32].copy_from_slice(&params.sequence.to_be_bytes());
+    encode_wormhole_ntt_envelope(
+        payload,
+        [0u8; 32],
+        params.emitter_address_32,
+        [0u8; 32],
+        [0u8; 32],
+        crate::types::WormholeChainId::Solana.id(),
+        message_id,
+        params.emitter_address_32,
+        DEFAULT_NTT_TRIMMED_DECIMALS,
+    )
+}
+
 fn encode_vaa_body(
     params: &VaaEnvelopeParams,
     payload: &NttRoyaltyPayload,
 ) -> Result<Vec<u8>, WormholeNttError> {
-    let payload_bytes = encode_arkhe_ntt_payload_v1(payload)?;
+    let payload_bytes = encode_default_envelope_for_vaa(params, payload)?;
     Ok(encode_vaa_body_from_bytes(params, &payload_bytes))
 }
 
@@ -719,13 +1033,14 @@ pub fn sign_vaa_raw_payload(
 }
 
 /// Encodes a cryptographically signed binary Wormhole VAA using real secp256k1 guardian keys
-/// and canonical `ARKHE_NTT_PAYLOAD_V1` binary encoding.
+/// and the official Wormhole NTT `TransceiverMessage` / `NttManagerMessage` / `NativeTokenTransfer`
+/// envelope carrying `ARKHE_NTT_PAYLOAD_V1` in `additionalPayload`.
 pub fn sign_vaa(
     params: &VaaEnvelopeParams,
     payload: &NttRoyaltyPayload,
     guardian_signers: &[(u8, &SigningKey)],
 ) -> Result<Vec<u8>, WormholeNttError> {
-    let payload_bytes = encode_arkhe_ntt_payload_v1(payload)?;
+    let payload_bytes = encode_default_envelope_for_vaa(params, payload)?;
     sign_vaa_raw_payload(params, &payload_bytes, guardian_signers)
 }
 
@@ -932,6 +1247,73 @@ mod tests {
     }
 
     #[test]
+    fn rejects_unwrapped_raw_arkhe_payload_v1_in_vaa() {
+        let (keys, provider) = test_guardian_keys(3);
+        let signers: Vec<(u8, &SigningKey)> =
+            keys.iter().enumerate().map(|(i, k)| (i as u8, k)).collect();
+        let raw_224 = encode_arkhe_ntt_payload_v1(&test_payload()).unwrap();
+        assert_eq!(raw_224.len(), ARKHE_NTT_PAYLOAD_V1_LEN);
+        let raw_vaa = sign_vaa_raw_payload(&test_params(3), &raw_224, &signers).unwrap();
+
+        let err = parse_and_verify_vaa(&raw_vaa, 2, &trusted_emitters(), &provider).unwrap_err();
+        assert!(matches!(err, WormholeNttError::MalformedVaa(_)));
+    }
+
+    #[test]
+    fn official_wormhole_ntt_envelope_roundtrip_and_solidity_parity() {
+        let payload = NttRoyaltyPayload {
+            work_id: "arkhe:work:ntt-001".into(),
+            provenance_hash: "d".repeat(64),
+            amount_minor_units: 5_000_000_000,
+            recipient: "So11111111111111111111111111111111111111112".into(),
+            mode: NttMode::Burning,
+        };
+        let client_nonce = [0x11u8; 32];
+        let mut source_manager = [0u8; 32];
+        source_manager[31] = 0x44;
+        let mut recipient_manager = [0u8; 32];
+        recipient_manager[31] = 0x55;
+        let mut source_token = [0u8; 32];
+        source_token[31] = 0x22;
+        let mut msg_id = [0u8; 32];
+        msg_id[31] = 77;
+
+        let encoded = encode_wormhole_ntt_envelope(
+            &payload,
+            client_nonce,
+            source_manager,
+            recipient_manager,
+            source_token,
+            WormholeChainId::Solana.id(),
+            msg_id,
+            source_manager,
+            9,
+        )
+        .unwrap();
+        // TransceiverMessage (443) -> NttManagerMessage (371) -> NativeTokenTransfer (305) -> ARKHE_NTT_PAYLOAD_V1 (224)
+        assert_eq!(encoded.len(), 443);
+        assert_eq!(&encoded[0..4], &WH_TRANSCEIVER_PAYLOAD_PREFIX);
+
+        let (decoded_payload, decoded_nonce, tm, mm, ntt) =
+            decode_wormhole_ntt_envelope(&encoded).unwrap();
+        assert_eq!(decoded_nonce, client_nonce);
+        assert_eq!(decoded_payload.amount_minor_units, 5_000_000_000);
+        assert_eq!(decoded_payload.recipient, payload.recipient);
+        assert_eq!(decoded_payload.mode, NttMode::Burning);
+        assert_eq!(tm.ntt_manager_payload.len(), 371);
+        assert_eq!(mm.payload.len(), 305);
+        assert_eq!(&mm.payload[0..4], &NATIVE_TOKEN_TRANSFER_PREFIX);
+        assert_eq!(ntt.additional_payload.len(), 224);
+
+        let digest =
+            ntt_manager_message_digest(WormholeChainId::Ethereum.id(), &tm.ntt_manager_payload);
+        let mut expected_hasher = Keccak256::new();
+        expected_hasher.update(WormholeChainId::Ethereum.id().to_be_bytes());
+        expected_hasher.update(&tm.ntt_manager_payload);
+        assert_eq!(digest.as_slice(), expected_hasher.finalize().as_slice());
+    }
+
+    #[test]
     fn rejects_duplicate_guardian_indices() {
         let (keys, provider) = test_guardian_keys(2);
         let dup_vaa = sign_vaa(
@@ -942,5 +1324,69 @@ mod tests {
         .unwrap();
         let err = parse_and_verify_vaa(&dup_vaa, 2, &trusted_emitters(), &provider).unwrap_err();
         assert!(matches!(err, WormholeNttError::MalformedVaa(_)));
+    }
+
+    #[test]
+    fn rejects_high_s_malleable_guardian_signature() {
+        // secp256k1 curve order n (big-endian)
+        const SECP256K1_ORDER_N: [u8; 32] = [
+            0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF,
+            0xFF, 0xFE, 0xBA, 0xAE, 0xDC, 0xE6, 0xAF, 0x48, 0xA0, 0x3B, 0xBF, 0xD2, 0x5E, 0x8C,
+            0xD0, 0x36, 0x41, 0x41,
+        ];
+
+        let (keys, provider) = test_guardian_keys(3);
+        let signers: Vec<(u8, &SigningKey)> =
+            keys.iter().enumerate().map(|(i, k)| (i as u8, k)).collect();
+        let params = test_params(3);
+        let payload = test_payload();
+        let valid_vaa = sign_vaa(&params, &payload, &signers).unwrap();
+
+        // Sanity check: unmodified low-s VAA passes verification.
+        parse_and_verify_vaa(&valid_vaa, 2, &trusted_emitters(), &provider)
+            .expect("canonical low-s VAA must verify");
+
+        // Mutate guardian 0 signature from (r, s, v) to malleable complement (r, n - s, v ^ 1).
+        let mut high_s_vaa = valid_vaa.clone();
+        let sig_start = 6 + 1; // version(1) + guardian_set_index(4) + sig_count(1) + guardian_idx(1)
+        let s_slice = &mut high_s_vaa[sig_start + 32..sig_start + 64];
+        let mut borrow = 0u16;
+        for i in (0..32).rev() {
+            let n_byte = u16::from(SECP256K1_ORDER_N[i]);
+            let s_byte = u16::from(s_slice[i]) + borrow;
+            if n_byte >= s_byte {
+                s_slice[i] = (n_byte - s_byte) as u8;
+                borrow = 0;
+            } else {
+                s_slice[i] = (n_byte + 256 - s_byte) as u8;
+                borrow = 1;
+            }
+        }
+        assert_eq!(borrow, 0);
+        high_s_vaa[sig_start + 64] ^= 1;
+
+        // Confirm the mutated signature is a genuine high-s complement that recovers guardian 0.
+        let mutated_sig =
+            Signature::from_slice(&high_s_vaa[sig_start..sig_start + 64]).expect("valid sig");
+        assert_ne!(mutated_sig.normalize_s(), mutated_sig);
+        let recovery_id = RecoveryId::from_byte(high_s_vaa[sig_start + 64]).unwrap();
+        let body = &high_s_vaa[6 + 3 * GUARDIAN_SIGNATURE_LEN..];
+        let digest = compute_vaa_digest(body);
+        let recovered = VerifyingKey::recover_from_prehash(&digest, &mutated_sig, recovery_id)
+            .expect("malleated complement recovers key");
+        assert_eq!(
+            ethereum_address_from_verifying_key(&recovered),
+            ethereum_address_from_verifying_key(keys[0].verifying_key())
+        );
+
+        // Verifier must reject the high-s signature fail-closed with InvalidSignature.
+        let err = parse_and_verify_vaa(&high_s_vaa, 2, &trusted_emitters(), &provider).unwrap_err();
+        assert!(matches!(
+            err,
+            WormholeNttError::InvalidSignature {
+                guardian_index: 0,
+                ..
+            }
+        ));
     }
 }

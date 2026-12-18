@@ -13,7 +13,7 @@ on:
   workflow_dispatch:
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  group: caller-ci-supply-chain-guard-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
@@ -22,7 +22,7 @@ permissions:
 jobs:
   supply-chain-guard:
     name: CI Supply Chain Audit
-    uses: rafael-arkhe/arkhe/.github/workflows/reusable-ci-supply-chain-guard.yml@7128bd67a85e844e8cd36fea0856cec52ad9043e # supply-chain-guard-v1.0.0
+    uses: rafael-arkhe/arkhe/.github/workflows/reusable-ci-supply-chain-guard.yml@0473c2658a5c101b179b1953e9e64d0494598b8c # main
     with:
-      guard_ref: 7128bd67a85e844e8cd36fea0856cec52ad9043e
+      guard_ref: 0473c2658a5c101b179b1953e9e64d0494598b8c
       artifact_name: ci-supply-chain-report-arkhe-solana
