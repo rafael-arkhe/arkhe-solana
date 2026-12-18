@@ -281,6 +281,8 @@ describe('AppShell accessibility', () => {
 
       const header = document.querySelector('header');
       expect(header).not.toBeNull();
+      expect(header?.textContent).toContain('#312.450.000');
+      expect(header?.textContent).not.toContain('#312,450,000');
       expect(observedElements).toContain(header!);
       expect(resizeCallback).not.toBeNull();
 

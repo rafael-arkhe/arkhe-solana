@@ -498,6 +498,14 @@ describe('Component and page accessibility integration', () => {
       expect(html).toContain(`id="${id}"`);
     }
     expect(html).toContain('border-outline-interactive');
+
+    const submitButtons = [...html.matchAll(/<button[^>]*type="submit"[^>]*>/g)];
+    expect(submitButtons.length).toBeGreaterThanOrEqual(2);
+    for (const [buttonTag] of submitButtons) {
+      expect(buttonTag).toContain('focus-visible:ring-2');
+      expect(buttonTag).toContain('focus-visible:ring-tertiary');
+      expect(buttonTag).toContain('focus-visible:ring-offset-surface-container-low');
+    }
   });
 
   it('WorkRegistrationC2Pa uses FileDropzone and explicit FormField labels', () => {
@@ -513,6 +521,14 @@ describe('Component and page accessibility integration', () => {
     }
     expect(html).toContain('focus-within:ring-tertiary');
     expect(html).toContain('border-outline-interactive');
+
+    const submitButtons = [...html.matchAll(/<button[^>]*type="submit"[^>]*>/g)];
+    expect(submitButtons.length).toBeGreaterThanOrEqual(1);
+    for (const [buttonTag] of submitButtons) {
+      expect(buttonTag).toContain('focus-visible:ring-2');
+      expect(buttonTag).toContain('focus-visible:ring-tertiary');
+      expect(buttonTag).toContain('focus-visible:ring-offset-surface-container-low');
+    }
   });
 
   it('WebGPUBenchmarkPage exposes a polite atomic role="status" container for async backend detection', () => {
