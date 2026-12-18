@@ -1,4 +1,5 @@
 use crate::error::WormholeNttError;
+use crate::http_config::BridgeHttpConfig;
 use async_trait::async_trait;
 use reqwest::Client;
 use serde::Deserialize;
@@ -25,20 +26,39 @@ struct WormholescanVaaResponse {
 pub struct WormholescanClient {
     base_url: String,
     http: Client,
+    http_config: BridgeHttpConfig,
 }
 
 impl WormholescanClient {
     pub fn new(base_url: impl Into<String>) -> Result<Self, WormholeNttError> {
+        Self::with_http_config(base_url, BridgeHttpConfig::default())
+    }
+
+    pub fn with_http_config(
+        base_url: impl Into<String>,
+        http_config: BridgeHttpConfig,
+    ) -> Result<Self, WormholeNttError> {
         let base_url = base_url.into().trim_end_matches('/').to_owned();
         if base_url.is_empty() {
             return Err(WormholeNttError::InvalidRequest(
                 "wormholescan_api_base_url must not be empty".into(),
             ));
         }
+        http_config
+            .validate()
+            .map_err(WormholeNttError::InvalidRequest)?;
         let http = Client::builder()
             .build()
             .map_err(|e| WormholeNttError::Transport(e.to_string()))?;
-        Ok(Self { base_url, http })
+        Ok(Self {
+            base_url,
+            http,
+            http_config,
+        })
+    }
+
+    pub fn http_config(&self) -> &BridgeHttpConfig {
+        &self.http_config
     }
 }
 

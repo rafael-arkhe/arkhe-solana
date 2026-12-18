@@ -1,4 +1,5 @@
 use crate::error::CctpError;
+use crate::http_config::BridgeHttpConfig;
 use crate::types::CircleAttestation;
 use async_trait::async_trait;
 use reqwest::Client;
@@ -14,20 +15,37 @@ pub trait AttestationProvider: Send + Sync {
 pub struct CircleIrisClient {
     base_url: String,
     http: Client,
+    http_config: BridgeHttpConfig,
 }
 
 impl CircleIrisClient {
     pub fn new(base_url: impl Into<String>) -> Result<Self, CctpError> {
+        Self::with_http_config(base_url, BridgeHttpConfig::default())
+    }
+
+    pub fn with_http_config(
+        base_url: impl Into<String>,
+        http_config: BridgeHttpConfig,
+    ) -> Result<Self, CctpError> {
         let base_url = base_url.into().trim_end_matches('/').to_owned();
         if base_url.is_empty() {
             return Err(CctpError::InvalidRequest(
                 "iris_api_base_url must not be empty".into(),
             ));
         }
+        http_config.validate().map_err(CctpError::InvalidRequest)?;
         let http = Client::builder()
             .build()
             .map_err(|e| CctpError::Transport(e.to_string()))?;
-        Ok(Self { base_url, http })
+        Ok(Self {
+            base_url,
+            http,
+            http_config,
+        })
+    }
+
+    pub fn http_config(&self) -> &BridgeHttpConfig {
+        &self.http_config
     }
 }
 

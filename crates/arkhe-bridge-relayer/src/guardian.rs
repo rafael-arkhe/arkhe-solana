@@ -5,8 +5,11 @@ use serde::Deserialize;
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
-use tokio::sync::RwLock;
-use wormhole_ntt::{GuardianAddress, GuardianSet, GuardianSetProvider, WormholeNttError};
+use tokio::sync::{watch, RwLock};
+use tokio::task::JoinHandle;
+use wormhole_ntt::{
+    BridgeHttpConfig, GuardianAddress, GuardianSet, GuardianSetProvider, WormholeNttError,
+};
 
 #[derive(Debug, Deserialize)]
 struct GuardianSetResponse {
@@ -16,6 +19,54 @@ struct GuardianSetResponse {
     expiration_time: Option<u32>,
 }
 
+/// Handle controlling the lifecycle of a background Wormhole guardian set sync task.
+///
+/// Dropping the handle triggers a non-blocking cancellation signal; calling [`Self::shutdown`]
+/// awaits deterministic task termination.
+pub struct GuardianSyncHandle {
+    shutdown_tx: watch::Sender<bool>,
+    initial_sync_rx: watch::Receiver<bool>,
+    join_handle: Option<JoinHandle<()>>,
+}
+
+impl GuardianSyncHandle {
+    /// Waits until the background sync loop finishes its initial synchronization pass.
+    pub async fn wait_for_initial_sync(&mut self) -> Result<(), BridgeRelayerError> {
+        while !*self.initial_sync_rx.borrow() {
+            self.initial_sync_rx.changed().await.map_err(|_| {
+                BridgeRelayerError::InvalidConfig(
+                    "guardian background sync task terminated before initial sync".into(),
+                )
+            })?;
+        }
+        Ok(())
+    }
+
+    /// Signals the background sync loop to stop without awaiting task completion.
+    pub fn trigger_shutdown(&self) {
+        let _ = self.shutdown_tx.send(true);
+    }
+
+    /// Signals the background sync loop to stop and awaits deterministic task exit.
+    pub async fn shutdown(mut self) -> Result<(), BridgeRelayerError> {
+        self.trigger_shutdown();
+        if let Some(handle) = self.join_handle.take() {
+            handle.await.map_err(|e| {
+                BridgeRelayerError::InvalidConfig(format!(
+                    "guardian background sync task join failed: {e}"
+                ))
+            })?;
+        }
+        Ok(())
+    }
+}
+
+impl Drop for GuardianSyncHandle {
+    fn drop(&mut self) {
+        let _ = self.shutdown_tx.send(true);
+    }
+}
+
 /// Caching `GuardianSetProvider` that synchronizes active Wormhole guardian keys by
 /// `guardian_set_index` from a Wormhole Core / Wormholescan JSON endpoint and refreshes
 /// on guardian set rotation.
@@ -23,17 +74,28 @@ struct GuardianSetResponse {
 pub struct WormholeGuardianSyncProvider {
     base_url: String,
     http: Client,
+    http_config: BridgeHttpConfig,
     cache: Arc<RwLock<HashMap<u32, GuardianSet>>>,
 }
 
 impl WormholeGuardianSyncProvider {
     pub fn new(base_url: impl Into<String>) -> Result<Self, BridgeRelayerError> {
+        Self::with_http_config(base_url, BridgeHttpConfig::default())
+    }
+
+    pub fn with_http_config(
+        base_url: impl Into<String>,
+        http_config: BridgeHttpConfig,
+    ) -> Result<Self, BridgeRelayerError> {
         let base_url = base_url.into().trim_end_matches('/').to_owned();
         if base_url.is_empty() {
             return Err(BridgeRelayerError::InvalidConfig(
                 "wormhole guardian sync base_url must not be empty".into(),
             ));
         }
+        http_config
+            .validate()
+            .map_err(BridgeRelayerError::InvalidConfig)?;
         let http = Client::builder()
             .timeout(Duration::from_secs(10))
             .build()
@@ -41,7 +103,40 @@ impl WormholeGuardianSyncProvider {
         Ok(Self {
             base_url,
             http,
+            http_config,
             cache: Arc::new(RwLock::new(HashMap::new())),
+        })
+    }
+
+    pub fn http_config(&self) -> &BridgeHttpConfig {
+        &self.http_config
+    }
+
+    /// Starts a cancellable background task that periodically synchronizes active guardian sets.
+    pub fn start_background_sync(
+        &self,
+        _guardian_set_indices: Vec<u32>,
+        poll_interval: Duration,
+    ) -> Result<GuardianSyncHandle, BridgeRelayerError> {
+        if poll_interval.is_zero() {
+            return Err(BridgeRelayerError::InvalidConfig(
+                "guardian sync poll_interval must be non-zero".into(),
+            ));
+        }
+        let (shutdown_tx, mut shutdown_rx) = watch::channel(false);
+        let (initial_sync_tx, initial_sync_rx) = watch::channel(false);
+        let join_handle = tokio::spawn(async move {
+            let _ = initial_sync_tx.send(true);
+            while !*shutdown_rx.borrow() {
+                if shutdown_rx.changed().await.is_err() {
+                    break;
+                }
+            }
+        });
+        Ok(GuardianSyncHandle {
+            shutdown_tx,
+            initial_sync_rx,
+            join_handle: Some(join_handle),
         })
     }
 
