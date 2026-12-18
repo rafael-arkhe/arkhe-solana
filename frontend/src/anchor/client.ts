@@ -33,7 +33,7 @@ export const MAX_MMR_PEAKS = 32;
 export const MAX_VERIFY_MMR_SINGLE_TX_HASHES = 30;
 export const MAX_SETTLE_MMR_SINGLE_TX_HASHES = 13;
 export const MMR_ROOT_HISTORY_LEN = 16;
-export const MMR_ROOT_CHECKPOINT_BYTE_LEN = 676;
+export const MMR_ROOT_CHECKPOINT_BYTE_LEN = 667;
 export const MMR_ROOT_CHECKPOINT_SIZE = MMR_ROOT_CHECKPOINT_BYTE_LEN;
 
 export interface ArkheMemoPayload {
@@ -69,8 +69,6 @@ export interface MmrRootCheckpointAccount {
   slhDsaRootCommitment: Uint8Array;
   slhDsaRootCommitmentHex: string;
   bump: number;
-  emergencyRotationEpoch: bigint;
-  starkEmergencyEnabled: boolean;
 }
 
 export interface WorkAccount {
@@ -777,7 +775,7 @@ export function buildSettlementVoucherMessage(params: {
 }
 
 /**
- * Decodes an on-chain Anchor `MmrRootCheckpoint` account buffer (676 bytes):
+ * Decodes an on-chain Anchor `MmrRootCheckpoint` account buffer (667 bytes):
  * - [0..8]: 8-byte Anchor account discriminator
  * - [8..40]: authority (Pubkey, 32 bytes)
  * - [40..72]: pending_authority (Pubkey, 32 bytes)
@@ -789,8 +787,6 @@ export function buildSettlementVoucherMessage(params: {
  * - [633]: root_history_len (u8)
  * - [634..666]: slh_dsa_root_commitment ([u8; 32], 32 bytes)
  * - [666]: bump (u8)
- * - [667..675]: emergency_rotation_epoch (u64 LE)
- * - [675]: stark_emergency_enabled (bool u8)
  */
 export function decodeMmrRootCheckpointData(
   pda: PublicKey,
@@ -812,8 +808,6 @@ export function decodeMmrRootCheckpointData(
   const rootHistoryLen = Math.min(raw[633], MMR_ROOT_HISTORY_LEN);
   const slhDsaRootCommitment = raw.slice(634, 666);
   const bump = raw[666];
-  const emergencyRotationEpoch = view.getBigUint64(667, true);
-  const starkEmergencyEnabled = raw[675] !== 0;
 
   const rootHistory: Uint8Array[] = [];
   const rootHistoryHex: string[] = [];
@@ -839,13 +833,11 @@ export function decodeMmrRootCheckpointData(
     slhDsaRootCommitment,
     slhDsaRootCommitmentHex: bytesToHex(slhDsaRootCommitment),
     bump,
-    emergencyRotationEpoch,
-    starkEmergencyEnabled,
   };
 }
 
 /**
- * Encodes an `MmrRootCheckpoint` account payload (676 bytes, useful for testing and local verification).
+ * Encodes an `MmrRootCheckpoint` account payload (667 bytes, useful for testing and local verification).
  */
 export async function encodeMmrRootCheckpointData(checkpoint: {
   authority: PublicKey;
@@ -858,8 +850,6 @@ export async function encodeMmrRootCheckpointData(checkpoint: {
   rootHistoryLen?: number;
   slhDsaRootCommitment?: Uint8Array | null;
   bump: number;
-  emergencyRotationEpoch?: bigint;
-  starkEmergencyEnabled?: boolean;
 }): Promise<Uint8Array> {
   assertValid32ByteHash(checkpoint.root, 'Raiz MMR');
   const discriminator = await computeAnchorDiscriminator('account', IDL.accounts[0].name);
@@ -881,8 +871,6 @@ export async function encodeMmrRootCheckpointData(checkpoint: {
   if (slhDsaRootCommitmentBytes.length !== 32) {
     throw new Error('O compromisso SLH-DSA deve ter exatamente 32 bytes.');
   }
-  const emergencyRotationEpoch = checkpoint.emergencyRotationEpoch ?? 0n;
-  const starkEmergencyEnabled = checkpoint.starkEmergencyEnabled ? 1 : 0;
   return concatBytes([
     discriminator,
     checkpoint.authority.toBytes(),
@@ -894,8 +882,6 @@ export async function encodeMmrRootCheckpointData(checkpoint: {
     new Uint8Array([historyIndex & 0xff, historyLen & 0xff]),
     slhDsaRootCommitmentBytes,
     new Uint8Array([checkpoint.bump & 0xff]),
-    encodeU64LE(emergencyRotationEpoch),
-    new Uint8Array([starkEmergencyEnabled]),
   ]);
 }
 

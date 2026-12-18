@@ -23,8 +23,6 @@ export type ArkheVerify = {
       | 'proposeAuthority'
       | 'acceptAuthority'
       | 'postMmrRoot'
-      | 'configureSlhDsaEmergencyRoot'
-      | 'emergencyRotateAuthorityWithStark'
       | 'setSlhDsaCommitment'
       | 'verifyMmrInclusion'
       | 'anchorRecord'
@@ -51,7 +49,7 @@ export type ArkheVerify = {
     };
   }>;
   types: Array<{
-    name: 'MmrInclusionProofArgs' | 'CompactStarkRotationProof';
+    name: 'MmrInclusionProofArgs';
     type: {
       kind: 'struct';
       fields: Array<{
@@ -69,9 +67,7 @@ export type ArkheVerify = {
       | 'WorkAnchoredEvent'
       | 'RoyaltySettledEvent'
       | 'MmrInclusionVerifiedEvent'
-      | 'SlhDsaCommitmentUpdatedEvent'
-      | 'SlhDsaEmergencyRootConfiguredEvent'
-      | 'EmergencyAuthorityRotatedEvent';
+      | 'SlhDsaCommitmentUpdatedEvent';
     fields: Array<{
       name: string;
       type: IdlFieldType;

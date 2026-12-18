@@ -354,8 +354,6 @@ export function toDemoMmrCheckpoint(state: PersistedDemoWorkspaceState): MmrRoot
     slhDsaRootCommitment: new Uint8Array(32),
     slhDsaRootCommitmentHex: '0'.repeat(64),
     bump: 255,
-    emergencyRotationEpoch: 0n,
-    starkEmergencyEnabled: false,
   };
 }
 
