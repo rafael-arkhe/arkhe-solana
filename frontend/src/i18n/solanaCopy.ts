@@ -86,6 +86,23 @@ export const SOLANA_APP_CATALOG = {
   'royalties.errorTxUnconfirmed':
     'A transferência não foi confirmada. Consulte o painel Atividade da Carteira ao lado.',
 
+  // Creator dashboard toolbar (/dashboard)
+  'dashboard.searchLabel': 'Buscar obras',
+  'dashboard.searchPlaceholder': 'Buscar por título, URI, hash BLAKE3 ou assinatura...',
+  'dashboard.sortLabel': 'Ordenar obras',
+  'dashboard.sortSlotDesc': 'Slot (mais recente)',
+  'dashboard.sortSlotAsc': 'Slot (mais antigo)',
+  'dashboard.sortBlockTimeDesc': 'Data/hora (mais recente)',
+  'dashboard.sortBlockTimeAsc': 'Data/hora (mais antigo)',
+  'dashboard.exportCsv': 'Exportar CSV',
+  'dashboard.exportJson': 'Exportar JSON',
+  'dashboard.exportCsvSuccess': 'Exportação CSV concluída com {count} obra(s).',
+  'dashboard.exportJsonSuccess': 'Exportação JSON concluída com {count} obra(s).',
+  'dashboard.filteredEmptyTitle': 'Nenhuma obra corresponde aos filtros aplicados',
+  'dashboard.filteredEmptyDescription':
+    'Ajuste o termo de busca ou limpe os filtros para visualizar todas as obras ancoradas.',
+  'dashboard.resetFilters': 'Limpar filtros',
+
   // Activity feed panel
   'activity.title': 'Atividade da Carteira',
   'activity.ariaLabel': 'Registro de atividades da carteira',
@@ -97,6 +114,18 @@ export const SOLANA_APP_CATALOG = {
   'activity.statusConfirmed': 'Confirmado',
   'activity.statusPending': 'Pendente',
   'activity.statusError': 'Falhou',
+  'activity.filterStatusGroupLabel': 'Filtrar atividades por status',
+  'activity.filterStatusAll': 'Todas',
+  'activity.filterInstructionLabel': 'Filtrar por operação',
+  'activity.filterInstructionAll': 'Todas as operações',
+  'activity.exportCsv': 'CSV',
+  'activity.exportJson': 'JSON',
+  'activity.exportCsvAriaLabel': 'Exportar atividades em CSV',
+  'activity.exportJsonAriaLabel': 'Exportar atividades em JSON',
+  'activity.exportCsvSuccess': 'Exportação CSV concluída com {count} atividade(s).',
+  'activity.exportJsonSuccess': 'Exportação JSON concluída com {count} atividade(s).',
+  'activity.filteredEmpty': 'Nenhuma atividade corresponde aos filtros selecionados.',
+  'activity.resetFilters': 'Limpar filtros',
   'activity.refreshAccounts': 'Atualizar Contas',
   'activity.retryButton': 'Tentar novamente',
   'activity.technicalDetailsLabel': 'Detalhes técnicos',
@@ -130,6 +159,7 @@ export const SOLANA_APP_CATALOG = {
     'O registro da obra não foi confirmado. Consulte o painel Atividade da Carteira ao lado para detalhes ou tentar novamente.',
   'registration.successDemo': 'Obra registrada localmente em Modo Demo! Referência: ',
   'registration.successLive': 'Obra registrada com sucesso! Assinatura: ',
+  'registration.localRecordBadge': 'Registro local (Demo)',
   'registration.localSimulationBadge': 'Simulação local',
 
   // WormGraph page (/wormgraph)
@@ -151,12 +181,20 @@ export const SOLANA_APP_CATALOG = {
   'wormgraph.verifyRootLabel': 'Raiz MMR Esperada (Checkpoint Ativo ou Hex de 64 caracteres)',
   'wormgraph.verifyUseCheckpointRoot': 'Usar raiz do checkpoint ativo',
   'wormgraph.verifyProofLabel': 'Prova de Inclusão (JSON obrigatório)',
+  'wormgraph.verifyLoadDemoProof': 'Carregar prova local (Demo)',
+  'wormgraph.verifyDemoProofReady':
+    'Prova AKG-MMR-v2 local carregada automaticamente para esta obra no Modo Demo Offline.',
+  'wormgraph.demoRecordBadge': 'Simulado localmente (Demo)',
   'wormgraph.verifyProofLoadFileButton': 'Carregar arquivo .json',
+  'wormgraph.verifyProofFileLoadedStatus':
+    'Arquivo de prova {fileName} carregado. Pronto para verificação local.',
   'wormgraph.verifyProofFileReadError':
     'Não foi possível ler o arquivo de prova .json selecionado.',
   'wormgraph.verifyProofFileEmptyError': 'O arquivo de prova .json selecionado está vazio.',
   'wormgraph.demoSampleButton': 'Carregar prova de exemplo',
   'wormgraph.demoSampleLoading': 'Gerando exemplo...',
+  'wormgraph.demoSampleLoadedStatus':
+    'Prova de exemplo AKG-MMR-v2 carregada localmente. Pronta para verificação.',
   'wormgraph.demoSampleError': 'Não foi possível gerar a prova de exemplo AKG-MMR-v2 localmente.',
   'wormgraph.demoSampleNoWorksError':
     'Nenhuma obra disponível no Modo Demo Offline para gerar a prova de exemplo.',
@@ -174,15 +212,13 @@ export function useSolanaCopy() {
 
 const INSTRUCTION_PLAIN_LABELS: Record<AnchorInstructionName, string> = {
   anchorMemo: 'Registro de Obra',
-  anchorRecord: 'Registro de Obra',
-  initializeCheckpoint: 'Inicialização de Checkpoint',
-  proposeAuthority: 'Proposta de Autoridade',
-  acceptAuthority: 'Aceite de Autoridade',
   postMmrRoot: 'Atualização de Checkpoint',
-  verifyMmrInclusion: 'Verificação de Inclusão MMR',
   settleRoyalty: 'Liquidação de Royalty',
-  settleRoyaltyWithMmrProof: 'Liquidação de Royalty com Prova MMR',
 };
+
+export const ANCHOR_INSTRUCTION_NAMES = Object.keys(
+  INSTRUCTION_PLAIN_LABELS,
+) as ReadonlyArray<AnchorInstructionName>;
 
 export function getInstructionPlainLabel(instruction: AnchorInstructionName): string {
   return INSTRUCTION_PLAIN_LABELS[instruction] ?? 'Operação Solana';

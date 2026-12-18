@@ -1,6 +1,12 @@
 import { PublicKey } from '@solana/web3.js';
-import type { SignedSettlementVoucher } from '../anchor/client';
 import { hexToBytes } from './config';
+
+export interface SignedSettlementVoucher {
+  authority: PublicKey;
+  settlementId: Uint8Array;
+  expirySlot: bigint;
+  signature: Uint8Array;
+}
 
 export interface VoucherDraftFields {
   authority: string;

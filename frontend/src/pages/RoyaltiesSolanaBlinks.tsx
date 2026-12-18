@@ -3,14 +3,22 @@ import { ActivityFeedPanel } from '../components/ActivityFeedPanel';
 import { ConnectWalletBanner } from '../components/WalletPromptBanner';
 import { useSolanaCopy } from '../i18n/solanaCopy';
 import { RoyaltyReviewStep } from './royalties/RoyaltyReviewStep';
-import { RoyaltyStepperHeader } from './royalties/RoyaltyStepperHeader';
+import { RoyaltyStepperHeader, type SettlementStep } from './royalties/RoyaltyStepperHeader';
 import { RoyaltyVoucherStep } from './royalties/RoyaltyVoucherStep';
 import { RoyaltyWorkStep } from './royalties/RoyaltyWorkStep';
 import { useRoyaltySettlementFlow } from './royalties/useRoyaltySettlementFlow';
 
-export default function RoyaltiesSolanaBlinks() {
+export interface RoyaltiesSolanaBlinksProps {
+  initialStep?: SettlementStep;
+  initialShowManualFields?: boolean;
+}
+
+export default function RoyaltiesSolanaBlinks({
+  initialStep = 1,
+  initialShowManualFields = false,
+}: RoyaltiesSolanaBlinksProps = {}) {
   const { t } = useSolanaCopy();
-  const flow = useRoyaltySettlementFlow();
+  const flow = useRoyaltySettlementFlow(initialStep);
 
   return (
     <div className="flex flex-col lg:flex-row gap-5 items-start">
@@ -68,10 +76,12 @@ export default function RoyaltiesSolanaBlinks() {
               <RoyaltyVoucherStep
                 isDemo={flow.isDemo}
                 currentSlot={flow.currentSlot}
+                initialShowManualFields={initialShowManualFields}
                 voucherAuthorityInput={flow.voucherAuthorityInput}
                 settlementIdInput={flow.settlementIdInput}
                 expirySlotInput={flow.expirySlotInput}
                 voucherSignatureInput={flow.voucherSignatureInput}
+                proofHexInput={flow.proofHexInput}
                 voucherFileName={flow.voucherFileName}
                 voucherParseError={flow.voucherParseError}
                 formError={flow.formError}
@@ -81,6 +91,7 @@ export default function RoyaltiesSolanaBlinks() {
                 onSettlementIdChange={flow.handleSettlementIdChange}
                 onExpirySlotChange={flow.handleExpirySlotChange}
                 onSignatureChange={flow.handleSignatureChange}
+                onProofHexChange={flow.setProofHexInput}
                 onClearFormError={() => flow.setFormError(null)}
                 onBack={() => {
                   flow.setFormError(null);

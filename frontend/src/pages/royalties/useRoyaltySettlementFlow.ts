@@ -11,7 +11,7 @@ import {
 } from '../../solana/settlementVoucher';
 import type { SettlementStep } from './RoyaltyStepperHeader';
 
-export function useRoyaltySettlementFlow() {
+export function useRoyaltySettlementFlow(initialStep: SettlementStep = 1) {
   const { connected, publicKey } = useWallet();
   const {
     mode,
@@ -25,7 +25,7 @@ export function useRoyaltySettlementFlow() {
   const { t } = useSolanaCopy();
   const isDemo = mode === 'demo';
 
-  const [currentStep, setCurrentStep] = useState<SettlementStep>(1);
+  const [currentStep, setCurrentStep] = useState<SettlementStep>(initialStep);
   const [recordHashInput, setRecordHashInput] = useState('');
   const [recipientInput, setRecipientInput] = useState('');
   const [amountSol, setAmountSol] = useState('0.05');
@@ -35,6 +35,7 @@ export function useRoyaltySettlementFlow() {
   const [settlementIdInput, setSettlementIdInput] = useState('');
   const [expirySlotInput, setExpirySlotInput] = useState('');
   const [voucherSignatureInput, setVoucherSignatureInput] = useState('');
+  const [proofHexInput, setProofHexInput] = useState('');
   const [voucherFileName, setVoucherFileName] = useState<string | null>(null);
   const [voucherParseError, setVoucherParseError] = useState<string | null>(null);
 
@@ -144,6 +145,15 @@ export function useRoyaltySettlementFlow() {
     setSettlementIdInput(parsed.fields.settlementId);
     setExpirySlotInput(parsed.fields.expirySlot);
     setVoucherSignatureInput(parsed.fields.signature);
+    try {
+      const rawObj = JSON.parse(rawJson) as Record<string, unknown>;
+      const maybeProof = rawObj.inclusionProof ?? rawObj.inclusion_proof ?? rawObj.proof;
+      if (typeof maybeProof === 'string' && maybeProof.trim().length > 0) {
+        setProofHexInput(maybeProof.trim());
+      }
+    } catch {
+      // Optional inclusionProof field; already validated JSON above
+    }
     setVoucherFileName(sourceFileName ?? null);
   };
 
@@ -233,6 +243,22 @@ export function useRoyaltySettlementFlow() {
     }
 
     const parsedVoucher = voucherValidation.parsedVoucher;
+
+    let inclusionProof: Uint8Array;
+    try {
+      if (!proofHexInput.trim()) {
+        throw new Error('Informe a prova de inclusão AKG-MMR-v2 serializada em hexadecimal.');
+      }
+      inclusionProof = hexToBytes(proofHexInput);
+      if (inclusionProof.length === 0) {
+        throw new Error('A prova de inclusão AKG-MMR-v2 não pode estar vazia.');
+      }
+    } catch (err) {
+      setFormError(err instanceof Error ? err.message : 'Prova de inclusão AKG-MMR-v2 inválida.');
+      setCurrentStep(2);
+      return;
+    }
+
     setIsSubmitting(true);
     try {
       const result = await executeAnchorTransaction({
@@ -245,7 +271,8 @@ export function useRoyaltySettlementFlow() {
             payer: publicKey,
             recipient,
             amountLamports: lamportsPreview,
-            voucher: parsedVoucher,
+            settlementId: parsedVoucher.settlementId,
+            inclusionProof,
           });
           return transaction;
         },
@@ -278,6 +305,8 @@ export function useRoyaltySettlementFlow() {
     settlementIdInput,
     expirySlotInput,
     voucherSignatureInput,
+    proofHexInput,
+    setProofHexInput,
     voucherFileName,
     voucherParseError,
     voucherValidation,

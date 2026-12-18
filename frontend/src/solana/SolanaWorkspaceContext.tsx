@@ -15,6 +15,7 @@ import {
   type SolanaNetworkId,
 } from './config';
 import type { WorkspaceMode, WorkspaceWorkRecord } from './demoWorkspace';
+import type { ExplorerRecordRef } from './demoWorkspaceAdapter';
 import {
   type ActivityItem,
   type ExecuteAnchorTransactionParams,
@@ -47,6 +48,8 @@ export interface SolanaWorkspaceContextValue {
     recordHashHex?: string;
     amountLamports?: string;
   }) => { signature: string; slot: number };
+  getDemoProofForWork: (recordHashHexOrSignature: string) => string | null;
+  getRecordExplorerUrl: (record: ExplorerRecordRef) => string | null;
   network: SolanaNetworkId;
   networkOption: NetworkOption;
   setNetwork: (network: SolanaNetworkId) => void;
@@ -109,7 +112,7 @@ function SolanaWorkspaceProviderInner({
   const live = useLiveSolanaTelemetry({ mode, connection, publicKey, programIdObj });
   onEnterLiveModeRef.current = live.resetTelemetryForLive;
 
-  const demo = useDemoWorkspaceState(mode);
+  const demo = useDemoWorkspaceState(mode, network);
 
   const onTransactionConfirmedRefresh = useCallback(() => {
     void live.refreshBalance();
@@ -126,6 +129,7 @@ function SolanaWorkspaceProviderInner({
     settleDemoRoyalty: demo.settleDemoRoyalty,
     onTransactionConfirmedRefresh,
   });
+
   const clearActivities = useCallback(() => {
     if (mode === 'demo') {
       demo.clearDemoActivities();
@@ -141,6 +145,8 @@ function SolanaWorkspaceProviderInner({
       resetDemoWorkspace: demo.resetDemoWorkspace,
       registerDemoWork: demo.registerDemoWork,
       settleDemoRoyalty: demo.settleDemoRoyalty,
+      getDemoProofForWork: demo.getDemoProofForWork,
+      getRecordExplorerUrl: demo.getRecordExplorerUrl,
       network,
       networkOption,
       setNetwork,
@@ -165,6 +171,8 @@ function SolanaWorkspaceProviderInner({
       demo.resetDemoWorkspace,
       demo.registerDemoWork,
       demo.settleDemoRoyalty,
+      demo.getDemoProofForWork,
+      demo.getRecordExplorerUrl,
       demo.demoWorks,
       demo.demoMmrCheckpoint,
       demo.demoActivities,

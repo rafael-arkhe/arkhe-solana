@@ -1,57 +1,40 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import type { SolanaNetworkId } from './config';
 import {
-  appendDemoRoyaltyActivity,
-  appendDemoWork,
-  clearDemoWorkspaceState,
-  computeDemoMmrRootHex,
-  loadDemoWorkspaceState,
   type PersistedDemoWorkspaceState,
-  saveDemoWorkspaceState,
   toDemoMmrCheckpoint,
   toWorkspaceWorkRecords,
   type WorkspaceMode,
 } from './demoWorkspace';
+import { DemoWorkspaceAdapter, type ExplorerRecordRef } from './demoWorkspaceAdapter';
 
-export function useDemoWorkspaceState(mode: WorkspaceMode) {
+export function useDemoWorkspaceState(mode: WorkspaceMode, network: SolanaNetworkId) {
+  const demoAdapterRef = useRef<DemoWorkspaceAdapter | null>(null);
+  if (!demoAdapterRef.current) {
+    demoAdapterRef.current = new DemoWorkspaceAdapter();
+  }
+  const demoAdapter = demoAdapterRef.current;
+
   const [demoState, setDemoState] = useState<PersistedDemoWorkspaceState>(() =>
-    loadDemoWorkspaceState(),
+    demoAdapter.getState(),
   );
-  const demoStateRef = useRef<PersistedDemoWorkspaceState>(demoState);
+  const [demoRevision, setDemoRevision] = useState(0);
 
   useEffect(() => {
-    demoStateRef.current = demoState;
-  }, [demoState]);
-
-  // Keep the local Demo MMR checkpoint root synchronized with the real AKG-MMR-v2 root of demo works.
-  useEffect(() => {
-    if (mode !== 'demo' || demoState.works.length === 0) return;
-    let cancelled = false;
-    void computeDemoMmrRootHex(demoState.works)
-      .then((computedRootHex) => {
-        if (cancelled || !computedRootHex) return;
-        const current = demoStateRef.current;
-        if (current.mmrRootHex === computedRootHex) return;
-        const nextState: PersistedDemoWorkspaceState = {
-          ...current,
-          mmrRootHex: computedRootHex,
-        };
-        demoStateRef.current = nextState;
-        saveDemoWorkspaceState(nextState);
-        setDemoState(nextState);
-      })
-      .catch(() => {
-        // Keep existing root if WASM initialization is unavailable in the current environment
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [mode, demoState.works]);
+    const unsubscribe = demoAdapter.subscribe((nextState) => {
+      setDemoState(nextState);
+      setDemoRevision((rev) => rev + 1);
+    });
+    if (mode === 'demo') {
+      void demoAdapter.ensureMmrProofs();
+    }
+    return unsubscribe;
+  }, [demoAdapter, mode]);
 
   const resetDemoWorkspace = useCallback(() => {
-    const fresh = clearDemoWorkspaceState();
-    demoStateRef.current = fresh;
+    const fresh = demoAdapter.reset();
     setDemoState(fresh);
-  }, []);
+  }, [demoAdapter]);
 
   const registerDemoWork = useCallback(
     (params: {
@@ -60,32 +43,43 @@ export function useDemoWorkspaceState(mode: WorkspaceMode) {
       title?: string;
       royaltyPercent?: number;
     }) => {
-      const appended = appendDemoWork(demoStateRef.current, params);
-      demoStateRef.current = appended.nextState;
-      saveDemoWorkspaceState(appended.nextState);
-      setDemoState(appended.nextState);
-      return { signature: appended.signature, slot: appended.slot };
+      const result = demoAdapter.registerWork(params);
+      setDemoState(demoAdapter.getState());
+      return result;
     },
-    [],
+    [demoAdapter],
   );
 
   const settleDemoRoyalty = useCallback(
     (params: { summary: string; recordHashHex?: string; amountLamports?: string }) => {
-      const appended = appendDemoRoyaltyActivity(demoStateRef.current, params);
-      demoStateRef.current = appended.nextState;
-      saveDemoWorkspaceState(appended.nextState);
-      setDemoState(appended.nextState);
-      return { signature: appended.signature, slot: appended.slot };
+      const result = demoAdapter.settleRoyalty(params);
+      setDemoState(demoAdapter.getState());
+      return result;
     },
-    [],
+    [demoAdapter],
   );
 
   const clearDemoActivities = useCallback(() => {
-    const next: PersistedDemoWorkspaceState = { ...demoStateRef.current, activities: [] };
-    demoStateRef.current = next;
-    saveDemoWorkspaceState(next);
-    setDemoState(next);
-  }, []);
+    setDemoState(demoAdapter.clearActivities());
+  }, [demoAdapter]);
+
+  const getDemoProofForWork = useCallback(
+    (recordHashHexOrSignature: string): string | null => {
+      void demoRevision;
+      return demoAdapter.getProofForWork(recordHashHexOrSignature);
+    },
+    [demoAdapter, demoRevision],
+  );
+
+  const getRecordExplorerUrl = useCallback(
+    (record: ExplorerRecordRef): string | null => {
+      if (mode === 'demo' || record.isDemo) {
+        return null;
+      }
+      return demoAdapter.getExplorerUrl(record, network);
+    },
+    [demoAdapter, mode, network],
+  );
 
   const demoWorks = useMemo(() => toWorkspaceWorkRecords(demoState.works), [demoState.works]);
   const demoMmrCheckpoint = useMemo(() => toDemoMmrCheckpoint(demoState), [demoState]);
@@ -98,5 +92,7 @@ export function useDemoWorkspaceState(mode: WorkspaceMode) {
     registerDemoWork,
     settleDemoRoyalty,
     clearDemoActivities,
+    getDemoProofForWork,
+    getRecordExplorerUrl,
   };
 }
