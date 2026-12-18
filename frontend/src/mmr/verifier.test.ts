@@ -1,9 +1,12 @@
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import {
   AKG_MMR_PROFILE_ID,
   buildVerificationReceipt,
   computeAkgMmrV2Root,
   generateAkgMmrV2RootAndProof,
+  loadArkheMmrWasm,
   verifyAkgMmrV2InclusionProof,
 } from './verifier';
 
@@ -119,5 +122,14 @@ describe('arkhe-mmr WASM verifier', () => {
       expectedRootHex: generated.root_hash_hex,
       verifiedAt: '2026-12-16T00:00:00.000Z',
     });
+  });
+
+  it('loads @arkhe/mmr-wasm dynamically on demand and memoizes the initialized module', async () => {
+    const verifierSource = readFileSync(resolve(__dirname, 'verifier.ts'), 'utf8');
+    expect(verifierSource).not.toMatch(/^\s*import\s+[^;]*from\s+['"]@arkhe\/mmr-wasm['"]/m);
+    expect(verifierSource).toMatch(/import\(\s*['"]@arkhe\/mmr-wasm['"]\s*\)/);
+
+    const [first, second] = await Promise.all([loadArkheMmrWasm(), loadArkheMmrWasm()]);
+    expect(first).toBe(second);
   });
 });

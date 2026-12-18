@@ -1,4 +1,3 @@
-import * as blake3Wasm from 'blake3-wasm-rs';
 import type { Blake3Hasher, Hasher, HashResult } from './hasher';
 
 export type { Blake3Hasher, Hasher, HashResult };
@@ -33,7 +32,7 @@ export async function ensureBlake3Wasm(): Promise<Blake3WasmModule> {
   assertWebAssemblyAvailable();
   if (!wasmModulePromise) {
     wasmModulePromise = (async (): Promise<Blake3WasmModule> => {
-      const mod = blake3Wasm as unknown as Blake3WasmModule;
+      const mod = (await import('blake3-wasm-rs')) as unknown as Blake3WasmModule;
       if (typeof mod.default === 'function') {
         await mod.default();
       }

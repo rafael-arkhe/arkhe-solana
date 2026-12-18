@@ -1,10 +1,3 @@
-import initWasm, {
-  compute_mmr_root_json,
-  initSync,
-  mmr_root_and_proof_json,
-  verify_inclusion_proof_json,
-} from '@arkhe/mmr-wasm';
-
 export const AKG_MMR_PROFILE_ID = 'AKG-MMR-v2';
 
 export interface MmrVerificationResult {
@@ -58,6 +51,7 @@ function isNodeRuntime(): boolean {
 export async function loadArkheMmrWasm(): Promise<ArkheMmrWasmModule> {
   if (!wasmReadyPromise) {
     wasmReadyPromise = (async (): Promise<ArkheMmrWasmModule> => {
+      const mod = await import('@arkhe/mmr-wasm');
       if (isNodeRuntime()) {
         const fsMod = 'node:fs/promises';
         const moduleMod = 'node:module';
@@ -75,14 +69,14 @@ export async function loadArkheMmrWasm(): Promise<ArkheMmrWasmModule> {
         const require = createRequire(import.meta.url);
         const wasmPath = require.resolve('@arkhe/mmr-wasm/arkhe_mmr_bg.wasm');
         const wasmBytes = await readFile(wasmPath);
-        initSync({ module: wasmBytes });
+        mod.initSync({ module: wasmBytes });
       } else {
-        await initWasm();
+        await mod.default();
       }
       return {
-        compute_mmr_root_json,
-        mmr_root_and_proof_json,
-        verify_inclusion_proof_json,
+        compute_mmr_root_json: mod.compute_mmr_root_json,
+        mmr_root_and_proof_json: mod.mmr_root_and_proof_json,
+        verify_inclusion_proof_json: mod.verify_inclusion_proof_json,
       };
     })().catch((err) => {
       wasmReadyPromise = null;

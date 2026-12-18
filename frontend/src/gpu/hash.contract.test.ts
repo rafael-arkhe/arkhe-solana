@@ -1,7 +1,9 @@
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import * as blake3Wasm from 'blake3-wasm-rs';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { resetBackendCache } from './backend';
-import { computeHash } from './hash';
+import { computeHash, ensureBlake3Wasm } from './hash';
 import type { Blake3Hasher, Hasher } from './hasher';
 
 /**
@@ -148,5 +150,14 @@ describe('production computeHash fail-closed & WebGPU immunity contract', () => 
     expect(bytesToHex(result.hash)).toBe(
       '6437b3ac38465133ffb63b75273a8db548c558465d79db03fd359c6cd5bd9d85',
     );
+  });
+
+  it('loads blake3-wasm-rs dynamically on demand and memoizes the initialized module', async () => {
+    const hashSource = readFileSync(resolve(__dirname, 'hash.ts'), 'utf8');
+    expect(hashSource).not.toMatch(/^\s*import\s+[^;]*from\s+['"]blake3-wasm-rs['"]/m);
+    expect(hashSource).toMatch(/import\(\s*['"]blake3-wasm-rs['"]\s*\)/);
+
+    const [first, second] = await Promise.all([ensureBlake3Wasm(), ensureBlake3Wasm()]);
+    expect(first).toBe(second);
   });
 });
