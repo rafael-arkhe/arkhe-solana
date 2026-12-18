@@ -1,4 +1,5 @@
 use crate::error::CctpError;
+use crate::http_config::{build_bridge_http_client, send_with_transient_retries, BridgeHttpConfig};
 use crate::types::CircleAttestation;
 use async_trait::async_trait;
 use reqwest::Client;
@@ -38,6 +39,7 @@ struct IrisV2MessageItem {
 pub struct CircleIrisClient {
     base_url: String,
     http: Client,
+    http_config: BridgeHttpConfig,
 }
 
 impl CircleIrisClient {
@@ -45,11 +47,7 @@ impl CircleIrisClient {
     pub const DEFAULT_REQUEST_TIMEOUT: Duration = Duration::from_secs(15);
 
     pub fn new(base_url: impl Into<String>) -> Result<Self, CctpError> {
-        Self::with_timeouts(
-            base_url,
-            Self::DEFAULT_CONNECT_TIMEOUT,
-            Self::DEFAULT_REQUEST_TIMEOUT,
-        )
+        Self::with_http_config(base_url, BridgeHttpConfig::default())
     }
 
     pub fn with_timeouts(
@@ -57,28 +55,37 @@ impl CircleIrisClient {
         connect_timeout: Duration,
         request_timeout: Duration,
     ) -> Result<Self, CctpError> {
+        Self::with_http_config(
+            base_url,
+            BridgeHttpConfig {
+                connect_timeout,
+                request_timeout,
+                max_transient_retries: 0,
+            },
+        )
+    }
+
+    pub fn with_http_config(
+        base_url: impl Into<String>,
+        http_config: BridgeHttpConfig,
+    ) -> Result<Self, CctpError> {
         let base_url = base_url.into().trim_end_matches('/').to_owned();
         if base_url.is_empty() {
             return Err(CctpError::InvalidRequest(
                 "iris_api_base_url must not be empty".into(),
             ));
         }
-        if connect_timeout.is_zero() {
-            return Err(CctpError::InvalidRequest(
-                "iris connect_timeout must be greater than zero".into(),
-            ));
-        }
-        if request_timeout.is_zero() {
-            return Err(CctpError::InvalidRequest(
-                "iris request_timeout must be greater than zero".into(),
-            ));
-        }
-        let http = Client::builder()
-            .connect_timeout(connect_timeout)
-            .timeout(request_timeout)
-            .build()
-            .map_err(|e| CctpError::Transport(e.to_string()))?;
-        Ok(Self { base_url, http })
+        http_config.validate().map_err(CctpError::InvalidRequest)?;
+        let http = build_bridge_http_client(&http_config).map_err(CctpError::Transport)?;
+        Ok(Self {
+            base_url,
+            http,
+            http_config,
+        })
+    }
+
+    pub fn http_config(&self) -> &BridgeHttpConfig {
+        &self.http_config
     }
 }
 
@@ -106,13 +113,14 @@ impl AttestationProvider for CircleIrisClient {
         }
         let normalized_tx = normalize_hex_prefixed(source_tx_hash);
         let url = format!("{}/v2/messages/{source_domain}", self.base_url);
-        let resp = self
-            .http
-            .get(&url)
-            .query(&[("transactionHash", normalized_tx.as_str())])
-            .send()
-            .await
-            .map_err(|e| CctpError::Transport(e.to_string()))?;
+        let resp = send_with_transient_retries(&self.http_config, || {
+            self.http
+                .get(&url)
+                .query(&[("transactionHash", normalized_tx.as_str())])
+                .send()
+        })
+        .await
+        .map_err(|e| CctpError::Transport(e.to_string()))?;
 
         if !resp.status().is_success() {
             return Err(CctpError::AttestationFailed(format!(

@@ -1,4 +1,5 @@
 use crate::error::WormholeNttError;
+use crate::http_config::{build_bridge_http_client, send_with_transient_retries, BridgeHttpConfig};
 use async_trait::async_trait;
 use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
 use base64::Engine;
@@ -34,6 +35,7 @@ struct WormholescanVaaResponse {
 pub struct WormholescanClient {
     base_url: String,
     http: Client,
+    http_config: BridgeHttpConfig,
 }
 
 impl WormholescanClient {
@@ -41,11 +43,7 @@ impl WormholescanClient {
     pub const DEFAULT_REQUEST_TIMEOUT: Duration = Duration::from_secs(15);
 
     pub fn new(base_url: impl Into<String>) -> Result<Self, WormholeNttError> {
-        Self::with_timeouts(
-            base_url,
-            Self::DEFAULT_CONNECT_TIMEOUT,
-            Self::DEFAULT_REQUEST_TIMEOUT,
-        )
+        Self::with_http_config(base_url, BridgeHttpConfig::default())
     }
 
     pub fn with_timeouts(
@@ -53,28 +51,39 @@ impl WormholescanClient {
         connect_timeout: Duration,
         request_timeout: Duration,
     ) -> Result<Self, WormholeNttError> {
+        Self::with_http_config(
+            base_url,
+            BridgeHttpConfig {
+                connect_timeout,
+                request_timeout,
+                max_transient_retries: 0,
+            },
+        )
+    }
+
+    pub fn with_http_config(
+        base_url: impl Into<String>,
+        http_config: BridgeHttpConfig,
+    ) -> Result<Self, WormholeNttError> {
         let base_url = base_url.into().trim_end_matches('/').to_owned();
         if base_url.is_empty() {
             return Err(WormholeNttError::InvalidRequest(
                 "wormholescan_api_base_url must not be empty".into(),
             ));
         }
-        if connect_timeout.is_zero() {
-            return Err(WormholeNttError::InvalidRequest(
-                "wormholescan connect_timeout must be greater than zero".into(),
-            ));
-        }
-        if request_timeout.is_zero() {
-            return Err(WormholeNttError::InvalidRequest(
-                "wormholescan request_timeout must be greater than zero".into(),
-            ));
-        }
-        let http = Client::builder()
-            .connect_timeout(connect_timeout)
-            .timeout(request_timeout)
-            .build()
-            .map_err(|e| WormholeNttError::Transport(e.to_string()))?;
-        Ok(Self { base_url, http })
+        http_config
+            .validate()
+            .map_err(WormholeNttError::InvalidRequest)?;
+        let http = build_bridge_http_client(&http_config).map_err(WormholeNttError::Transport)?;
+        Ok(Self {
+            base_url,
+            http,
+            http_config,
+        })
+    }
+
+    pub fn http_config(&self) -> &BridgeHttpConfig {
+        &self.http_config
     }
 }
 
@@ -91,10 +100,7 @@ impl VaaProvider for WormholescanClient {
             "{}/api/v1/vaas/{emitter_chain}/{emitter}/{sequence}",
             self.base_url
         );
-        let resp = self
-            .http
-            .get(&url)
-            .send()
+        let resp = send_with_transient_retries(&self.http_config, || self.http.get(&url).send())
             .await
             .map_err(|e| WormholeNttError::Transport(e.to_string()))?;
 
