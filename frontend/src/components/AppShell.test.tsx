@@ -436,4 +436,13 @@ describe('AppShell accessibility', () => {
     expect(screen.queryByTestId('devnet-onboarding-trigger')).toBeNull();
     expect(screen.queryByTestId('sol-balance-pill')).toBeNull();
   });
+
+  it('formats telemetry slot with pt-BR thousands separators', () => {
+    const { container } = render(<StatefulAppShellHarness />);
+
+    const header = container.querySelector('header');
+    expect(header).not.toBeNull();
+    expect(header?.textContent).toContain('#312.450.000');
+    expect(header?.textContent).not.toContain('#312,450,000');
+  });
 });
