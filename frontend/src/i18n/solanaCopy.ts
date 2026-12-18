@@ -212,6 +212,7 @@ const INSTRUCTION_PLAIN_LABELS: Record<AnchorInstructionName, string> = {
   proposeAuthority: 'Proposta de Autoridade',
   acceptAuthority: 'Aceite de Autoridade',
   postMmrRoot: 'Atualização de Checkpoint',
+  setSlhDsaCommitment: 'Compromisso SLH-DSA',
   verifyMmrInclusion: 'Verificação de Inclusão MMR',
   settleRoyalty: 'Liquidação de Royalty',
   settleRoyaltyWithMmrProof: 'Liquidação de Royalty com Prova MMR',
