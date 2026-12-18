@@ -18,6 +18,8 @@ pub use types::{
     deterministic_ntt_nonce, NttMode, NttRoyaltyPayload, NttSettlementReceipt, NttTransferRequest,
     VerifiedVaa, WormholeChainId, WormholeNttConfig,
 };
+#[cfg(any(test, feature = "test-utils"))]
+pub use vaa::{parse_and_verify_vaa, parse_and_verify_vaa_at, StaticGuardianSetProvider};
 pub use vaa::{
     arkhe_ntt_payload_v1_tag, compute_vaa_digest, decode_arkhe_ntt_payload_v1,
     decode_arkhe_ntt_payload_v1_raw, decode_native_token_transfer, decode_ntt_manager_message,
@@ -27,11 +29,10 @@ pub use vaa::{
     encode_ntt_manager_message, encode_transceiver_message, encode_vaa,
     encode_wormhole_ntt_envelope, ethereum_address_from_verifying_key,
     guardian_address_from_signing_key, normalize_bytes32_id, ntt_manager_message_digest,
-    parse_and_verify_vaa, parse_and_verify_vaa_async, parse_and_verify_vaa_async_at,
-    parse_and_verify_vaa_at, parse_and_verify_vaa_with_guardian_set,
-    parse_and_verify_vaa_with_guardian_set_at, sign_vaa, sign_vaa_raw_payload, GuardianAddress,
-    GuardianSet, GuardianSetProvider, NativeTokenTransfer, NttManagerMessage,
-    StaticGuardianSetProvider, TransceiverMessage, VaaEnvelopeParams, ARKHE_NTT_PAYLOAD_V1_LEN,
+    parse_and_verify_vaa_async, parse_and_verify_vaa_async_at,
+    parse_and_verify_vaa_with_guardian_set, parse_and_verify_vaa_with_guardian_set_at, sign_vaa,
+    sign_vaa_raw_payload, GuardianAddress, GuardianSet, GuardianSetProvider, NativeTokenTransfer,
+    NttManagerMessage, TransceiverMessage, VaaEnvelopeParams, ARKHE_NTT_PAYLOAD_V1_LEN,
     DEFAULT_NTT_TRIMMED_DECIMALS, DEFAULT_SOLANA_NTT_MANAGER_ADDRESS,
     NATIVE_TOKEN_TRANSFER_PREFIX, WH_TRANSCEIVER_PAYLOAD_PREFIX,
 };
