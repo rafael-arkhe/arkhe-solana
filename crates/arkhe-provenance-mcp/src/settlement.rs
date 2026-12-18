@@ -1763,6 +1763,16 @@ pub trait SettlementAnchorPort: Send + Sync {
 #[async_trait]
 pub trait RoyaltyReceiptSource: Send + Sync {
     async fn receipts_for_work(&self, work_id: &str) -> Vec<CrossChainReceipt>;
+
+    /// Batched receipt lookup for all candidate work keys (e.g., requested `work_id`,
+    /// canonical `work_uuid`, and `blake3_hash`) in a single round-trip.
+    async fn receipts_for_work_keys(&self, work_keys: &[String]) -> Vec<CrossChainReceipt> {
+        let mut receipts = Vec::new();
+        for key in work_keys {
+            receipts.extend(self.receipts_for_work(key).await);
+        }
+        receipts
+    }
 }
 
 /// No-op anchor port used when cross-chain bridge anchoring is disabled.
