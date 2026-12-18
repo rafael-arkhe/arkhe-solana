@@ -39,7 +39,9 @@ pub struct WormholescanClient {
 }
 
 impl WormholescanClient {
+    /// Default TCP connect timeout for Wormholescan API requests.
     pub const DEFAULT_CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
+    /// Default total request timeout for Wormholescan API requests.
     pub const DEFAULT_REQUEST_TIMEOUT: Duration = Duration::from_secs(15);
 
     pub fn new(base_url: impl Into<String>) -> Result<Self, WormholeNttError> {

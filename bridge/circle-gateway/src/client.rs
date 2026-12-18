@@ -43,7 +43,9 @@ pub struct CircleIrisClient {
 }
 
 impl CircleIrisClient {
+    /// Default TCP connect timeout for Circle Iris API requests.
     pub const DEFAULT_CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
+    /// Default total request timeout for Circle Iris API requests.
     pub const DEFAULT_REQUEST_TIMEOUT: Duration = Duration::from_secs(15);
 
     pub fn new(base_url: impl Into<String>) -> Result<Self, CctpError> {
