@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { cleanup, createEvent, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { hash as blake3WasmHash } from 'blake3-wasm-rs';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -195,7 +195,7 @@ describe('WorkRegistrationC2Pa BLAKE3 consumer seam', () => {
     });
   });
 
-  it('catches file.arrayBuffer() errors in handleFileChange into hashError and resets file input value', async () => {
+  it('catches file.arrayBuffer() errors in handleFileSelect into hashError and resets file input value', async () => {
     render(<WorkRegistrationC2Pa />);
 
     const fileInput = document.getElementById('c2pa-file-upload') as HTMLInputElement;
@@ -225,7 +225,7 @@ describe('WorkRegistrationC2Pa BLAKE3 consumer seam', () => {
     });
     expect(fileInput.value).toBe('');
 
-    // 2. Successful file read -> hashes file and resets input.value in finally
+    // 2. Successful file read -> hashes file and resets input.value
     const validFile = new File(['abc'], 'obra.txt', { type: 'text/plain' });
     Object.defineProperty(validFile, 'arrayBuffer', {
       value: vi.fn().mockResolvedValue(new TextEncoder().encode('abc').buffer),
@@ -238,5 +238,35 @@ describe('WorkRegistrationC2Pa BLAKE3 consumer seam', () => {
       expect(screen.getByText(/Selecionado: obra\.txt/i)).toBeTruthy();
     });
     expect(fileInput.value).toBe('');
+  });
+
+  it('hashes dropped file via FileDropzone without browser navigation', async () => {
+    const { container } = render(<WorkRegistrationC2Pa />);
+
+    const payloadBytes = new TextEncoder().encode('arquivo-arrastado-c2pa');
+    const expectedHex = bytesToHex(blake3WasmHash(payloadBytes));
+    const droppedFile = new File([payloadBytes], 'obra-teste.png', { type: 'image/png' });
+
+    const label = container.querySelector('label[for="c2pa-file-upload"]');
+    expect(label).not.toBeNull();
+    if (!label) return;
+
+    const dragOverEvent = createEvent.dragOver(label);
+    fireEvent(label, dragOverEvent);
+    expect(dragOverEvent.defaultPrevented).toBe(true);
+
+    const dropEvent = createEvent.drop(label, {
+      dataTransfer: {
+        files: [droppedFile],
+      },
+    });
+    fireEvent(label, dropEvent);
+    expect(dropEvent.defaultPrevented).toBe(true);
+
+    await waitFor(() => {
+      expect(screen.getByText(`0x${expectedHex}`)).toBeTruthy();
+    });
+
+    expect(screen.getByText(/Selecionado: obra-teste\.png/i)).toBeTruthy();
   });
 });

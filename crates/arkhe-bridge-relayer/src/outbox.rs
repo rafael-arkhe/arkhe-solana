@@ -1,0 +1,584 @@
+use crate::error::BridgeRelayerError;
+use crate::service::UnifiedBridgeRelayerService;
+use crate::store::BridgeProtocol;
+use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
+use base64::Engine as _;
+use circle_gateway::CctpBurnEvent;
+use serde::Deserialize;
+use sqlx::{PgPool, Row};
+use std::time::Duration;
+use tokio::sync::watch;
+use tracing::{error, info, warn};
+
+/// Configuration for the PostgreSQL outbox polling worker.
+#[derive(Debug, Clone)]
+pub struct OutboxWorkerConfig {
+    pub poll_interval: Duration,
+    pub retry_backoff: Duration,
+}
+
+impl Default for OutboxWorkerConfig {
+    fn default() -> Self {
+        Self {
+            poll_interval: Duration::from_millis(500),
+            retry_backoff: Duration::from_secs(5),
+        }
+    }
+}
+
+/// Claimed row from `bridge_settlement_outbox`.
+#[derive(Debug, Clone)]
+pub struct OutboxJob {
+    pub idempotency_key: String,
+    pub protocol: BridgeProtocol,
+    pub work_id: String,
+    pub content_hash: String,
+    pub evidence_hash: String,
+    pub provenance_hash: String,
+    pub payload: serde_json::Value,
+    pub attempt_count: i32,
+    pub max_attempts: i32,
+}
+
+/// Outcome of a single outbox polling step.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum OutboxStepOutcome {
+    Empty,
+    Settled {
+        idempotency_key: String,
+        protocol: BridgeProtocol,
+        receipt_id: String,
+        solana_tx_signature: String,
+    },
+    Retried {
+        idempotency_key: String,
+        protocol: BridgeProtocol,
+        attempt_count: i32,
+        error: String,
+    },
+    DeadLettered {
+        idempotency_key: String,
+        protocol: BridgeProtocol,
+        attempt_count: i32,
+        error: String,
+    },
+}
+
+/// Wire payload stored in `bridge_settlement_outbox.payload` by `arkhe-provenance-mcp`.
+#[derive(Debug, Deserialize)]
+struct OutboxBridgeSpecPayload {
+    work_id: String,
+    amount_minor_units: u64,
+    currency: String,
+    source_chain_id: u32,
+    destination_chain_id: u32,
+    recipient: String,
+    #[serde(default)]
+    source_tx_hash: Option<String>,
+    #[serde(default)]
+    bridge_nonce: u64,
+    #[serde(default)]
+    message_hash: Option<String>,
+    #[serde(default)]
+    message_bytes_hex: Option<String>,
+    #[serde(default)]
+    raw_vaa_base64: Option<String>,
+    #[serde(default)]
+    provenance_hash: Option<String>,
+}
+
+/// Protocol-isolated PostgreSQL outbox worker backed by `UnifiedBridgeRelayerService`.
+///
+/// Claims rows using `FOR UPDATE SKIP LOCKED` partitioned by `protocol` so a Circle Iris
+/// outage never stalls Wormhole NTT settlement and vice versa.
+#[derive(Clone)]
+pub struct PgBridgeOutboxWorker {
+    pool: PgPool,
+    relayer: UnifiedBridgeRelayerService,
+    config: OutboxWorkerConfig,
+}
+
+impl PgBridgeOutboxWorker {
+    pub fn new(
+        pool: PgPool,
+        relayer: UnifiedBridgeRelayerService,
+        config: OutboxWorkerConfig,
+    ) -> Self {
+        Self {
+            pool,
+            relayer,
+            config,
+        }
+    }
+
+    pub fn relayer(&self) -> &UnifiedBridgeRelayerService {
+        &self.relayer
+    }
+
+    /// Atomically claims the next eligible queued row for `protocol` using `FOR UPDATE SKIP LOCKED`.
+    pub async fn claim_next_job(
+        &self,
+        protocol: BridgeProtocol,
+    ) -> Result<Option<OutboxJob>, BridgeRelayerError> {
+        let row = sqlx::query(
+            r#"
+            WITH next_job AS (
+                SELECT idempotency_key, protocol
+                FROM bridge_settlement_outbox
+                WHERE protocol = $1
+                  AND status = 'queued'
+                  AND next_attempt_at <= NOW()
+                ORDER BY created_at ASC
+                FOR UPDATE SKIP LOCKED
+                LIMIT 1
+            )
+            UPDATE bridge_settlement_outbox o
+            SET status = 'in_flight',
+                attempt_count = o.attempt_count + 1,
+                claimed_at = NOW(),
+                updated_at = NOW()
+            FROM next_job
+            WHERE o.idempotency_key = next_job.idempotency_key
+              AND o.protocol = next_job.protocol
+            RETURNING
+                o.idempotency_key,
+                o.protocol,
+                o.work_id,
+                o.content_hash,
+                o.evidence_hash,
+                o.provenance_hash,
+                o.payload,
+                o.attempt_count,
+                o.max_attempts
+            "#,
+        )
+        .bind(protocol.as_str())
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(|e| BridgeRelayerError::Database(e.to_string()))?;
+
+        let Some(row) = row else {
+            return Ok(None);
+        };
+
+        let proto_str: String = row
+            .try_get("protocol")
+            .map_err(|e| BridgeRelayerError::Database(e.to_string()))?;
+        Ok(Some(OutboxJob {
+            idempotency_key: row
+                .try_get("idempotency_key")
+                .map_err(|e| BridgeRelayerError::Database(e.to_string()))?,
+            protocol: BridgeProtocol::from_db_str(&proto_str)?,
+            work_id: row
+                .try_get("work_id")
+                .map_err(|e| BridgeRelayerError::Database(e.to_string()))?,
+            content_hash: row
+                .try_get("content_hash")
+                .map_err(|e| BridgeRelayerError::Database(e.to_string()))?,
+            evidence_hash: row
+                .try_get("evidence_hash")
+                .map_err(|e| BridgeRelayerError::Database(e.to_string()))?,
+            provenance_hash: row
+                .try_get("provenance_hash")
+                .map_err(|e| BridgeRelayerError::Database(e.to_string()))?,
+            payload: row
+                .try_get("payload")
+                .map_err(|e| BridgeRelayerError::Database(e.to_string()))?,
+            attempt_count: row
+                .try_get("attempt_count")
+                .map_err(|e| BridgeRelayerError::Database(e.to_string()))?,
+            max_attempts: row
+                .try_get("max_attempts")
+                .map_err(|e| BridgeRelayerError::Database(e.to_string()))?,
+        }))
+    }
+
+    /// Claims and processes a single outbox job for `protocol`.
+    pub async fn process_one(
+        &self,
+        protocol: BridgeProtocol,
+    ) -> Result<OutboxStepOutcome, BridgeRelayerError> {
+        let Some(job) = self.claim_next_job(protocol).await? else {
+            return Ok(OutboxStepOutcome::Empty);
+        };
+
+        match self.execute_job(&job).await {
+            Ok((receipt_id, solana_tx_signature)) => {
+                self.mark_settled(&job, &receipt_id, &solana_tx_signature)
+                    .await?;
+                Ok(OutboxStepOutcome::Settled {
+                    idempotency_key: job.idempotency_key,
+                    protocol: job.protocol,
+                    receipt_id,
+                    solana_tx_signature,
+                })
+            }
+            Err(err) => {
+                let err_msg = err.to_string();
+                let exhausted = job.attempt_count >= job.max_attempts;
+                if exhausted {
+                    self.mark_dead_letter(&job, &err_msg).await?;
+                    Ok(OutboxStepOutcome::DeadLettered {
+                        idempotency_key: job.idempotency_key,
+                        protocol: job.protocol,
+                        attempt_count: job.attempt_count,
+                        error: err_msg,
+                    })
+                } else {
+                    self.requeue_with_backoff(&job, &err_msg).await?;
+                    Ok(OutboxStepOutcome::Retried {
+                        idempotency_key: job.idempotency_key,
+                        protocol: job.protocol,
+                        attempt_count: job.attempt_count,
+                        error: err_msg,
+                    })
+                }
+            }
+        }
+    }
+
+    async fn execute_job(&self, job: &OutboxJob) -> Result<(String, String), BridgeRelayerError> {
+        let spec: OutboxBridgeSpecPayload =
+            serde_json::from_value(job.payload.clone()).map_err(|e| {
+                BridgeRelayerError::InvalidConfig(format!("invalid outbox payload: {e}"))
+            })?;
+
+        let provenance_hash = spec
+            .provenance_hash
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(job.provenance_hash.as_str())
+            .to_owned();
+
+        match job.protocol {
+            BridgeProtocol::CircleCctp => {
+                let message_hash = spec
+                    .message_hash
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .ok_or_else(|| {
+                        BridgeRelayerError::InvalidConfig(
+                            "circle_cctp outbox payload missing message_hash".into(),
+                        )
+                    })?
+                    .to_owned();
+                let source_tx_hash = spec
+                    .source_tx_hash
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .ok_or_else(|| {
+                        BridgeRelayerError::InvalidConfig(
+                            "circle_cctp outbox payload missing source_tx_hash".into(),
+                        )
+                    })?
+                    .to_owned();
+                let message_bytes = match spec
+                    .message_bytes_hex
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    Some(raw_hex) => {
+                        hex::decode(raw_hex.trim_start_matches("0x")).map_err(|e| {
+                            BridgeRelayerError::InvalidConfig(format!(
+                                "invalid message_bytes_hex: {e}"
+                            ))
+                        })?
+                    }
+                    None => message_hash.as_bytes().to_vec(),
+                };
+
+                let event = CctpBurnEvent {
+                    work_id: spec.work_id.clone(),
+                    provenance_hash,
+                    source_domain: spec.source_chain_id,
+                    destination_domain: spec.destination_chain_id,
+                    cctp_nonce: format!("0x{:064x}", spec.bridge_nonce),
+                    source_tx_hash: source_tx_hash.clone(),
+                    amount_minor_units: spec.amount_minor_units,
+                    mint_recipient: spec.recipient.clone(),
+                    message_bytes,
+                    message_hash,
+                };
+
+                let receipt = self.relayer.relay_cctp_burn(&event).await?;
+                self.record_cross_chain_receipt(
+                    &receipt.deterministic_nonce,
+                    &receipt.work_id,
+                    BridgeProtocol::CircleCctp,
+                    receipt.amount_minor_units,
+                    if spec.currency.trim().is_empty() {
+                        "USDC"
+                    } else {
+                        spec.currency.trim()
+                    },
+                    &receipt.solana_tx_signature,
+                    Some(receipt.source_tx_hash.as_str()),
+                )
+                .await?;
+                Ok((receipt.deterministic_nonce, receipt.solana_tx_signature))
+            }
+            BridgeProtocol::WormholeNtt => {
+                let raw_b64 = spec
+                    .raw_vaa_base64
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .ok_or_else(|| {
+                        BridgeRelayerError::InvalidConfig(
+                            "wormhole_ntt outbox payload missing raw_vaa_base64".into(),
+                        )
+                    })?;
+                let raw_vaa = BASE64_STANDARD.decode(raw_b64).map_err(|e| {
+                    BridgeRelayerError::InvalidConfig(format!("invalid raw_vaa_base64: {e}"))
+                })?;
+
+                let receipt = self
+                    .relayer
+                    .relay_wormhole_vaa(&raw_vaa, &spec.work_id, &provenance_hash)
+                    .await?;
+                self.record_cross_chain_receipt(
+                    &receipt.vaa_hash,
+                    &receipt.work_id,
+                    BridgeProtocol::WormholeNtt,
+                    receipt.amount_minor_units,
+                    if spec.currency.trim().is_empty() {
+                        "ARKHE"
+                    } else {
+                        spec.currency.trim()
+                    },
+                    &receipt.solana_tx_signature,
+                    spec.source_tx_hash.as_deref(),
+                )
+                .await?;
+                Ok((receipt.vaa_hash, receipt.solana_tx_signature))
+            }
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn record_cross_chain_receipt(
+        &self,
+        receipt_id: &str,
+        work_id: &str,
+        protocol: BridgeProtocol,
+        amount_minor_units: u64,
+        currency: &str,
+        solana_tx_signature: &str,
+        source_tx_hash: Option<&str>,
+    ) -> Result<(), BridgeRelayerError> {
+        let amount_i64 = i64::try_from(amount_minor_units)
+            .map_err(|e| BridgeRelayerError::Database(format!("amount overflow: {e}")))?;
+        sqlx::query(
+            r#"
+            INSERT INTO cross_chain_receipts (
+                receipt_id,
+                work_id,
+                protocol,
+                status,
+                amount_minor_units,
+                currency,
+                solana_tx_signature,
+                source_tx_hash
+            )
+            VALUES ($1, $2, $3, 'settled', $4, $5, $6, $7)
+            ON CONFLICT (receipt_id) DO NOTHING
+            "#,
+        )
+        .bind(receipt_id)
+        .bind(work_id)
+        .bind(protocol.as_str())
+        .bind(amount_i64)
+        .bind(currency)
+        .bind(solana_tx_signature)
+        .bind(source_tx_hash)
+        .execute(&self.pool)
+        .await
+        .map_err(|e| BridgeRelayerError::Database(e.to_string()))?;
+        Ok(())
+    }
+
+    async fn mark_settled(
+        &self,
+        job: &OutboxJob,
+        receipt_id: &str,
+        solana_tx_signature: &str,
+    ) -> Result<(), BridgeRelayerError> {
+        sqlx::query(
+            r#"
+            UPDATE bridge_settlement_outbox
+            SET status = 'settled',
+                receipt_id = $3,
+                solana_tx_signature = $4,
+                last_error = NULL,
+                settled_at = NOW(),
+                updated_at = NOW()
+            WHERE idempotency_key = $1 AND protocol = $2
+            "#,
+        )
+        .bind(&job.idempotency_key)
+        .bind(job.protocol.as_str())
+        .bind(receipt_id)
+        .bind(solana_tx_signature)
+        .execute(&self.pool)
+        .await
+        .map_err(|e| BridgeRelayerError::Database(e.to_string()))?;
+        Ok(())
+    }
+
+    async fn requeue_with_backoff(
+        &self,
+        job: &OutboxJob,
+        err_msg: &str,
+    ) -> Result<(), BridgeRelayerError> {
+        let backoff_secs = self.config.retry_backoff.as_secs_f64();
+        sqlx::query(
+            r#"
+            UPDATE bridge_settlement_outbox
+            SET status = 'queued',
+                last_error = $3,
+                next_attempt_at = NOW() + make_interval(secs => $4),
+                updated_at = NOW()
+            WHERE idempotency_key = $1 AND protocol = $2
+            "#,
+        )
+        .bind(&job.idempotency_key)
+        .bind(job.protocol.as_str())
+        .bind(err_msg)
+        .bind(backoff_secs)
+        .execute(&self.pool)
+        .await
+        .map_err(|e| BridgeRelayerError::Database(e.to_string()))?;
+        Ok(())
+    }
+
+    async fn mark_dead_letter(
+        &self,
+        job: &OutboxJob,
+        err_msg: &str,
+    ) -> Result<(), BridgeRelayerError> {
+        sqlx::query(
+            r#"
+            UPDATE bridge_settlement_outbox
+            SET status = 'dead_letter',
+                last_error = $3,
+                updated_at = NOW()
+            WHERE idempotency_key = $1 AND protocol = $2
+            "#,
+        )
+        .bind(&job.idempotency_key)
+        .bind(job.protocol.as_str())
+        .bind(err_msg)
+        .execute(&self.pool)
+        .await
+        .map_err(|e| BridgeRelayerError::Database(e.to_string()))?;
+        Ok(())
+    }
+
+    /// Runs a continuous polling loop for a single protocol until `shutdown` fires.
+    pub async fn run_protocol_loop(
+        &self,
+        protocol: BridgeProtocol,
+        mut shutdown: watch::Receiver<bool>,
+    ) {
+        info!(
+            protocol = protocol.as_str(),
+            "starting isolated bridge outbox worker"
+        );
+        loop {
+            if *shutdown.borrow() {
+                break;
+            }
+            match self.process_one(protocol).await {
+                Ok(OutboxStepOutcome::Empty) => {
+                    tokio::select! {
+                        _ = tokio::time::sleep(self.config.poll_interval) => {}
+                        _ = shutdown.changed() => {
+                            if *shutdown.borrow() {
+                                break;
+                            }
+                        }
+                    }
+                }
+                Ok(OutboxStepOutcome::Settled {
+                    idempotency_key,
+                    receipt_id,
+                    solana_tx_signature,
+                    ..
+                }) => {
+                    info!(
+                        protocol = protocol.as_str(),
+                        idempotency_key = %idempotency_key,
+                        receipt_id = %receipt_id,
+                        solana_tx_signature = %solana_tx_signature,
+                        "settled cross-chain outbox job"
+                    );
+                }
+                Ok(OutboxStepOutcome::Retried {
+                    idempotency_key,
+                    attempt_count,
+                    error,
+                    ..
+                }) => {
+                    warn!(
+                        protocol = protocol.as_str(),
+                        idempotency_key = %idempotency_key,
+                        attempt_count,
+                        error = %error,
+                        "requeued failed cross-chain outbox job"
+                    );
+                }
+                Ok(OutboxStepOutcome::DeadLettered {
+                    idempotency_key,
+                    attempt_count,
+                    error,
+                    ..
+                }) => {
+                    error!(
+                        protocol = protocol.as_str(),
+                        idempotency_key = %idempotency_key,
+                        attempt_count,
+                        error = %error,
+                        "moved exhausted cross-chain outbox job to dead_letter"
+                    );
+                }
+                Err(err) => {
+                    error!(
+                        protocol = protocol.as_str(),
+                        error = %err,
+                        "outbox polling cycle failed"
+                    );
+                    tokio::select! {
+                        _ = tokio::time::sleep(self.config.poll_interval) => {}
+                        _ = shutdown.changed() => {
+                            if *shutdown.borrow() {
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        info!(
+            protocol = protocol.as_str(),
+            "stopped isolated bridge outbox worker"
+        );
+    }
+
+    /// Runs independent Circle CCTP and Wormhole NTT worker loops concurrently so an outage
+    /// in one bridge protocol never stalls the other.
+    pub async fn run_isolated_workers(&self, shutdown: watch::Receiver<bool>) {
+        let cctp_worker = self.clone();
+        let ntt_worker = self.clone();
+        let cctp_shutdown = shutdown.clone();
+        let ntt_shutdown = shutdown;
+
+        tokio::join!(
+            cctp_worker.run_protocol_loop(BridgeProtocol::CircleCctp, cctp_shutdown),
+            ntt_worker.run_protocol_loop(BridgeProtocol::WormholeNtt, ntt_shutdown),
+        );
+    }
+}

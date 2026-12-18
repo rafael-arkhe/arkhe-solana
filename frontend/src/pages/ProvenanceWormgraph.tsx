@@ -1,5 +1,8 @@
 import { useConnection } from '@solana/wallet-adapter-react';
 import {
+  Check,
+  Copy,
+  Download,
   ExternalLink,
   FileCheck2,
   GitBranch,
@@ -8,19 +11,21 @@ import {
   Search,
   ShieldCheck,
   Sparkles,
-  Upload,
 } from 'lucide-react';
-import { type ChangeEvent, type FormEvent, useEffect, useRef, useState } from 'react';
+import { type FormEvent, useEffect, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { fetchAnchoredMemoBySignature, formatSolanaError } from '../anchor/client';
 import { ActivityFeedPanel } from '../components/ActivityFeedPanel';
+import { FileDropzone } from '../components/FileDropzone';
 import { FormField } from '../components/FormField';
 import { getFormControlClassName } from '../components/formStyles';
 import { StatusBanner } from '../components/StatusBanner';
 import { useSolanaCopy } from '../i18n/solanaCopy';
 import {
+  buildVerificationReceipt,
   generateAkgMmrV2RootAndProof,
   type MmrVerificationResult,
+  type VerificationReceipt,
   verifyAkgMmrV2InclusionProof,
 } from '../mmr/verifier';
 import { truncateAddress } from '../solana/config';
@@ -54,13 +59,16 @@ export default function ProvenanceWormgraph() {
   const [recordHashHex, setRecordHashHex] = useState('');
   const [expectedRootOverride, setExpectedRootOverride] = useState<string | null>(null);
   const [proofInput, setProofInput] = useState('');
+  const [proofFileName, setProofFileName] = useState<string | null>(null);
+  const [isLoadingDemoProof, setIsLoadingDemoProof] = useState(false);
   const [hasManualProofEdit, setHasManualProofEdit] = useState(false);
   const [proofLoadStatus, setProofLoadStatus] = useState<string | null>(null);
   const [verifyError, setVerifyError] = useState<string | null>(null);
   const [isVerifying, setIsVerifying] = useState(false);
-  const [isLoadingSample, setIsLoadingSample] = useState(false);
   const [verificationResult, setVerificationResult] = useState<MmrVerificationResult | null>(null);
-  const proofFileInputRef = useRef<HTMLInputElement | null>(null);
+  const [verificationReceipt, setVerificationReceipt] = useState<VerificationReceipt | null>(null);
+  const [receiptCopied, setReceiptCopied] = useState(false);
+  const [receiptError, setReceiptError] = useState<string | null>(null);
 
   const expectedRootHex = expectedRootOverride ?? mmrCheckpoint?.rootHex ?? '';
   const activeDemoProof = isDemo
@@ -77,6 +85,9 @@ export default function ProvenanceWormgraph() {
   const clearVerificationState = () => {
     setVerificationResult(null);
     setVerifyError(null);
+    setVerificationReceipt(null);
+    setReceiptCopied(false);
+    setReceiptError(null);
   };
 
   const lookupWork = async (query: string) => {
@@ -146,6 +157,9 @@ export default function ProvenanceWormgraph() {
     setLookupInput(param);
     setVerificationResult(null);
     setVerifyError(null);
+    setVerificationReceipt(null);
+    setReceiptCopied(false);
+    setReceiptError(null);
     if (!trimmed) return;
 
     let cancelled = false;
@@ -221,73 +235,105 @@ export default function ProvenanceWormgraph() {
     void lookupWork(lookupInput);
   };
 
-  const handleProofFileChange = async (event: ChangeEvent<HTMLInputElement>) => {
-    const file = event.target.files?.[0];
-    if (!file) return;
-
+  const handleProofFileSelect = async (file: File) => {
     setProofLoadStatus(null);
     setVerifyError(null);
     setVerificationResult(null);
-
+    setVerificationReceipt(null);
+    setReceiptCopied(false);
+    setReceiptError(null);
     try {
-      const content = await readProofFileText(file);
-      if (!content.trim()) {
+      const text = await readProofFileText(file);
+      if (!text.trim()) {
         setVerifyError(t('wormgraph.verifyProofFileEmptyError'));
         return;
       }
-      setProofInput(content);
+      setProofInput(text);
+      setProofFileName(file.name);
       setHasManualProofEdit(true);
       setProofLoadStatus(t('wormgraph.verifyProofFileLoadedStatus', { fileName: file.name }));
     } catch {
       setVerifyError(t('wormgraph.verifyProofFileReadError'));
-    } finally {
-      event.target.value = '';
     }
   };
 
-  const handleLoadDemoSample = async () => {
+  const handleLoadDemoProof = async () => {
+    if (!isDemo) return;
     setProofLoadStatus(null);
     setVerifyError(null);
     setVerificationResult(null);
+    setVerificationReceipt(null);
+    setReceiptCopied(false);
+    setReceiptError(null);
 
-    const leaves = works.map((w) => w.recordHashHex);
+    const leaves = works.map((work) => work.recordHashHex).filter(Boolean);
     if (leaves.length === 0) {
       setVerifyError(t('wormgraph.demoSampleNoWorksError'));
       return;
     }
 
-    const selectedIndex = selectedWork
-      ? works.findIndex((w) => w.recordHashHex === selectedWork.recordHashHex)
-      : -1;
-    const targetIndex = Math.max(selectedIndex, 0);
-
-    setIsLoadingSample(true);
+    setIsLoadingDemoProof(true);
     try {
+      const selectedIndex = selectedWork ? leaves.indexOf(selectedWork.recordHashHex) : 0;
+      const targetIndex = Math.max(selectedIndex, 0);
       const generated = await generateAkgMmrV2RootAndProof(leaves, targetIndex);
-      const proofPayload = {
-        profile: generated.profile,
-        leaf_index: generated.leaf_index,
-        total_leaves: generated.total_leaves,
-        hashes: generated.inclusion_proof_hashes,
-        directions: generated.inclusion_proof_directions,
-      };
+      const formattedProof = JSON.stringify(
+        {
+          profile: generated.profile,
+          leaf_index: generated.leaf_index,
+          total_leaves: generated.total_leaves,
+          hashes: generated.inclusion_proof_hashes,
+          directions: generated.inclusion_proof_directions,
+        },
+        null,
+        2,
+      );
       setRecordHashHex(leaves[targetIndex]);
       setExpectedRootOverride(generated.root_hash_hex);
-      setProofInput(JSON.stringify(proofPayload, null, 2));
+      setProofInput(formattedProof);
+      setProofFileName(null);
       setHasManualProofEdit(true);
       setProofLoadStatus(t('wormgraph.demoSampleLoadedStatus'));
-    } catch {
-      setVerifyError(t('wormgraph.demoSampleError'));
+    } catch (err) {
+      setVerifyError(err instanceof Error ? err.message : t('wormgraph.loadDemoProofError'));
     } finally {
-      setIsLoadingSample(false);
+      setIsLoadingDemoProof(false);
     }
   };
 
+  const handleCopyReceipt = async () => {
+    if (!verificationReceipt) return;
+    setReceiptError(null);
+    try {
+      await navigator.clipboard.writeText(JSON.stringify(verificationReceipt, null, 2));
+      setReceiptCopied(true);
+    } catch {
+      setReceiptError(t('wormgraph.copyReceiptError'));
+    }
+  };
+
+  const handleDownloadReceipt = () => {
+    if (!verificationReceipt) return;
+    setReceiptError(null);
+    const payload = JSON.stringify(verificationReceipt, null, 2);
+    const blob = new Blob([payload], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const anchor = document.createElement('a');
+    anchor.href = url;
+    anchor.download = `arkhe-mmr-receipt-${verificationReceipt.leafHex.slice(0, 12)}.json`;
+    document.body.appendChild(anchor);
+    anchor.click();
+    document.body.removeChild(anchor);
+    URL.revokeObjectURL(url);
+  };
   const handleVerifySubmit = async (event: FormEvent) => {
     event.preventDefault();
     setProofLoadStatus(null);
     setVerifyError(null);
     setVerificationResult(null);
+    setVerificationReceipt(null);
+    setReceiptCopied(false);
+    setReceiptError(null);
 
     const trimmedProof = proofInput.trim();
     if (!trimmedProof) {
@@ -313,7 +359,9 @@ export default function ProvenanceWormgraph() {
         expectedRootHex: activeRoot,
       });
       setVerificationResult(result);
-      if (!result.valid && result.reason) {
+      if (result.valid) {
+        setVerificationReceipt(buildVerificationReceipt(result));
+      } else if (result.reason) {
         setVerifyError(result.reason);
       }
     } catch (err) {
@@ -451,6 +499,7 @@ export default function ProvenanceWormgraph() {
                     setHasManualProofEdit(false);
                     clearVerificationState();
                     setProofLoadStatus(null);
+                    setProofFileName(null);
                     if (isDemo) {
                       const demoProof =
                         getDemoProofForWork(w.signature) ?? getDemoProofForWork(w.recordHashHex);
@@ -539,7 +588,7 @@ export default function ProvenanceWormgraph() {
         >
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-2">
-              <FileCheck2 className="w-4 h-4 text-primary" />
+              <FileCheck2 className="w-4 h-4 text-primary" aria-hidden="true" />
               <h2 className="font-headline-sm text-base font-semibold text-on-surface">
                 {t('wormgraph.verifyHeading')}
               </h2>
@@ -547,19 +596,19 @@ export default function ProvenanceWormgraph() {
             {isDemo && (
               <button
                 type="button"
-                onClick={() => void handleLoadDemoSample()}
-                disabled={isLoadingSample || works.length === 0}
+                onClick={() => void handleLoadDemoProof()}
+                disabled={isLoadingDemoProof || works.length === 0}
                 className="px-3 py-1.5 rounded-lg bg-surface-container border border-outline-interactive hover:border-tertiary text-xs font-medium text-on-surface transition-colors inline-flex items-center gap-1.5 disabled:opacity-50 disabled:cursor-not-allowed focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-tertiary focus-visible:ring-offset-2 focus-visible:ring-offset-surface-container-low"
               >
-                {isLoadingSample ? (
+                {isLoadingDemoProof ? (
                   <>
                     <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />
-                    <span>{t('wormgraph.demoSampleLoading')}</span>
+                    <span>{t('wormgraph.loadingDemoProofButton')}</span>
                   </>
                 ) : (
                   <>
                     <Sparkles className="w-3.5 h-3.5 text-tertiary" aria-hidden="true" />
-                    <span>{t('wormgraph.demoSampleButton')}</span>
+                    <span>{t('wormgraph.loadDemoProofButton')}</span>
                   </>
                 )}
               </button>
@@ -611,43 +660,37 @@ export default function ProvenanceWormgraph() {
             />
           </FormField>
 
+          <FileDropzone
+            id="verify-proof-file"
+            accept=".json,application/json"
+            onFileSelect={(file) => void handleProofFileSelect(file)}
+            title={
+              proofFileName
+                ? t('wormgraph.proofDropzoneSelected', { fileName: proofFileName })
+                : t('wormgraph.proofDropzoneEmpty')
+            }
+            description={t('wormgraph.proofDropzoneDescription')}
+          />
+
           <FormField
             id="verify-proof"
             label={t('wormgraph.verifyProofLabel')}
             labelAction={
-              <div className="flex items-center gap-2">
-                {activeDemoProof && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setProofInput(activeDemoProof);
-                      setHasManualProofEdit(false);
-                      clearVerificationState();
-                      setProofLoadStatus(null);
-                    }}
-                    className="text-[11px] text-tertiary hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-tertiary rounded"
-                  >
-                    {t('wormgraph.verifyLoadDemoProof')}
-                  </button>
-                )}
-                <input
-                  ref={proofFileInputRef}
-                  id="verify-proof-file"
-                  type="file"
-                  accept=".json,application/json"
-                  onChange={(e) => void handleProofFileChange(e)}
-                  className="hidden"
-                  aria-label={t('wormgraph.verifyProofLoadFileButton')}
-                />
+              activeDemoProof ? (
                 <button
                   type="button"
-                  onClick={() => proofFileInputRef.current?.click()}
-                  className="px-2.5 py-1 rounded-md bg-surface-container border border-outline-interactive hover:border-tertiary text-[11px] font-medium text-on-surface transition-colors inline-flex items-center gap-1.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-tertiary focus-visible:ring-offset-2 focus-visible:ring-offset-surface-container-low"
+                  onClick={() => {
+                    setProofInput(activeDemoProof);
+                    setProofFileName(null);
+                    setHasManualProofEdit(false);
+                    clearVerificationState();
+                    setProofLoadStatus(null);
+                  }}
+                  className="text-[11px] text-tertiary hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-tertiary rounded"
                 >
-                  <Upload className="w-3.5 h-3.5 text-tertiary" aria-hidden="true" />
-                  <span>{t('wormgraph.verifyProofLoadFileButton')}</span>
+                  {t('wormgraph.verifyLoadDemoProof')}
                 </button>
-              </div>
+              ) : undefined
             }
           >
             <textarea
@@ -682,16 +725,50 @@ export default function ProvenanceWormgraph() {
             </StatusBanner>
           )}
 
-          {verificationResult?.valid && (
-            <StatusBanner variant="success">
-              <span>
-                Prova <code className="font-code-sm">{verificationResult.profile}</code> verificada
-                localmente via WASM contra a raiz{' '}
-                <code className="font-code-sm">
-                  0x{verificationResult.expectedRootHex.slice(0, 16)}...
-                </code>
-                !
-              </span>
+          {verificationResult?.valid && verificationReceipt && (
+            <StatusBanner
+              variant="success"
+              action={
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => void handleCopyReceipt()}
+                    className="px-2.5 py-1.5 rounded-md bg-surface-container-low hover:bg-surface-container border border-secondary-fixed/40 text-xs font-medium text-on-surface inline-flex items-center gap-1.5 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-tertiary"
+                  >
+                    {receiptCopied ? (
+                      <>
+                        <Check className="w-3.5 h-3.5 text-secondary-fixed" aria-hidden="true" />
+                        <span>{t('wormgraph.receiptCopiedButton')}</span>
+                      </>
+                    ) : (
+                      <>
+                        <Copy className="w-3.5 h-3.5" aria-hidden="true" />
+                        <span>{t('wormgraph.copyReceiptButton')}</span>
+                      </>
+                    )}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleDownloadReceipt}
+                    className="px-2.5 py-1.5 rounded-md bg-surface-container-low hover:bg-surface-container border border-secondary-fixed/40 text-xs font-medium text-on-surface inline-flex items-center gap-1.5 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-tertiary"
+                  >
+                    <Download className="w-3.5 h-3.5" aria-hidden="true" />
+                    <span>{t('wormgraph.downloadReceiptButton')}</span>
+                  </button>
+                </div>
+              }
+            >
+              <div className="space-y-1">
+                <span>
+                  Prova <code className="font-code-sm">{verificationResult.profile}</code>{' '}
+                  verificada localmente via WASM contra a raiz{' '}
+                  <code className="font-code-sm">
+                    0x{verificationResult.expectedRootHex.slice(0, 16)}...
+                  </code>
+                  !
+                </span>
+                {receiptError && <p className="text-error text-[11px]">{receiptError}</p>}
+              </div>
             </StatusBanner>
           )}
 

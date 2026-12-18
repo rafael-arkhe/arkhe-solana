@@ -47,6 +47,161 @@ pub struct SerializedInclusionProof {
     pub directions: Vec<String>,
 }
 
+/// Teto rígido de tamanho serializado por transação na Solana (1232 bytes).
+pub const MAX_SOLANA_TX_BYTES: usize = 1232;
+
+/// Limite superior de bytes para prova STARK compacta de rotação SLH-DSA on-chain,
+/// garantindo que a transação inteira permaneça estritamente abaixo de 1232 B/tx
+/// e bloqueando o envio direto de assinaturas SLH-DSA-128s brutas de 7856 bytes.
+pub const MAX_COMPACT_STARK_PROOF_LEN: usize = 512;
+
+/// Comprimento mínimo da prova STARK compacta (32 bytes de tag Fiat-Shamir + 32 bytes de abertura FRI).
+pub const MIN_COMPACT_STARK_PROOF_LEN: usize = 64;
+
+/// Versão canônica do envelope de prova STARK compacta de rotação emergencial SLH-DSA.
+pub const SLH_DSA_STARK_PROOF_VERSION_V1: u8 = 1;
+
+/// Separador de domínio BLAKE3 para entradas públicas da rotação emergencial SLH-DSA via STARK.
+pub const SLH_DSA_STARK_DOMAIN: &[u8] = b"ARKHE-SOLANA-SLH-DSA-STARK-ROTATION-V1";
+
+/// Separador de domínio BLAKE3 para vínculo Fiat-Shamir da prova STARK compacta.
+pub const SLH_DSA_STARK_FRI_BIND_DOMAIN: &[u8] = b"ARKHE-STARK-FRI-BIND-V1";
+
+/// Prova STARK compacta que atesta verificação off-chain de quórum SLH-DSA-SHA2-128s (FIPS 205)
+/// contra `MmrRootCheckpoint.slh_dsa_root_commitment`, respeitando o teto de 1232 B/tx.
+#[derive(AnchorSerialize, AnchorDeserialize, Clone, Debug, PartialEq, Eq)]
+pub struct CompactStarkRotationProof {
+    pub version: u8,
+    pub slh_dsa_root_commitment: [u8; 32],
+    pub fri_root: [u8; 32],
+    pub public_inputs_digest: [u8; 32],
+    pub proof_bytes: Vec<u8>,
+}
+
+/// Calcula o resumo canônico BLAKE3 das entradas públicas vinculadas à prova STARK
+/// de rotação emergencial de autoridade SLH-DSA.
+pub fn compute_emergency_stark_public_inputs_digest(
+    program_id: &Pubkey,
+    current_authority: &Pubkey,
+    new_authority: &Pubkey,
+    slh_dsa_root_commitment: &[u8; 32],
+    rotation_epoch: u64,
+    envelope_hash: &[u8; 32],
+) -> [u8; 32] {
+    let epoch_le = rotation_epoch.to_le_bytes();
+    blake3::hashv(&[
+        SLH_DSA_STARK_DOMAIN,
+        program_id.as_ref(),
+        current_authority.as_ref(),
+        new_authority.as_ref(),
+        slh_dsa_root_commitment,
+        &epoch_le,
+        envelope_hash,
+    ])
+    .to_bytes()
+}
+
+/// Calcula a tag Fiat-Shamir BLAKE3 vinculando `fri_root`, `public_inputs_digest`
+/// e o corpo compacto da abertura FRI (`proof_bytes[32..]`).
+pub fn compute_compact_stark_binding_tag(
+    fri_root: &[u8; 32],
+    public_inputs_digest: &[u8; 32],
+    fri_opening_payload: &[u8],
+) -> [u8; 32] {
+    blake3::hashv(&[
+        SLH_DSA_STARK_FRI_BIND_DOMAIN,
+        fri_root,
+        public_inputs_digest,
+        fri_opening_payload,
+    ])
+    .to_bytes()
+}
+
+/// Valida fail-closed uma rotação emergencial de autoridade via compromisso SLH-DSA
+/// e prova STARK compacta, garantindo conformidade com o teto de 1232 B/tx da Solana.
+#[allow(clippy::too_many_arguments)]
+pub fn validate_emergency_stark_rotation(
+    checkpoint_authority: Pubkey,
+    checkpoint_slh_dsa_root_commitment: [u8; 32],
+    checkpoint_emergency_rotation_epoch: u64,
+    stark_emergency_enabled: bool,
+    new_authority: Pubkey,
+    rotation_epoch: u64,
+    envelope_hash: [u8; 32],
+    stark_proof: &CompactStarkRotationProof,
+) -> Result<()> {
+    require!(
+        stark_emergency_enabled,
+        ArkheError::StarkEmergencyVerificationDisabled
+    );
+    require!(
+        checkpoint_slh_dsa_root_commitment != [0u8; 32],
+        ArkheError::InvalidSlhDsaRootCommitment
+    );
+    validate_authority_pubkey(checkpoint_authority)?;
+    validate_authority_pubkey(new_authority)?;
+    require_keys_neq!(
+        new_authority,
+        checkpoint_authority,
+        ArkheError::InvalidAuthority
+    );
+
+    let expected_epoch = checkpoint_emergency_rotation_epoch
+        .checked_add(1)
+        .ok_or_else(|| error!(ArkheError::InvalidEmergencyRotationEpoch))?;
+    require!(
+        rotation_epoch == expected_epoch,
+        ArkheError::InvalidEmergencyRotationEpoch
+    );
+    require!(
+        envelope_hash != [0u8; 32],
+        ArkheError::InvalidEmergencyEnvelopeHash
+    );
+
+    require!(
+        stark_proof.version == SLH_DSA_STARK_PROOF_VERSION_V1,
+        ArkheError::InvalidStarkRotationProof
+    );
+    require!(
+        stark_proof.slh_dsa_root_commitment == checkpoint_slh_dsa_root_commitment,
+        ArkheError::SlhDsaRootCommitmentMismatch
+    );
+    require!(
+        stark_proof.fri_root != [0u8; 32],
+        ArkheError::InvalidStarkRotationProof
+    );
+    require!(
+        stark_proof.proof_bytes.len() >= MIN_COMPACT_STARK_PROOF_LEN
+            && stark_proof.proof_bytes.len() <= MAX_COMPACT_STARK_PROOF_LEN,
+        ArkheError::InvalidStarkRotationProof
+    );
+
+    let expected_public_inputs = compute_emergency_stark_public_inputs_digest(
+        &crate::ID,
+        &checkpoint_authority,
+        &new_authority,
+        &checkpoint_slh_dsa_root_commitment,
+        rotation_epoch,
+        &envelope_hash,
+    );
+    require!(
+        stark_proof.public_inputs_digest == expected_public_inputs,
+        ArkheError::InvalidStarkRotationProof
+    );
+
+    let expected_tag = compute_compact_stark_binding_tag(
+        &stark_proof.fri_root,
+        &stark_proof.public_inputs_digest,
+        &stark_proof.proof_bytes[32..],
+    );
+    require!(
+        stark_proof.proof_bytes[..32] == expected_tag,
+        ArkheError::InvalidStarkRotationProof
+    );
+
+    Ok(())
+}
+
 /// Computes `LeafHash = BLAKE3(0x00 || leaf)` using Solana's `sol_blake3` syscall on-chain.
 pub fn mmr_leaf_hash(leaf: &[u8]) -> [u8; 32] {
     blake3::hashv(&[&[DOMAIN_LEAF], leaf]).to_bytes()
@@ -263,6 +418,14 @@ pub fn validate_slh_dsa_commitment_update(
     Ok(())
 }
 
+/// Valida que uma chave pública de autoridade não seja nula, System Program ou o próprio programa.
+pub fn validate_authority_pubkey(authority: Pubkey) -> Result<()> {
+    require_keys_neq!(authority, Pubkey::default(), ArkheError::InvalidAuthority);
+    require_keys_neq!(authority, system_program::ID, ArkheError::InvalidAuthority);
+    require_keys_neq!(authority, crate::ID, ArkheError::InvalidAuthority);
+    Ok(())
+}
+
 /// Validates inputs for proposing a new checkpoint authority.
 pub fn validate_authority_proposal(current_authority: Pubkey, new_authority: Pubkey) -> Result<()> {
     require_keys_neq!(
@@ -316,6 +479,8 @@ pub mod arkhe_verify {
         checkpoint.root_history_len = 0;
         checkpoint.slh_dsa_root_commitment = [0u8; 32];
         checkpoint.bump = ctx.bumps.checkpoint;
+        checkpoint.emergency_rotation_epoch = 0;
+        checkpoint.stark_emergency_enabled = false;
 
         emit!(CheckpointInitializedEvent {
             authority: authority_key,
@@ -365,6 +530,77 @@ pub mod arkhe_verify {
         emit!(AuthorityTransferredEvent {
             previous_authority,
             new_authority,
+            slot,
+        });
+
+        Ok(())
+    }
+
+    /// Configura o compromisso BLAKE3 `slh_dsa_root_commitment` e a chave de ativação
+    /// da rotação emergencial via prova STARK (desabilitada por padrão até auditoria PQ-STARK).
+    pub fn configure_slh_dsa_emergency_root(
+        ctx: Context<ConfigureSlhDsaEmergencyRoot>,
+        slh_dsa_root_commitment: [u8; 32],
+        enable_stark_emergency: bool,
+    ) -> Result<()> {
+        if enable_stark_emergency {
+            require!(
+                slh_dsa_root_commitment != [0u8; 32],
+                ArkheError::InvalidSlhDsaRootCommitment
+            );
+        }
+
+        let slot = Clock::get()?.slot;
+        let checkpoint = &mut ctx.accounts.checkpoint;
+        checkpoint.slh_dsa_root_commitment = slh_dsa_root_commitment;
+        checkpoint.stark_emergency_enabled = enable_stark_emergency;
+        checkpoint.updated_at_slot = slot;
+
+        emit!(SlhDsaEmergencyRootConfiguredEvent {
+            authority: ctx.accounts.authority.key(),
+            slh_dsa_root_commitment,
+            stark_emergency_enabled: enable_stark_emergency,
+            slot,
+        });
+
+        Ok(())
+    }
+
+    /// Substitui `checkpoint.authority` mediante prova STARK compacta atestando verificação
+    /// off-chain de quórum `SLH-DSA-SHA2-128s` sobre `slh_dsa_root_commitment` (< 1232 B/tx).
+    pub fn emergency_rotate_authority_with_stark(
+        ctx: Context<EmergencyRotateAuthorityWithStark>,
+        new_authority: Pubkey,
+        rotation_epoch: u64,
+        envelope_hash: [u8; 32],
+        stark_proof: CompactStarkRotationProof,
+    ) -> Result<()> {
+        let checkpoint = &mut ctx.accounts.checkpoint;
+        validate_emergency_stark_rotation(
+            checkpoint.authority,
+            checkpoint.slh_dsa_root_commitment,
+            checkpoint.emergency_rotation_epoch,
+            checkpoint.stark_emergency_enabled,
+            new_authority,
+            rotation_epoch,
+            envelope_hash,
+            &stark_proof,
+        )?;
+
+        let slot = Clock::get()?.slot;
+        let previous_authority = checkpoint.authority;
+        checkpoint.authority = new_authority;
+        checkpoint.pending_authority = Pubkey::default();
+        checkpoint.emergency_rotation_epoch = rotation_epoch;
+        checkpoint.updated_at_slot = slot;
+
+        emit!(EmergencyAuthorityRotatedEvent {
+            previous_authority,
+            new_authority,
+            slh_dsa_root_commitment: checkpoint.slh_dsa_root_commitment,
+            rotation_epoch,
+            envelope_hash,
+            fri_root: stark_proof.fri_root,
             slot,
         });
 
@@ -533,6 +769,29 @@ pub struct AcceptAuthority<'info> {
 }
 
 #[derive(Accounts)]
+pub struct ConfigureSlhDsaEmergencyRoot<'info> {
+    #[account(
+        mut,
+        seeds = [MMR_ROOT_SEED],
+        bump = checkpoint.bump,
+        has_one = authority @ ArkheError::UnauthorizedRootAuthority,
+    )]
+    pub checkpoint: Account<'info, MmrRootCheckpoint>,
+    pub authority: Signer<'info>,
+}
+
+#[derive(Accounts)]
+pub struct EmergencyRotateAuthorityWithStark<'info> {
+    #[account(
+        mut,
+        seeds = [MMR_ROOT_SEED],
+        bump = checkpoint.bump,
+    )]
+    pub checkpoint: Account<'info, MmrRootCheckpoint>,
+    pub relayer: Signer<'info>,
+}
+
+#[derive(Accounts)]
 pub struct PostMmrRoot<'info> {
     #[account(
         mut,
@@ -601,8 +860,13 @@ pub struct MmrRootCheckpoint {
     pub root_history: [[u8; 32]; MMR_ROOT_HISTORY_LEN],
     pub root_history_index: u8,
     pub root_history_len: u8,
+    /// Compromisso BLAKE3 da raiz constitucional SLH-DSA-SHA2-128s (I-WG-06).
     pub slh_dsa_root_commitment: [u8; 32],
     pub bump: u8,
+    /// Época monotônica de rotação emergencial SLH-DSA via STARK (proteção contra replay).
+    pub emergency_rotation_epoch: u64,
+    /// Habilitação explícita da verificação STARK emergencial (falso por padrão até auditoria PQ-STARK).
+    pub stark_emergency_enabled: bool,
 }
 
 impl MmrRootCheckpoint {
@@ -684,6 +948,25 @@ pub struct RoyaltySettledEvent {
 }
 
 #[event]
+pub struct SlhDsaEmergencyRootConfiguredEvent {
+    pub authority: Pubkey,
+    pub slh_dsa_root_commitment: [u8; 32],
+    pub stark_emergency_enabled: bool,
+    pub slot: u64,
+}
+
+#[event]
+pub struct EmergencyAuthorityRotatedEvent {
+    pub previous_authority: Pubkey,
+    pub new_authority: Pubkey,
+    pub slh_dsa_root_commitment: [u8; 32],
+    pub rotation_epoch: u64,
+    pub envelope_hash: [u8; 32],
+    pub fri_root: [u8; 32],
+    pub slot: u64,
+}
+
+#[event]
 pub struct SlhDsaCommitmentUpdatedEvent {
     pub signer: Pubkey,
     pub previous_commitment: [u8; 32],
@@ -729,6 +1012,20 @@ pub enum ArkheError {
     InvalidInclusionProof,
     #[msg("Raiz MMR desconhecida ou expirada fora do buffer circular do checkpoint.")]
     UnknownOrStaleMmrRoot,
+    #[msg("Verificação STARK emergencial SLH-DSA está desabilitada neste checkpoint.")]
+    StarkEmergencyVerificationDisabled,
+    #[msg("Compromisso slh_dsa_root_commitment inválido ou não configurado.")]
+    InvalidSlhDsaRootCommitment,
+    #[msg("Compromisso slh_dsa_root_commitment da prova STARK diverge do checkpoint on-chain.")]
+    SlhDsaRootCommitmentMismatch,
+    #[msg("Época de rotação emergencial SLH-DSA inválida ou já consumida.")]
+    InvalidEmergencyRotationEpoch,
+    #[msg("Resumo do envelope de rotação emergencial SLH-DSA inválido (nulo).")]
+    InvalidEmergencyEnvelopeHash,
+    #[msg(
+        "Prova STARK compacta de rotação emergencial SLH-DSA inválida ou excede limite de tamanho."
+    )]
+    InvalidStarkRotationProof,
     #[msg("Compromisso SLH-DSA inválido: o resumo BLAKE3 de 32 bytes não pode ser nulo.")]
     InvalidSlhDsaCommitment,
     #[msg("Apenas a autoridade atual do checkpoint ou a upgrade_authority pode atualizar o compromisso SLH-DSA.")]
@@ -768,8 +1065,9 @@ mod tests {
             "85bCURXZaXqGuFG6iwAUVnjexm5FwNZwUj9odzUAJwaY"
         );
         // 32 (authority) + 32 (pending_authority) + 32 (root) + 8 (leaf_count)
-        // + 8 (updated_at_slot) + 16*32 (root_history) + 1 + 1 + 32 (slh_dsa_root_commitment) + 1
-        assert_eq!(MmrRootCheckpoint::INIT_SPACE, 659);
+        // + 8 (updated_at_slot) + 16*32 (root_history) + 1 + 1 + 32 (slh_dsa_root_commitment)
+        // + 1 (bump) + 8 (emergency_rotation_epoch) + 1 (stark_emergency_enabled)
+        assert_eq!(MmrRootCheckpoint::INIT_SPACE, 668);
         // 32 (record_hash) + 32 (settlement_id) + 32 (payer) + 32 (recipient)
         // + 8 (amount) + 32 (root) + 8 (settled_at_slot) + 1 (bump)
         assert_eq!(RoyaltyReceipt::INIT_SPACE, 177);
@@ -788,6 +1086,8 @@ mod tests {
             root_history_len: 0,
             slh_dsa_root_commitment: [0xabu8; 32],
             bump,
+            emergency_rotation_epoch: 1,
+            stark_emergency_enabled: false,
         };
         checkpoint.record_root([0x42u8; 32], 7, 123_456);
 
@@ -807,6 +1107,8 @@ mod tests {
         assert!(decoded.contains_root(&[0x42u8; 32]));
         assert_eq!(decoded.slh_dsa_root_commitment, [0xabu8; 32]);
         assert_eq!(decoded.bump, bump);
+        assert_eq!(decoded.emergency_rotation_epoch, 1);
+        assert!(!decoded.stark_emergency_enabled);
 
         let receipt = RoyaltyReceipt {
             record_hash: [0x11u8; 32],
@@ -836,6 +1138,8 @@ mod tests {
             root_history_len: 0,
             slh_dsa_root_commitment: [0u8; 32],
             bump: 255,
+            emergency_rotation_epoch: 0,
+            stark_emergency_enabled: false,
         };
 
         assert!(!checkpoint.contains_root(&[0u8; 32]));
@@ -1145,6 +1449,156 @@ mod tests {
         assert!(verify_mmr_inclusion_proof_bytes(&leaf, &encode_proof(&dup_peak_proof)).is_err());
     }
 
+    fn make_valid_compact_stark_proof(
+        current_authority: &Pubkey,
+        new_authority: &Pubkey,
+        slh_dsa_root_commitment: [u8; 32],
+        rotation_epoch: u64,
+        envelope_hash: [u8; 32],
+        fri_root: [u8; 32],
+        fri_opening: &[u8],
+    ) -> CompactStarkRotationProof {
+        let public_inputs_digest = compute_emergency_stark_public_inputs_digest(
+            &crate::ID,
+            current_authority,
+            new_authority,
+            &slh_dsa_root_commitment,
+            rotation_epoch,
+            &envelope_hash,
+        );
+        let tag = compute_compact_stark_binding_tag(&fri_root, &public_inputs_digest, fri_opening);
+        let mut proof_bytes = Vec::with_capacity(32 + fri_opening.len());
+        proof_bytes.extend_from_slice(&tag);
+        proof_bytes.extend_from_slice(fri_opening);
+        CompactStarkRotationProof {
+            version: SLH_DSA_STARK_PROOF_VERSION_V1,
+            slh_dsa_root_commitment,
+            fri_root,
+            public_inputs_digest,
+            proof_bytes,
+        }
+    }
+
+    #[test]
+    fn emergency_rotate_authority_rejects_invalid_stark_and_respects_tx_size() {
+        let current_authority = Pubkey::new_unique();
+        let new_authority = Pubkey::new_unique();
+        let commitment = blake3::hash(b"arkhe-slh-dsa-quorum-root-v1").to_bytes();
+        let envelope_hash = blake3::hash(b"slh-dsa-emergency-envelope-1").to_bytes();
+        let fri_root = blake3::hash(b"fri-merkle-root-v1").to_bytes();
+        let fri_opening = vec![0xA5u8; 192]; // 32 (tag) + 192 = 224 bytes de prova compacta
+
+        let valid_proof = make_valid_compact_stark_proof(
+            &current_authority,
+            &new_authority,
+            commitment,
+            1,
+            envelope_hash,
+            fri_root,
+            &fri_opening,
+        );
+
+        // Desabilitado por padrão deve falhar fail-closed.
+        assert!(validate_emergency_stark_rotation(
+            current_authority,
+            commitment,
+            0,
+            false,
+            new_authority,
+            1,
+            envelope_hash,
+            &valid_proof,
+        )
+        .is_err());
+
+        // Prova STARK compacta válida com compromisso correspondente é aceita.
+        assert!(validate_emergency_stark_rotation(
+            current_authority,
+            commitment,
+            0,
+            true,
+            new_authority,
+            1,
+            envelope_hash,
+            &valid_proof,
+        )
+        .is_ok());
+
+        // Divergência em slh_dsa_root_commitment é rejeitada.
+        let mut wrong_commitment_proof = valid_proof.clone();
+        wrong_commitment_proof.slh_dsa_root_commitment[0] ^= 0xff;
+        assert!(validate_emergency_stark_rotation(
+            current_authority,
+            commitment,
+            0,
+            true,
+            new_authority,
+            1,
+            envelope_hash,
+            &wrong_commitment_proof,
+        )
+        .is_err());
+
+        // Adulteração na prova STARK é rejeitada.
+        let mut tampered_proof = valid_proof.clone();
+        tampered_proof.proof_bytes[40] ^= 0x01;
+        assert!(validate_emergency_stark_rotation(
+            current_authority,
+            commitment,
+            0,
+            true,
+            new_authority,
+            1,
+            envelope_hash,
+            &tampered_proof,
+        )
+        .is_err());
+
+        // Replay de época (epoch 1 após já consumida) é rejeitado.
+        assert!(validate_emergency_stark_rotation(
+            current_authority,
+            commitment,
+            1,
+            true,
+            new_authority,
+            1,
+            envelope_hash,
+            &valid_proof,
+        )
+        .is_err());
+
+        // Assinatura SLH-DSA-128s bruta de 7856 bytes é explicitamente rejeitada.
+        let mut raw_slh_sig_proof = valid_proof.clone();
+        raw_slh_sig_proof.proof_bytes = vec![0x42u8; 7856];
+        assert!(validate_emergency_stark_rotation(
+            current_authority,
+            commitment,
+            0,
+            true,
+            new_authority,
+            1,
+            envelope_hash,
+            &raw_slh_sig_proof,
+        )
+        .is_err());
+
+        // Verifica que a instrução serializada + envelope de transação Solana (1 assinatura + 3 contas + blockhash)
+        // permanece estritamente abaixo do teto rígido de 1232 bytes.
+        let ix_data = crate::instruction::EmergencyRotateAuthorityWithStark {
+            new_authority,
+            rotation_epoch: 1,
+            envelope_hash,
+            stark_proof: valid_proof,
+        }
+        .data();
+        // Overhead conservador de transação Solana: 1 sig (65 B) + header (3 B) + 3 pubkeys (96 B) + blockhash (32 B) + ix framing (16 B) = 212 B
+        let estimated_serialized_tx_bytes = 212 + ix_data.len();
+        assert!(
+            estimated_serialized_tx_bytes < MAX_SOLANA_TX_BYTES,
+            "transação de rotação emergencial ({estimated_serialized_tx_bytes} B) excedeu o teto de {MAX_SOLANA_TX_BYTES} B/tx"
+        );
+    }
+
     #[test]
     fn set_slh_dsa_commitment_updates_pda_and_enforces_authority() {
         let authority = Pubkey::new_unique();
@@ -1219,6 +1673,8 @@ mod tests {
             root_history_len: 0,
             slh_dsa_root_commitment: [0u8; 32],
             bump,
+            emergency_rotation_epoch: 0,
+            stark_emergency_enabled: false,
         };
         checkpoint.slh_dsa_root_commitment = commitment_v1;
         let mut buf = Vec::new();

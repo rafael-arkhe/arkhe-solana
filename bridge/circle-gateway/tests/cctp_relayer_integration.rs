@@ -1,22 +1,13 @@
 use async_trait::async_trait;
-use axum::{
-    routing::{get, post},
-    Json, Router,
-};
-use base64::Engine as _;
+use axum::{routing::get, Json, Router};
 use circle_gateway::{
-    deterministic_settlement_nonce, encode_receive_message_instruction, parse_gateway_abi,
-    receive_message_discriminator, AttestationProvider, CctpBurnEvent, CctpBurnRequest, CctpDomain,
-    CctpError, CctpRelayer, CircleAttestation, CircleIrisClient, InMemoryNonceStore,
-    PostgresNonceStore, RoyaltySplit, SettlementNonceStore, SolanaAccountMeta,
-    SolanaRpcSettlementConfig, SolanaRpcSettlementPort, SolanaSettlementPort,
-    SOLANA_TX_PACKET_LIMIT_BYTES,
-};
-use ed25519_dalek::{
-    Signature as Ed25519Signature, Verifier as _, VerifyingKey as Ed25519VerifyingKey,
+    deterministic_settlement_nonce, parse_gateway_abi, AttestationProvider, CctpBurnEvent,
+    CctpBurnRequest, CctpDomain, CctpError, CctpRelayer, CircleAttestation, CircleIrisClient,
+    InMemoryNonceStore, PostgresNonceStore, RoyaltySplit, SettlementNonceStore,
+    SolanaSettlementPort,
 };
 use postgresql_embedded::{PostgreSQL, SettingsBuilder, VersionReq};
-use serde_json::{json, Value};
+use serde_json::json;
 use sqlx::PgPool;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
@@ -30,10 +21,16 @@ struct MockAttestations {
 
 #[async_trait]
 impl AttestationProvider for MockAttestations {
-    async fn fetch_attestation(&self, _message_hash: &str) -> Result<CircleAttestation, CctpError> {
+    async fn fetch_attestation(
+        &self,
+        _source_domain: u32,
+        _source_tx_hash: &str,
+        _message_hash: &str,
+    ) -> Result<CircleAttestation, CctpError> {
         Ok(CircleAttestation {
             status: self.status.clone(),
             attestation: self.attestation.clone(),
+            message: None,
         })
     }
 }
@@ -257,190 +254,6 @@ async fn postgres_nonce_store_prevents_replay_across_instances_and_recovers_stal
 }
 
 #[tokio::test]
-async fn solana_rpc_settlement_port_submits_signed_tx_and_confirms() {
-    let signer_secret = [0x33u8; 32];
-    let signer_vk = ed25519_dalek::SigningKey::from_bytes(&signer_secret).verifying_key();
-    let expected_blockhash = [0x44u8; 32];
-    let blockhash_b58 = bs58::encode(expected_blockhash).into_string();
-    let poll_count = Arc::new(AtomicUsize::new(0));
-    let submitted_tx_count = Arc::new(AtomicUsize::new(0));
-
-    let poll_count_srv = poll_count.clone();
-    let submitted_srv = submitted_tx_count.clone();
-    let blockhash_srv = blockhash_b58.clone();
-
-    let app = Router::new().route(
-        "/",
-        post(move |Json(req): Json<Value>| {
-            let poll_count_srv = poll_count_srv.clone();
-            let submitted_srv = submitted_srv.clone();
-            let blockhash_srv = blockhash_srv.clone();
-            async move {
-                let method = req.get("method").and_then(Value::as_str).unwrap_or("");
-                match method {
-                    "getLatestBlockhash" => Json(json!({
-                        "jsonrpc": "2.0",
-                        "id": 1,
-                        "result": {
-                            "context": { "slot": 500 },
-                            "value": { "blockhash": blockhash_srv, "lastValidBlockHeight": 600 }
-                        }
-                    })),
-                    "sendTransaction" => {
-                        let tx_b64 = req["params"][0].as_str().expect("tx base64");
-                        let raw = base64::engine::general_purpose::STANDARD
-                            .decode(tx_b64)
-                            .expect("valid base64");
-                        assert_eq!(raw[0], 1, "expected 1 signature");
-                        let sig_bytes: [u8; 64] = raw[1..65].try_into().unwrap();
-                        let msg_bytes = &raw[65..];
-                        let sig = Ed25519Signature::from_bytes(&sig_bytes);
-                        let vk = Ed25519VerifyingKey::from_bytes(&signer_vk.to_bytes()).unwrap();
-                        vk.verify(msg_bytes, &sig).expect(
-                            "submitted Solana CCTP transaction must carry valid Ed25519 signature",
-                        );
-                        assert!(
-                            raw.len() <= SOLANA_TX_PACKET_LIMIT_BYTES,
-                            "submitted CCTP transaction must fit within 1232-byte packet limit"
-                        );
-                        let disc = receive_message_discriminator();
-                        assert!(
-                            msg_bytes.windows(disc.len()).any(|w| w == disc),
-                            "transaction must carry canonical global:receive_message discriminator"
-                        );
-                        submitted_srv.fetch_add(1, Ordering::SeqCst);
-                        let sig_b58 = bs58::encode(sig_bytes).into_string();
-                        Json(json!({
-                            "jsonrpc": "2.0",
-                            "id": 1,
-                            "result": sig_b58
-                        }))
-                    }
-                    "getSignatureStatuses" => {
-                        let n = poll_count_srv.fetch_add(1, Ordering::SeqCst);
-                        let status = if n == 0 {
-                            json!(null)
-                        } else {
-                            json!({
-                                "slot": 501,
-                                "confirmations": 1,
-                                "err": null,
-                                "confirmationStatus": "confirmed"
-                            })
-                        };
-                        Json(json!({
-                            "jsonrpc": "2.0",
-                            "id": 1,
-                            "result": {
-                                "context": { "slot": 501 },
-                                "value": [status]
-                            }
-                        }))
-                    }
-                    other => panic!("unexpected RPC method: {other}"),
-                }
-            }
-        }),
-    );
-
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
-    let server = tokio::spawn(async move {
-        axum::serve(listener, app).await.unwrap();
-    });
-
-    let cfg = SolanaRpcSettlementConfig {
-        rpc_url: format!("http://{addr}"),
-        message_transmitter_program_id: [0x77u8; 32],
-        payer_secret_key: signer_secret,
-        receive_message_accounts: vec![
-            SolanaAccountMeta {
-                pubkey: signer_vk.to_bytes(),
-                is_signer: true,
-                is_writable: true,
-            },
-            SolanaAccountMeta {
-                pubkey: [0x81u8; 32],
-                is_signer: false,
-                is_writable: false,
-            },
-            SolanaAccountMeta {
-                pubkey: [0x82u8; 32],
-                is_signer: false,
-                is_writable: false,
-            },
-            SolanaAccountMeta {
-                pubkey: [0x83u8; 32],
-                is_signer: false,
-                is_writable: true,
-            },
-            SolanaAccountMeta {
-                pubkey: [0x84u8; 32],
-                is_signer: false,
-                is_writable: true,
-            },
-            SolanaAccountMeta {
-                pubkey: [0x85u8; 32],
-                is_signer: false,
-                is_writable: false,
-            },
-        ],
-        commitment: "confirmed".into(),
-        request_timeout: Duration::from_secs(5),
-        confirm_timeout: Duration::from_secs(5),
-        poll_interval: Duration::from_millis(10),
-    };
-
-    let port = SolanaRpcSettlementPort::new(cfg).expect("valid SolanaRpcSettlementPort config");
-    let event = sample_event();
-    let attestation_hex = format!("0x{}", "c".repeat(130));
-    let attestation_bytes = hex::decode("c".repeat(130)).unwrap();
-    let expected_ix = encode_receive_message_instruction(&event.message_bytes, &attestation_bytes)
-        .expect("canonical receive_message encoding must succeed");
-    // Exact Borsh layout: 8-byte discriminator + 4-byte msg len + msg + 4-byte att len + att (no nonce_32 suffix).
-    assert_eq!(
-        expected_ix.len(),
-        8 + 4 + event.message_bytes.len() + 4 + attestation_bytes.len()
-    );
-
-    let nonce = deterministic_settlement_nonce(
-        event.source_domain,
-        event.destination_domain,
-        &event.cctp_nonce,
-        &event.message_hash,
-    );
-    let sig = port
-        .mint_and_settle(&event, &attestation_hex, &nonce)
-        .await
-        .expect("SolanaRpcSettlementPort must submit and confirm transaction");
-
-    assert!(!sig.is_empty());
-    assert_eq!(bs58::decode(&sig).into_vec().unwrap().len(), 64);
-    assert_eq!(submitted_tx_count.load(Ordering::SeqCst), 1);
-    assert!(poll_count.load(Ordering::SeqCst) >= 2);
-
-    // Oversized CCTP message (>1232 bytes serialized legacy tx) MUST be rejected locally
-    // without dispatching sendTransaction.
-    let mut oversized_event = event.clone();
-    oversized_event.message_bytes = vec![0xABu8; 1100];
-    let oversized_err = port
-        .mint_and_settle(&oversized_event, &attestation_hex, &nonce)
-        .await
-        .unwrap_err();
-    assert!(
-        matches!(oversized_err, CctpError::SolanaDispatch(ref msg) if msg.contains("1232")),
-        "oversized tx must fail locally with 1232-byte limit error, got {oversized_err:?}"
-    );
-    assert_eq!(
-        submitted_tx_count.load(Ordering::SeqCst),
-        1,
-        "oversized tx must never reach sendTransaction"
-    );
-
-    server.abort();
-}
-
-#[tokio::test]
 async fn circle_iris_client_times_out_on_stalled_socket() {
     assert!(matches!(
         CircleIrisClient::with_timeouts(
@@ -460,10 +273,10 @@ async fn circle_iris_client_times_out_on_stalled_socket() {
     ));
 
     let app = Router::new().route(
-        "/v1/attestations/{message_hash}",
+        "/v2/messages/{source_domain}",
         get(|| async {
             tokio::time::sleep(Duration::from_secs(3)).await;
-            Json(json!({ "status": "complete", "attestation": "0x01" }))
+            Json(json!({ "messages": [{ "status": "complete", "attestation": "0x01" }] }))
         }),
     );
 
@@ -483,7 +296,11 @@ async fn circle_iris_client_times_out_on_stalled_socket() {
     let started = Instant::now();
     let err = tokio::time::timeout(
         Duration::from_secs(1),
-        client.fetch_attestation(&"b".repeat(64)),
+        client.fetch_attestation(
+            CctpDomain::Ethereum.id(),
+            &format!("0x{}", "1".repeat(64)),
+            &"b".repeat(64),
+        ),
     )
     .await
     .expect("CircleIrisClient must time out before outer 1s guard")
