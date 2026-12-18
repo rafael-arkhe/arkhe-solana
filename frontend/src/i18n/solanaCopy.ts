@@ -86,6 +86,23 @@ export const SOLANA_APP_CATALOG = {
   'royalties.errorTxUnconfirmed':
     'A transferência não foi confirmada. Consulte o painel Atividade da Carteira ao lado.',
 
+  // Creator dashboard toolbar (/dashboard)
+  'dashboard.searchLabel': 'Buscar obras',
+  'dashboard.searchPlaceholder': 'Buscar por título, URI, hash BLAKE3 ou assinatura...',
+  'dashboard.sortLabel': 'Ordenar obras',
+  'dashboard.sortSlotDesc': 'Slot (mais recente)',
+  'dashboard.sortSlotAsc': 'Slot (mais antigo)',
+  'dashboard.sortBlockTimeDesc': 'Data/hora (mais recente)',
+  'dashboard.sortBlockTimeAsc': 'Data/hora (mais antigo)',
+  'dashboard.exportCsv': 'Exportar CSV',
+  'dashboard.exportJson': 'Exportar JSON',
+  'dashboard.exportCsvSuccess': 'Exportação CSV concluída com {count} obra(s).',
+  'dashboard.exportJsonSuccess': 'Exportação JSON concluída com {count} obra(s).',
+  'dashboard.filteredEmptyTitle': 'Nenhuma obra corresponde aos filtros aplicados',
+  'dashboard.filteredEmptyDescription':
+    'Ajuste o termo de busca ou limpe os filtros para visualizar todas as obras ancoradas.',
+  'dashboard.resetFilters': 'Limpar filtros',
+
   // Activity feed panel
   'activity.title': 'Atividade da Carteira',
   'activity.ariaLabel': 'Registro de atividades da carteira',
@@ -97,6 +114,18 @@ export const SOLANA_APP_CATALOG = {
   'activity.statusConfirmed': 'Confirmado',
   'activity.statusPending': 'Pendente',
   'activity.statusError': 'Falhou',
+  'activity.filterStatusGroupLabel': 'Filtrar atividades por status',
+  'activity.filterStatusAll': 'Todas',
+  'activity.filterInstructionLabel': 'Filtrar por operação',
+  'activity.filterInstructionAll': 'Todas as operações',
+  'activity.exportCsv': 'CSV',
+  'activity.exportJson': 'JSON',
+  'activity.exportCsvAriaLabel': 'Exportar atividades em CSV',
+  'activity.exportJsonAriaLabel': 'Exportar atividades em JSON',
+  'activity.exportCsvSuccess': 'Exportação CSV concluída com {count} atividade(s).',
+  'activity.exportJsonSuccess': 'Exportação JSON concluída com {count} atividade(s).',
+  'activity.filteredEmpty': 'Nenhuma atividade corresponde aos filtros selecionados.',
+  'activity.resetFilters': 'Limpar filtros',
   'activity.refreshAccounts': 'Atualizar Contas',
   'activity.retryButton': 'Tentar novamente',
   'activity.technicalDetailsLabel': 'Detalhes técnicos',
@@ -188,6 +217,10 @@ const INSTRUCTION_PLAIN_LABELS: Record<AnchorInstructionName, string> = {
   settleRoyalty: 'Liquidação de Royalty',
   settleRoyaltyWithMmrProof: 'Liquidação de Royalty com Prova MMR',
 };
+
+export const ANCHOR_INSTRUCTION_NAMES = Object.keys(
+  INSTRUCTION_PLAIN_LABELS,
+) as ReadonlyArray<AnchorInstructionName>;
 
 export function getInstructionPlainLabel(instruction: AnchorInstructionName): string {
   return INSTRUCTION_PLAIN_LABELS[instruction] ?? 'Operação Solana';

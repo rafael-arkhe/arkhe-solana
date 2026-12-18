@@ -255,6 +255,9 @@ describe('AppShell accessibility', () => {
     expect(header?.className).not.toMatch(/\btop-0\b/);
     expect(header?.className).not.toMatch(/\bz-50\b/);
 
+    expect(header?.textContent).toContain('#312.450.000');
+    expect(header?.textContent).not.toContain('#312,450,000');
+
     const liveModeButton = screen.getByTestId('mode-live-btn');
     expect(liveModeButton.getAttribute('aria-pressed')).toBe('true');
     expect(liveModeButton.className).toContain('bg-secondary-container');
@@ -262,5 +265,14 @@ describe('AppShell accessibility', () => {
     expect(liveModeButton.className).toContain('border-secondary-fixed');
     expect(liveModeButton.className).not.toContain('bg-secondary-fixed/15');
     expect(liveModeButton.className).not.toContain('border-secondary-fixed/40');
+  });
+
+  it('formats telemetry slot with pt-BR thousands separators', () => {
+    const { container } = render(<StatefulAppShellHarness />);
+
+    const header = container.querySelector('header');
+    expect(header).not.toBeNull();
+    expect(header?.textContent).toContain('#312.450.000');
+    expect(header?.textContent).not.toContain('#312,450,000');
   });
 });
