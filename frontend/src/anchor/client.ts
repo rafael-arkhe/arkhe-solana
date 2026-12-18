@@ -12,7 +12,16 @@ import {
 } from '@solana/web3.js';
 import { Buffer } from 'buffer';
 import { bytesToHex, getArkheProgramId, hexToBytes, SPL_MEMO_PROGRAM_ID } from '../solana/config';
-import { IDL } from './arkhe_verify';
+import type { ArkheVerify } from './arkhe_verify';
+
+let cachedIdlPromise: Promise<ArkheVerify> | null = null;
+
+function loadAnchorIdl(): Promise<ArkheVerify> {
+  if (!cachedIdlPromise) {
+    cachedIdlPromise = import('./arkhe_verify').then((mod) => mod.IDL);
+  }
+  return cachedIdlPromise;
+}
 
 export const ARKHE_MEMO_VERSION = 'arkhe-memo-v1' as const;
 export const ROYALTY_VOUCHER_DOMAIN_V2 = 'ARKHE-ROYALTY-V2' as const;
@@ -33,8 +42,9 @@ export const MAX_MMR_PEAKS = 32;
 export const MAX_VERIFY_MMR_SINGLE_TX_HASHES = 30;
 export const MAX_SETTLE_MMR_SINGLE_TX_HASHES = 13;
 export const MMR_ROOT_HISTORY_LEN = 16;
-export const MMR_ROOT_CHECKPOINT_BYTE_LEN = 676;
+export const MMR_ROOT_CHECKPOINT_BYTE_LEN = 747;
 export const MMR_ROOT_CHECKPOINT_SIZE = MMR_ROOT_CHECKPOINT_BYTE_LEN;
+export const ROYALTY_RECEIPT_BYTE_LEN = 153;
 
 export interface ArkheMemoPayload {
   v: typeof ARKHE_MEMO_VERSION;
@@ -70,7 +80,9 @@ export interface MmrRootCheckpointAccount {
   slhDsaRootCommitmentHex: string;
   bump: number;
   emergencyRotationEpoch: bigint;
-  starkEmergencyEnabled: boolean;
+  emergencyVerifierProgram: string | null;
+  pendingVerifierProgram: string | null;
+  verifierActivationSlot: bigint;
 }
 
 export interface WorkAccount {
@@ -494,7 +506,7 @@ export async function buildAnchorRecordTx(params: {
   }
 
   const programId = params.programId ?? getArkheProgramId();
-  const idlIx = getIdlInstruction('anchorRecord');
+  const idlIx = await getIdlInstruction('anchorRecord');
   const discriminator = await computeAnchorDiscriminator('global', toSnakeCase(idlIx.name));
   const [checkpointPda] = deriveMmrRootPda(programId);
   const [workPda, bump] = deriveWorkPda(params.recordHash, programId);
@@ -777,7 +789,7 @@ export function buildSettlementVoucherMessage(params: {
 }
 
 /**
- * Decodes an on-chain Anchor `MmrRootCheckpoint` account buffer (676 bytes):
+ * Decodes an on-chain Anchor `MmrRootCheckpoint` account buffer (747 bytes):
  * - [0..8]: 8-byte Anchor account discriminator
  * - [8..40]: authority (Pubkey, 32 bytes)
  * - [40..72]: pending_authority (Pubkey, 32 bytes)
@@ -790,7 +802,9 @@ export function buildSettlementVoucherMessage(params: {
  * - [634..666]: slh_dsa_root_commitment ([u8; 32], 32 bytes)
  * - [666]: bump (u8)
  * - [667..675]: emergency_rotation_epoch (u64 LE)
- * - [675]: stark_emergency_enabled (bool u8)
+ * - [675..707]: emergency_verifier_program (Pubkey, 32 bytes; zeroed = fail-closed disabled)
+ * - [707..739]: pending_verifier_program (Pubkey, 32 bytes)
+ * - [739..747]: verifier_activation_slot (u64 LE)
  */
 export function decodeMmrRootCheckpointData(
   pda: PublicKey,
@@ -813,7 +827,15 @@ export function decodeMmrRootCheckpointData(
   const slhDsaRootCommitment = raw.slice(634, 666);
   const bump = raw[666];
   const emergencyRotationEpoch = view.getBigUint64(667, true);
-  const starkEmergencyEnabled = raw[675] !== 0;
+  const emergencyVerifierProgramBytes = raw.slice(675, 707);
+  const emergencyVerifierProgram = isAllZero(emergencyVerifierProgramBytes)
+    ? null
+    : new PublicKey(emergencyVerifierProgramBytes).toBase58();
+  const pendingVerifierProgramBytes = raw.slice(707, 739);
+  const pendingVerifierProgram = isAllZero(pendingVerifierProgramBytes)
+    ? null
+    : new PublicKey(pendingVerifierProgramBytes).toBase58();
+  const verifierActivationSlot = view.getBigUint64(739, true);
 
   const rootHistory: Uint8Array[] = [];
   const rootHistoryHex: string[] = [];
@@ -840,12 +862,14 @@ export function decodeMmrRootCheckpointData(
     slhDsaRootCommitmentHex: bytesToHex(slhDsaRootCommitment),
     bump,
     emergencyRotationEpoch,
-    starkEmergencyEnabled,
+    emergencyVerifierProgram,
+    pendingVerifierProgram,
+    verifierActivationSlot,
   };
 }
 
 /**
- * Encodes an `MmrRootCheckpoint` account payload (676 bytes, useful for testing and local verification).
+ * Encodes an `MmrRootCheckpoint` account payload (747 bytes, useful for testing and local verification).
  */
 export async function encodeMmrRootCheckpointData(checkpoint: {
   authority: PublicKey;
@@ -859,10 +883,13 @@ export async function encodeMmrRootCheckpointData(checkpoint: {
   slhDsaRootCommitment?: Uint8Array | null;
   bump: number;
   emergencyRotationEpoch?: bigint;
-  starkEmergencyEnabled?: boolean;
+  emergencyVerifierProgram?: PublicKey | null;
+  pendingVerifierProgram?: PublicKey | null;
+  verifierActivationSlot?: bigint;
 }): Promise<Uint8Array> {
   assertValid32ByteHash(checkpoint.root, 'Raiz MMR');
-  const discriminator = await computeAnchorDiscriminator('account', IDL.accounts[0].name);
+  const idl = await loadAnchorIdl();
+  const discriminator = await computeAnchorDiscriminator('account', idl.accounts[0].name);
   const pendingAuthorityBytes = checkpoint.pendingAuthority
     ? checkpoint.pendingAuthority.toBytes()
     : new Uint8Array(32);
@@ -882,7 +909,13 @@ export async function encodeMmrRootCheckpointData(checkpoint: {
     throw new Error('O compromisso SLH-DSA deve ter exatamente 32 bytes.');
   }
   const emergencyRotationEpoch = checkpoint.emergencyRotationEpoch ?? 0n;
-  const starkEmergencyEnabled = checkpoint.starkEmergencyEnabled ? 1 : 0;
+  const emergencyVerifierProgramBytes = checkpoint.emergencyVerifierProgram
+    ? checkpoint.emergencyVerifierProgram.toBytes()
+    : new Uint8Array(32);
+  const pendingVerifierProgramBytes = checkpoint.pendingVerifierProgram
+    ? checkpoint.pendingVerifierProgram.toBytes()
+    : new Uint8Array(32);
+  const verifierActivationSlot = checkpoint.verifierActivationSlot ?? 0n;
   return concatBytes([
     discriminator,
     checkpoint.authority.toBytes(),
@@ -895,7 +928,9 @@ export async function encodeMmrRootCheckpointData(checkpoint: {
     slhDsaRootCommitmentBytes,
     new Uint8Array([checkpoint.bump & 0xff]),
     encodeU64LE(emergencyRotationEpoch),
-    new Uint8Array([starkEmergencyEnabled]),
+    emergencyVerifierProgramBytes,
+    pendingVerifierProgramBytes,
+    encodeU64LE(verifierActivationSlot),
   ]);
 }
 
@@ -912,7 +947,8 @@ export async function fetchMmrRootCheckpoint(
   if (!info || info.data.length < MMR_ROOT_CHECKPOINT_BYTE_LEN) return null;
 
   const data = new Uint8Array(info.data);
-  const discriminator = await computeAnchorDiscriminator('account', IDL.accounts[0].name);
+  const idl = await loadAnchorIdl();
+  const discriminator = await computeAnchorDiscriminator('account', idl.accounts[0].name);
   for (let i = 0; i < 8; i++) {
     if (data[i] !== discriminator[i]) {
       return null;
@@ -921,7 +957,7 @@ export async function fetchMmrRootCheckpoint(
   return decodeMmrRootCheckpointData(checkpointPda, data);
 }
 
-function getIdlInstruction(
+async function getIdlInstruction(
   name:
     | 'initializeCheckpoint'
     | 'proposeAuthority'
@@ -933,7 +969,8 @@ function getIdlInstruction(
     | 'settleRoyalty'
     | 'settleRoyaltyWithMmrProof',
 ) {
-  const ix = IDL.instructions.find((item) => item.name === name);
+  const idl = await loadAnchorIdl();
+  const ix = idl.instructions.find((item) => item.name === name);
   if (!ix) {
     throw new Error(`Instrução ${name} não encontrada no IDL arkhe_verify.`);
   }
@@ -960,7 +997,7 @@ export async function buildPostMmrRootTx(params: {
   }
 
   const programId = params.programId ?? getArkheProgramId();
-  const idlIx = getIdlInstruction('postMmrRoot');
+  const idlIx = await getIdlInstruction('postMmrRoot');
   const discriminator = await computeAnchorDiscriminator('global', toSnakeCase(idlIx.name));
   const [checkpointPda, bump] = deriveMmrRootPda(programId);
 
@@ -1015,7 +1052,7 @@ export async function buildSettleRoyaltyTx(params: {
   }
 
   const programId = params.programId ?? getArkheProgramId();
-  const idlIx = getIdlInstruction('settleRoyalty');
+  const idlIx = await getIdlInstruction('settleRoyalty');
   const discriminator = await computeAnchorDiscriminator('global', toSnakeCase(idlIx.name));
   const [checkpointPda] = deriveMmrRootPda(programId);
   const [workPda] = deriveWorkPda(params.recordHash, programId);
@@ -1095,7 +1132,7 @@ export async function buildVerifyMmrInclusionTx(params: {
   const encodedProof = encodeMmrInclusionProofArgs(params.proof, MAX_VERIFY_MMR_SINGLE_TX_HASHES);
 
   const programId = params.programId ?? getArkheProgramId();
-  const idlIx = getIdlInstruction('verifyMmrInclusion');
+  const idlIx = await getIdlInstruction('verifyMmrInclusion');
   const discriminator = await computeAnchorDiscriminator('global', toSnakeCase(idlIx.name));
   const [checkpointPda, bump] = deriveMmrRootPda(programId);
 
@@ -1151,7 +1188,7 @@ export async function buildSettleRoyaltyWithMmrProofTx(params: {
   const encodedProof = encodeMmrInclusionProofArgs(params.proof, MAX_SETTLE_MMR_SINGLE_TX_HASHES);
 
   const programId = params.programId ?? getArkheProgramId();
-  const idlIx = getIdlInstruction('settleRoyaltyWithMmrProof');
+  const idlIx = await getIdlInstruction('settleRoyaltyWithMmrProof');
   const discriminator = await computeAnchorDiscriminator('global', toSnakeCase(idlIx.name));
   const [checkpointPda] = deriveMmrRootPda(programId);
   const [workPda] = deriveWorkPda(params.recordHash, programId);

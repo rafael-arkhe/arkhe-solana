@@ -124,13 +124,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "arkhe-boot"
-version = "0.1.0"
-dependencies = [
- "thiserror 1.0.69",
-]
-
-[[package]]
 name = "arkhe-bridge-relayer"
 version = "0.1.0"
 dependencies = [

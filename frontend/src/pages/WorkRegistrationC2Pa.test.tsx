@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 
+import { PublicKey } from '@solana/web3.js';
 import { cleanup, createEvent, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { hash as blake3WasmHash } from 'blake3-wasm-rs';
@@ -8,10 +9,42 @@ import { resetBackendCache } from '../gpu/backend';
 import { disposeWebGPUHasher } from '../gpu/hash';
 import WorkRegistrationC2Pa from './WorkRegistrationC2Pa';
 
+const mockSetMode = vi.fn();
+const mockWalletState: {
+  connected: boolean;
+  publicKey: PublicKey | null;
+} = {
+  connected: false,
+  publicKey: null,
+};
+
+const mockWorkspaceState: {
+  mode: 'demo' | 'live';
+  setMode: ReturnType<typeof vi.fn>;
+  works: never[];
+  network: 'devnet';
+  programId: string;
+  executeAnchorTransaction: ReturnType<typeof vi.fn>;
+  registerDemoWork: ReturnType<typeof vi.fn>;
+  getRecordExplorerUrl: ReturnType<typeof vi.fn>;
+} = {
+  mode: 'demo',
+  setMode: mockSetMode,
+  works: [],
+  network: 'devnet',
+  programId: '85bCURXZaXqGuFG6iwAUVnjexm5FwNZwUj9odzUAJwaY',
+  executeAnchorTransaction: vi.fn(),
+  registerDemoWork: vi.fn(() => ({ signature: 'demo-sig' })),
+  getRecordExplorerUrl: vi.fn(() => null),
+};
+
 vi.mock('@solana/wallet-adapter-react', () => ({
-  useWallet: () => ({
-    connected: false,
-    publicKey: null,
+  useWallet: () => mockWalletState,
+}));
+
+vi.mock('@solana/wallet-adapter-react-ui', () => ({
+  useWalletModal: () => ({
+    setVisible: vi.fn(),
   }),
 }));
 
@@ -20,14 +53,7 @@ vi.mock('../components/ActivityFeedPanel', () => ({
 }));
 
 vi.mock('../solana/SolanaWorkspaceContext', () => ({
-  useSolanaWorkspace: () => ({
-    mode: 'demo' as const,
-    works: [],
-    network: 'devnet' as const,
-    executeAnchorTransaction: vi.fn(),
-    registerDemoWork: vi.fn(() => ({ signature: 'demo-sig' })),
-    getRecordExplorerUrl: vi.fn(() => null),
-  }),
+  useSolanaWorkspace: () => mockWorkspaceState,
 }));
 
 function bytesToHex(bytes: Uint8Array): string {
@@ -87,6 +113,10 @@ describe('WorkRegistrationC2Pa BLAKE3 consumer seam', () => {
   beforeEach(() => {
     disposeWebGPUHasher();
     resetBackendCache();
+    mockWorkspaceState.mode = 'demo';
+    mockWalletState.connected = false;
+    mockWalletState.publicKey = null;
+    mockSetMode.mockReset();
   });
 
   afterEach(() => {
@@ -279,5 +309,50 @@ describe('WorkRegistrationC2Pa BLAKE3 consumer seam', () => {
     });
 
     expect(screen.getByText(/Selecionado: obra-teste\.png/i)).toBeTruthy();
+  });
+
+  it('discloses ARKHE-ANCHOR-V1 prerequisite upfront in Live mode, disables submit without issuer, offers Demo Offline CTA, and never advertises SPL Memo v2', async () => {
+    mockWorkspaceState.mode = 'live';
+    mockWalletState.connected = true;
+    mockWalletState.publicKey = new PublicKey(new Uint8Array(32).fill(7));
+
+    const user = userEvent.setup();
+    const { container } = render(<WorkRegistrationC2Pa />);
+
+    // Prerequisite banner is visible upfront before hashing any file or payload
+    const issuerBanner = screen.getByTestId('live-anchor-issuer-banner');
+    expect(issuerBanner.textContent).toContain('ARKHE-ANCHOR-V1');
+    expect(issuerBanner.textContent).toContain('anchor_record');
+
+    // Page copy aligns with anchor_record and does not advertise SPL Memo v2
+    expect(container.textContent).toContain('anchor_record');
+    expect(container.textContent).not.toContain('SPL Memo v2');
+
+    // Submit button is disabled upfront in Live mode without issuer
+    const submitButton = container.querySelector<HTMLButtonElement>('button[type="submit"]');
+    expect(submitButton).not.toBeNull();
+    expect(submitButton?.disabled).toBe(true);
+
+    // Even after hashing a payload and entering a valid URI, submit remains disabled
+    await user.type(
+      screen.getByLabelText(/calcule o resumo diretamente/i),
+      'obra-live-sem-emissor',
+    );
+    await user.click(screen.getByRole('button', { name: /Calcular BLAKE3/i }));
+    await waitFor(() => {
+      expect(screen.getByText(/BLAKE3 calculado/i)).toBeTruthy();
+    });
+    expect(container.textContent).not.toContain('SPL Memo v2');
+    expect(container.textContent).toContain(mockWorkspaceState.programId);
+
+    await user.type(
+      screen.getByLabelText(/URI de Metadados/i),
+      'ipfs://bafybeigdyrzt5sfp7udm7hu76uh7y26nf3efuylqabf3oclgtqy55fbzdi',
+    );
+    expect(submitButton?.disabled).toBe(true);
+
+    // CTA switches workspace to Demo Offline
+    await user.click(screen.getByRole('button', { name: /Alternar para Demo Offline/i }));
+    expect(mockSetMode).toHaveBeenCalledWith('demo');
   });
 });
