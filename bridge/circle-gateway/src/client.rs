@@ -150,29 +150,30 @@ mod tests {
 
     #[tokio::test]
     async fn iris_v2_parses_v2_messages_endpoint() {
-        let app = Router::new().route(
-            "/v2/messages/{source_domain}",
-            get(
-                |Path(source_domain): Path<u32>,
-                 Query(params): Query<HashMap<String, String>>| async move {
-                    assert_eq!(source_domain, 3);
-                    assert_eq!(
-                        params.get("transactionHash").map(String::as_str),
-                        Some("0xdeadbeef")
-                    );
-                    Json::<Value>(json!({
-                        "messages": [
-                            {
-                                "status": "complete",
-                                "messageHash": "0x1111",
-                                "message": "0x01020304",
-                                "attestation": "0xabcdef0123456789"
-                            }
-                        ]
-                    }))
-                },
-            ),
-        );
+        let app =
+            Router::new().route(
+                "/v2/messages/{source_domain}",
+                get(
+                    |Path(source_domain): Path<u32>,
+                     Query(params): Query<HashMap<String, String>>| async move {
+                        assert_eq!(source_domain, 3);
+                        assert_eq!(
+                            params.get("transactionHash").map(String::as_str),
+                            Some("0xdeadbeef")
+                        );
+                        Json::<Value>(json!({
+                            "messages": [
+                                {
+                                    "status": "complete",
+                                    "messageHash": "0x1111",
+                                    "message": "0x01020304",
+                                    "attestation": "0xabcdef0123456789"
+                                }
+                            ]
+                        }))
+                    },
+                ),
+            );
 
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();

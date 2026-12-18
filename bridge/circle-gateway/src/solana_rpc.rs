@@ -35,10 +35,7 @@ pub struct ManagedCctpSolanaConfig {
 }
 
 impl ManagedCctpSolanaConfig {
-    pub fn new(
-        executor_base_url: impl Into<String>,
-        solana_rpc_url: impl Into<String>,
-    ) -> Self {
+    pub fn new(executor_base_url: impl Into<String>, solana_rpc_url: impl Into<String>) -> Self {
         Self {
             executor_base_url: executor_base_url.into(),
             solana_rpc_url: solana_rpc_url.into(),
@@ -225,7 +222,8 @@ impl SolanaSettlementPort for ManagedCctpSolanaPort {
             ));
         }
 
-        self.confirm_signature(&executed.solana_tx_signature).await?;
+        self.confirm_signature(&executed.solana_tx_signature)
+            .await?;
         Ok(executed.solana_tx_signature)
     }
 }

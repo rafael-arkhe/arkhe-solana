@@ -401,7 +401,11 @@ impl CctpRelayer {
     ) -> Result<CctpSettlementReceipt, CctpError> {
         let att = self
             .attestations
-            .fetch_attestation(event.source_domain, &event.source_tx_hash, &event.message_hash)
+            .fetch_attestation(
+                event.source_domain,
+                &event.source_tx_hash,
+                &event.message_hash,
+            )
             .await?;
 
         if att.status != "complete" {

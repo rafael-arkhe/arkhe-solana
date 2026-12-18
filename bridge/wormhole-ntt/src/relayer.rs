@@ -709,10 +709,9 @@ impl SolanaNttPort for ManagedWormholeExecutorPort {
             req = req.bearer_auth(key);
         }
 
-        let resp = req
-            .send()
-            .await
-            .map_err(|e| WormholeNttError::Transport(format!("managed Wormhole executor error: {e}")))?;
+        let resp = req.send().await.map_err(|e| {
+            WormholeNttError::Transport(format!("managed Wormhole executor error: {e}"))
+        })?;
 
         if !resp.status().is_success() {
             let status = resp.status();
@@ -732,7 +731,8 @@ impl SolanaNttPort for ManagedWormholeExecutorPort {
             ));
         }
 
-        self.confirm_signature(&executed.solana_tx_signature).await?;
+        self.confirm_signature(&executed.solana_tx_signature)
+            .await?;
         if let Some(account) = executed
             .ntt_state_account
             .as_deref()

@@ -18,8 +18,6 @@ pub use types::{
     deterministic_ntt_nonce, NttMode, NttRoyaltyPayload, NttSettlementReceipt, NttTransferRequest,
     VerifiedVaa, WormholeChainId, WormholeNttConfig,
 };
-#[cfg(any(test, feature = "test-utils"))]
-pub use vaa::{parse_and_verify_vaa, parse_and_verify_vaa_at, StaticGuardianSetProvider};
 pub use vaa::{
     arkhe_ntt_payload_v1_tag, compute_vaa_digest, decode_arkhe_ntt_payload_v1,
     decode_arkhe_ntt_payload_v1_raw, decode_native_token_transfer, decode_ntt_manager_message,
@@ -33,9 +31,11 @@ pub use vaa::{
     parse_and_verify_vaa_with_guardian_set, parse_and_verify_vaa_with_guardian_set_at, sign_vaa,
     sign_vaa_raw_payload, GuardianAddress, GuardianSet, GuardianSetProvider, NativeTokenTransfer,
     NttManagerMessage, TransceiverMessage, VaaEnvelopeParams, ARKHE_NTT_PAYLOAD_V1_LEN,
-    DEFAULT_NTT_TRIMMED_DECIMALS, DEFAULT_SOLANA_NTT_MANAGER_ADDRESS,
-    NATIVE_TOKEN_TRANSFER_PREFIX, WH_TRANSCEIVER_PAYLOAD_PREFIX,
+    DEFAULT_NTT_TRIMMED_DECIMALS, DEFAULT_SOLANA_NTT_MANAGER_ADDRESS, NATIVE_TOKEN_TRANSFER_PREFIX,
+    WH_TRANSCEIVER_PAYLOAD_PREFIX,
 };
+#[cfg(any(test, feature = "test-utils"))]
+pub use vaa::{parse_and_verify_vaa, parse_and_verify_vaa_at, StaticGuardianSetProvider};
 
 /// Embedded compiled ABI for `arkhe-chain/contracts/bridges/src/wormhole-ntt/ArkheRoyaltyGateway.sol`.
 pub const GATEWAY_ABI_JSON: &str = include_str!("../abi/ArkheRoyaltyGateway.abi");

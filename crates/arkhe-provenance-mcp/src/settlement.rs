@@ -2349,11 +2349,9 @@ impl DurableBridgeSettlementDispatcher {
             (Some(iris_url), Some(executor_url), Some(rpc_url)) => {
                 let iris = CircleIrisClient::new(iris_url)
                     .map_err(|e| SettlementError::InvalidConfig(e.to_string()))?;
-                let solana_port = ManagedCctpSolanaPort::new(ManagedCctpSolanaConfig::new(
-                    executor_url,
-                    rpc_url,
-                ))
-                .map_err(|e| SettlementError::InvalidConfig(e.to_string()))?;
+                let solana_port =
+                    ManagedCctpSolanaPort::new(ManagedCctpSolanaConfig::new(executor_url, rpc_url))
+                        .map_err(|e| SettlementError::InvalidConfig(e.to_string()))?;
                 let nonce_store = PgSettlementNonceStore::new(pool.clone());
                 Some(CctpRelayer::new(
                     Arc::new(iris),
@@ -3565,8 +3563,7 @@ mod tests {
         let rpc_url = format!("{base}/solana-rpc");
 
         let cctp_port = ManagedCctpSolanaPort::new(
-            ManagedCctpSolanaConfig::new(&base, &rpc_url)
-                .with_polling(Duration::from_millis(5), 3),
+            ManagedCctpSolanaConfig::new(&base, &rpc_url).with_polling(Duration::from_millis(5), 3),
         )
         .unwrap();
         let burn_event = CctpBurnEvent {

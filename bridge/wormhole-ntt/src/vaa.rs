@@ -1529,13 +1529,15 @@ mod tests {
 
         // 4. UnknownGuardianSet on initial lookup must trigger refresh_guardian_set and succeed.
         let (keys, _) = test_guardian_keys(4);
-        let addrs: Vec<GuardianAddress> = keys
-            .iter()
-            .map(guardian_address_from_signing_key)
-            .collect();
+        let addrs: Vec<GuardianAddress> =
+            keys.iter().map(guardian_address_from_signing_key).collect();
         let set = GuardianSet::new(9, addrs);
-        let signers: Vec<(u8, &SigningKey)> =
-            keys.iter().take(3).enumerate().map(|(i, k)| (i as u8, k)).collect();
+        let signers: Vec<(u8, &SigningKey)> = keys
+            .iter()
+            .take(3)
+            .enumerate()
+            .map(|(i, k)| (i as u8, k))
+            .collect();
         let mut params = test_params(3);
         params.guardian_set_index = 9;
         let vaa = sign_vaa(&params, &payload, &signers).unwrap();
@@ -1573,21 +1575,14 @@ mod tests {
             set,
             refreshes: std::sync::atomic::AtomicUsize::new(0),
         };
-        let verified = parse_and_verify_vaa_async_at(
-            &vaa,
-            3,
-            &trusted_emitters(),
-            &provider,
-            1_800_000_000,
-        )
-        .await
-        .expect("unknown guardian set should be refreshed and verified");
+        let verified =
+            parse_and_verify_vaa_async_at(&vaa, 3, &trusted_emitters(), &provider, 1_800_000_000)
+                .await
+                .expect("unknown guardian set should be refreshed and verified");
 
         assert_eq!(verified.guardian_set_index, 9);
         assert_eq!(
-            provider
-                .refreshes
-                .load(std::sync::atomic::Ordering::SeqCst),
+            provider.refreshes.load(std::sync::atomic::Ordering::SeqCst),
             1
         );
     }
