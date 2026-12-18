@@ -877,6 +877,13 @@ pub fn parse_and_verify_vaa_with_guardian_set_at(
             }
         })?;
 
+        if signature.normalize_s() != signature {
+            return Err(WormholeNttError::InvalidSignature {
+                guardian_index: guardian_idx,
+                reason: "non-canonical high-s secp256k1 signature".into(),
+            });
+        }
+
         let recovered_key = VerifyingKey::recover_from_prehash(&digest, &signature, recovery_id)
             .map_err(|e| WormholeNttError::InvalidSignature {
                 guardian_index: guardian_idx,
@@ -1317,5 +1324,69 @@ mod tests {
         .unwrap();
         let err = parse_and_verify_vaa(&dup_vaa, 2, &trusted_emitters(), &provider).unwrap_err();
         assert!(matches!(err, WormholeNttError::MalformedVaa(_)));
+    }
+
+    #[test]
+    fn rejects_high_s_malleable_guardian_signature() {
+        // secp256k1 curve order n (big-endian)
+        const SECP256K1_ORDER_N: [u8; 32] = [
+            0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF,
+            0xFF, 0xFE, 0xBA, 0xAE, 0xDC, 0xE6, 0xAF, 0x48, 0xA0, 0x3B, 0xBF, 0xD2, 0x5E, 0x8C,
+            0xD0, 0x36, 0x41, 0x41,
+        ];
+
+        let (keys, provider) = test_guardian_keys(3);
+        let signers: Vec<(u8, &SigningKey)> =
+            keys.iter().enumerate().map(|(i, k)| (i as u8, k)).collect();
+        let params = test_params(3);
+        let payload = test_payload();
+        let valid_vaa = sign_vaa(&params, &payload, &signers).unwrap();
+
+        // Sanity check: unmodified low-s VAA passes verification.
+        parse_and_verify_vaa(&valid_vaa, 2, &trusted_emitters(), &provider)
+            .expect("canonical low-s VAA must verify");
+
+        // Mutate guardian 0 signature from (r, s, v) to malleable complement (r, n - s, v ^ 1).
+        let mut high_s_vaa = valid_vaa.clone();
+        let sig_start = 6 + 1; // version(1) + guardian_set_index(4) + sig_count(1) + guardian_idx(1)
+        let s_slice = &mut high_s_vaa[sig_start + 32..sig_start + 64];
+        let mut borrow = 0u16;
+        for i in (0..32).rev() {
+            let n_byte = u16::from(SECP256K1_ORDER_N[i]);
+            let s_byte = u16::from(s_slice[i]) + borrow;
+            if n_byte >= s_byte {
+                s_slice[i] = (n_byte - s_byte) as u8;
+                borrow = 0;
+            } else {
+                s_slice[i] = (n_byte + 256 - s_byte) as u8;
+                borrow = 1;
+            }
+        }
+        assert_eq!(borrow, 0);
+        high_s_vaa[sig_start + 64] ^= 1;
+
+        // Confirm the mutated signature is a genuine high-s complement that recovers guardian 0.
+        let mutated_sig =
+            Signature::from_slice(&high_s_vaa[sig_start..sig_start + 64]).expect("valid sig");
+        assert_ne!(mutated_sig.normalize_s(), mutated_sig);
+        let recovery_id = RecoveryId::from_byte(high_s_vaa[sig_start + 64]).unwrap();
+        let body = &high_s_vaa[6 + 3 * GUARDIAN_SIGNATURE_LEN..];
+        let digest = compute_vaa_digest(body);
+        let recovered = VerifyingKey::recover_from_prehash(&digest, &mutated_sig, recovery_id)
+            .expect("malleated complement recovers key");
+        assert_eq!(
+            ethereum_address_from_verifying_key(&recovered),
+            ethereum_address_from_verifying_key(keys[0].verifying_key())
+        );
+
+        // Verifier must reject the high-s signature fail-closed with InvalidSignature.
+        let err = parse_and_verify_vaa(&high_s_vaa, 2, &trusted_emitters(), &provider).unwrap_err();
+        assert!(matches!(
+            err,
+            WormholeNttError::InvalidSignature {
+                guardian_index: 0,
+                ..
+            }
+        ));
     }
 }
