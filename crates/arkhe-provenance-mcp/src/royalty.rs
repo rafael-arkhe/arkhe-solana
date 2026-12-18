@@ -2,6 +2,7 @@ use crate::settlement::{
     CrossChainReceipt, NoopSolanaSettlement, OnChainRoyaltyAccount, PgCrossChainReceiptStore,
     RoyaltyReceiptSource, SettlementError, SettlementProtocol, SolanaSettlementPort,
 };
+use futures_util::stream::{self, StreamExt};
 use rmcp::schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -366,23 +367,40 @@ impl RoyaltyStore {
             });
         };
 
-        let reconciled = reconcile_with_settlement_port(db_status, self.settlement.as_ref()).await;
-
-        let mut receipts = Vec::new();
-        if let Some(source) = &self.receipt_source {
-            receipts.extend(source.receipts_for_work(work_id).await);
-            if let Some(uuid) = reconciled.work_uuid {
+        let mut lookup_keys = Vec::with_capacity(3);
+        if self.receipt_source.is_some() {
+            lookup_keys.push(work_id.to_owned());
+            if let Some(uuid) = db_status.work_uuid {
                 let uuid_str = uuid.to_string();
-                if uuid_str != work_id {
-                    receipts.extend(source.receipts_for_work(&uuid_str).await);
+                if !lookup_keys.contains(&uuid_str) {
+                    lookup_keys.push(uuid_str);
                 }
             }
-            if let Some(hash) = &reconciled.blake3_hash {
-                if hash != work_id {
-                    receipts.extend(source.receipts_for_work(hash).await);
+            if let Some(hash) = &db_status.blake3_hash {
+                if !lookup_keys.contains(hash) {
+                    lookup_keys.push(hash.clone());
                 }
             }
         }
+
+        let receipts_fut = async {
+            let Some(source) = self.receipt_source.as_ref() else {
+                return Vec::new();
+            };
+            let mut receipts = Vec::new();
+            let mut stream = stream::iter(lookup_keys)
+                .map(|key| async move { source.receipts_for_work(&key).await })
+                .buffer_unordered(4);
+            while let Some(batch) = stream.next().await {
+                receipts.extend(batch);
+            }
+            receipts
+        };
+
+        let (reconciled, receipts) = tokio::join!(
+            reconcile_with_settlement_port(db_status, self.settlement.as_ref()),
+            receipts_fut,
+        );
 
         Ok(reconcile_cross_chain_receipts(reconciled, receipts))
     }
