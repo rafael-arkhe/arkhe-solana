@@ -217,7 +217,7 @@ export function AppShell({ defaultMobileNavOpen = false }: AppShellProps = {}) {
 
   const slotLabel =
     telemetry.slot !== null
-      ? `#${telemetry.slot.toLocaleString('en-US')}`
+      ? `#${telemetry.slot.toLocaleString('pt-BR')}`
       : telemetry.status === 'error'
         ? 'RPC Indisponível'
         : 'Conectando...';

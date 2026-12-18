@@ -4,17 +4,28 @@ import {
   Banknote,
   Check,
   Copy,
+  Download,
   ExternalLink,
   FileCheck2,
   FolderOpen,
   Layers,
   PlusCircle,
+  RotateCcw,
+  Search,
 } from 'lucide-react';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { ActivityFeedPanel } from '../components/ActivityFeedPanel';
 import { IconActionButton, IconActionLink } from '../components/IconAction';
 import { ConnectWalletBanner, RpcErrorBanner } from '../components/WalletPromptBanner';
 import { WorkspaceLink } from '../components/WorkspaceLink';
+import { useSolanaCopy } from '../i18n/solanaCopy';
+import {
+  filterAndSortWorks,
+  serializeWorksToCsv,
+  serializeWorksToJson,
+  triggerBlobDownload,
+  type WorkSortOrder,
+} from '../solana/catalogExport';
 import { getSolanaExplorerUrl, truncateAddress } from '../solana/config';
 import { useSolanaWorkspace } from '../solana/SolanaWorkspaceContext';
 
@@ -47,41 +58,75 @@ export default function CreatorDashboard() {
     customRpcUrl,
     programId,
   } = useSolanaWorkspace();
+  const { t } = useSolanaCopy();
   const [copiedValue, setCopiedValue] = useState<string | null>(null);
-  const [copyAnnouncement, setCopyAnnouncement] = useState('');
-  const copyTimerRef = useRef<number | null>(null);
+  const [statusAnnouncement, setStatusAnnouncement] = useState('');
+  const [searchQuery, setSearchQuery] = useState('');
+  const [sortOrder, setSortOrder] = useState<WorkSortOrder>('slot-desc');
+  const announcementTimerRef = useRef<number | null>(null);
   const isDemo = mode === 'demo';
+
+  const filteredWorks = useMemo(
+    () => filterAndSortWorks(works, { query: searchQuery, sortOrder }),
+    [works, searchQuery, sortOrder],
+  );
 
   useEffect(() => {
     return () => {
-      if (copyTimerRef.current !== null) {
-        window.clearTimeout(copyTimerRef.current);
+      if (announcementTimerRef.current !== null) {
+        window.clearTimeout(announcementTimerRef.current);
       }
     };
   }, []);
 
+  const announceStatus = (announcement: string, copiedKey: string | null = null) => {
+    if (announcementTimerRef.current !== null) {
+      window.clearTimeout(announcementTimerRef.current);
+    }
+    setCopiedValue(copiedKey);
+    setStatusAnnouncement(announcement);
+    announcementTimerRef.current = window.setTimeout(() => {
+      if (copiedKey !== null) {
+        setCopiedValue((prev) => (prev === copiedKey ? null : prev));
+      }
+      setStatusAnnouncement('');
+      announcementTimerRef.current = null;
+    }, 1800);
+  };
+
   const handleCopy = async (value: string, announcement: string) => {
     try {
       await navigator.clipboard.writeText(value);
-      if (copyTimerRef.current !== null) {
-        window.clearTimeout(copyTimerRef.current);
-      }
-      setCopiedValue(value);
-      setCopyAnnouncement(announcement);
-      copyTimerRef.current = window.setTimeout(() => {
-        setCopiedValue((prev) => (prev === value ? null : prev));
-        setCopyAnnouncement('');
-        copyTimerRef.current = null;
-      }, 1800);
+      announceStatus(announcement, value);
     } catch {
       // Ignore clipboard failures in restricted contexts
     }
   };
 
+  const handleExportCsv = () => {
+    if (filteredWorks.length === 0) return;
+    triggerBlobDownload(
+      serializeWorksToCsv(filteredWorks),
+      'arkhe-obras-solana.csv',
+      'text/csv;charset=utf-8',
+    );
+    announceStatus(t('dashboard.exportCsvSuccess', { count: filteredWorks.length }));
+  };
+
+  const handleExportJson = () => {
+    if (filteredWorks.length === 0) return;
+    triggerBlobDownload(
+      serializeWorksToJson(filteredWorks),
+      'arkhe-obras-solana.json',
+      'application/json;charset=utf-8',
+    );
+    announceStatus(t('dashboard.exportJsonSuccess', { count: filteredWorks.length }));
+  };
+
   return (
     <div className="flex flex-col lg:flex-row gap-5 items-start">
       <div role="status" aria-live="polite" aria-atomic="true" className="sr-only">
-        {copyAnnouncement}
+        {statusAnnouncement}
       </div>
       {/* Left Column (65% width): Obras Ancoradas na Solana */}
       <section className="w-full lg:w-[65%] flex flex-col gap-4 min-w-0">
@@ -184,93 +229,127 @@ export default function CreatorDashboard() {
           </div>
         ) : (
           <div className="flex flex-col gap-3">
-            {works.map((work) => {
-              const shortHash =
-                work.recordHashHex.length > 20
-                  ? `0x${work.recordHashHex.slice(0, 12)}...${work.recordHashHex.slice(-8)}`
-                  : `0x${work.recordHashHex}`;
-              const displayTitle =
-                work.title ||
-                work.metadataUri ||
-                `SPL Memo ${truncateAddress(work.signature, 6, 6)}`;
-
-              return (
-                <article
-                  key={work.signature}
-                  className="bg-surface-container-low border border-outline-variant hover:border-outline rounded-xl p-5 transition-colors duration-150"
+            {/* Search, Sort & Export Toolbar */}
+            <div className="bg-surface-container-low border border-outline-variant rounded-xl p-3.5 flex flex-col sm:flex-row sm:items-center gap-2.5">
+              <div className="relative flex-1 min-w-0">
+                <Search
+                  className="w-4 h-4 text-on-surface-variant absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none"
+                  aria-hidden="true"
+                />
+                <input
+                  type="search"
+                  value={searchQuery}
+                  onChange={(event) => setSearchQuery(event.target.value)}
+                  aria-label={t('dashboard.searchLabel')}
+                  placeholder={t('dashboard.searchPlaceholder')}
+                  className="w-full min-h-8 pl-9 pr-3 py-1.5 rounded-lg bg-surface-container border border-outline-interactive hover:border-outline text-xs text-on-surface placeholder:text-on-surface-variant focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-tertiary focus-visible:ring-offset-2 focus-visible:ring-offset-surface-container-low"
+                />
+              </div>
+              <div className="flex flex-wrap items-center gap-2 shrink-0">
+                <select
+                  value={sortOrder}
+                  onChange={(event) => setSortOrder(event.target.value as WorkSortOrder)}
+                  aria-label={t('dashboard.sortLabel')}
+                  className="min-h-8 px-2.5 py-1.5 rounded-lg bg-surface-container border border-outline-interactive hover:border-outline text-xs text-on-surface focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-tertiary focus-visible:ring-offset-2 focus-visible:ring-offset-surface-container-low"
                 >
-                  <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-4">
-                    <div className="flex items-start gap-3.5 min-w-0 flex-1">
-                      <div className="w-10 h-10 rounded-lg bg-surface-container border border-outline-variant flex items-center justify-center shrink-0 text-tertiary">
-                        <Layers className="w-5 h-5" />
-                      </div>
-                      <div className="space-y-2 min-w-0 flex-1">
-                        <div className="flex flex-wrap items-center gap-2">
-                          <h2 className="font-headline-sm text-base font-semibold text-on-surface truncate max-w-full">
-                            {displayTitle}
-                          </h2>
-                          {work.isDemo && (
-                            <span className="px-2 py-0.5 rounded bg-solana-warning-soft border border-solana-warning-border text-solana-warning font-code-sm text-[11px] shrink-0">
-                              Demo Local
-                            </span>
-                          )}
-                          <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-secondary-fixed/10 border border-secondary-fixed/30 text-secondary-fixed text-xs font-medium shrink-0">
-                            <BadgeCheck className="w-3.5 h-3.5" />
-                            <span>
-                              {work.isDemo ? 'C2PA Verificado' : `SPL Memo · ${work.version}`}
-                            </span>
-                          </span>
+                  <option value="slot-desc">{t('dashboard.sortSlotDesc')}</option>
+                  <option value="slot-asc">{t('dashboard.sortSlotAsc')}</option>
+                  <option value="blockTime-desc">{t('dashboard.sortBlockTimeDesc')}</option>
+                  <option value="blockTime-asc">{t('dashboard.sortBlockTimeAsc')}</option>
+                </select>
+                <button
+                  type="button"
+                  onClick={handleExportCsv}
+                  disabled={filteredWorks.length === 0}
+                  className="min-w-6 min-h-6 px-2.5 py-1.5 rounded-lg bg-surface-container border border-outline-interactive hover:border-outline text-on-surface text-xs font-medium transition-colors duration-150 inline-flex items-center gap-1.5 disabled:opacity-50 disabled:cursor-not-allowed focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-tertiary focus-visible:ring-offset-2 focus-visible:ring-offset-surface-container-low"
+                >
+                  <Download className="w-3.5 h-3.5 text-tertiary" aria-hidden="true" />
+                  <span>{t('dashboard.exportCsv')}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={handleExportJson}
+                  disabled={filteredWorks.length === 0}
+                  className="min-w-6 min-h-6 px-2.5 py-1.5 rounded-lg bg-surface-container border border-outline-interactive hover:border-outline text-on-surface text-xs font-medium transition-colors duration-150 inline-flex items-center gap-1.5 disabled:opacity-50 disabled:cursor-not-allowed focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-tertiary focus-visible:ring-offset-2 focus-visible:ring-offset-surface-container-low"
+                >
+                  <Download className="w-3.5 h-3.5 text-secondary-fixed" aria-hidden="true" />
+                  <span>{t('dashboard.exportJson')}</span>
+                </button>
+              </div>
+            </div>
+
+            {filteredWorks.length === 0 ? (
+              <div className="bg-surface-container-low border border-outline-variant rounded-xl p-8 text-center">
+                <h2 className="font-headline-sm text-base font-semibold text-on-surface">
+                  {t('dashboard.filteredEmptyTitle')}
+                </h2>
+                <p className="text-xs sm:text-sm text-on-surface-variant mt-1.5 max-w-md mx-auto">
+                  {t('dashboard.filteredEmptyDescription')}
+                </p>
+                <button
+                  type="button"
+                  onClick={() => setSearchQuery('')}
+                  className="mt-4 min-w-6 min-h-6 px-3.5 py-2 rounded-lg bg-surface-container border border-outline-interactive hover:border-outline text-on-surface text-xs font-medium transition-colors duration-150 inline-flex items-center gap-1.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-tertiary focus-visible:ring-offset-2 focus-visible:ring-offset-surface-container-low"
+                >
+                  <RotateCcw className="w-3.5 h-3.5" aria-hidden="true" />
+                  <span>{t('dashboard.resetFilters')}</span>
+                </button>
+              </div>
+            ) : (
+              filteredWorks.map((work) => {
+                const shortHash =
+                  work.recordHashHex.length > 20
+                    ? `0x${work.recordHashHex.slice(0, 12)}...${work.recordHashHex.slice(-8)}`
+                    : `0x${work.recordHashHex}`;
+                const displayTitle =
+                  work.title ||
+                  work.metadataUri ||
+                  `SPL Memo ${truncateAddress(work.signature, 6, 6)}`;
+
+                return (
+                  <article
+                    key={work.signature}
+                    className="bg-surface-container-low border border-outline-variant hover:border-outline rounded-xl p-5 transition-colors duration-150"
+                  >
+                    <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-4">
+                      <div className="flex items-start gap-3.5 min-w-0 flex-1">
+                        <div className="w-10 h-10 rounded-lg bg-surface-container border border-outline-variant flex items-center justify-center shrink-0 text-tertiary">
+                          <Layers className="w-5 h-5" />
                         </div>
-                        <div className="flex flex-wrap items-center gap-y-1.5 gap-x-4 text-xs">
-                          <div className="flex items-center gap-1.5 min-w-0">
-                            <span className="text-on-surface-variant font-medium">BLAKE3:</span>
-                            <code className="font-code-sm tabular-nums text-tertiary">
-                              {shortHash}
-                            </code>
-                            <IconActionButton
-                              onClick={() =>
-                                void handleCopy(
-                                  work.recordHashHex,
-                                  `Hash BLAKE3 de ${displayTitle} copiado para a área de transferência.`,
-                                )
-                              }
-                              aria-label="Copiar hash BLAKE3"
-                              title="Copiar hash BLAKE3"
-                            >
-                              {copiedValue === work.recordHashHex ? (
-                                <Check
-                                  className="w-3.5 h-3.5 text-secondary-fixed"
-                                  aria-hidden="true"
-                                />
-                              ) : (
-                                <Copy className="w-3.5 h-3.5" aria-hidden="true" />
-                              )}
-                            </IconActionButton>
-                          </div>
-                          {work.isDemo && work.royaltyPercent !== undefined ? (
-                            <div className="font-code-sm text-xs text-on-surface-variant">
-                              Royalty:{' '}
-                              <span className="text-on-surface">
-                                {work.royaltyPercent.toFixed(1)}%
+                        <div className="space-y-2 min-w-0 flex-1">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <h2 className="font-headline-sm text-base font-semibold text-on-surface truncate max-w-full">
+                              {displayTitle}
+                            </h2>
+                            {work.isDemo && (
+                              <span className="px-2 py-0.5 rounded bg-solana-warning-soft border border-solana-warning-border text-solana-warning font-code-sm text-[11px] shrink-0">
+                                Demo Local
                               </span>
-                            </div>
-                          ) : (
+                            )}
+                            <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-secondary-fixed/10 border border-secondary-fixed/30 text-secondary-fixed text-xs font-medium shrink-0">
+                              <BadgeCheck className="w-3.5 h-3.5" />
+                              <span>
+                                {work.isDemo ? 'C2PA Verificado' : `SPL Memo · ${work.version}`}
+                              </span>
+                            </span>
+                          </div>
+                          <div className="flex flex-wrap items-center gap-y-1.5 gap-x-4 text-xs">
                             <div className="flex items-center gap-1.5 min-w-0">
-                              <span className="text-on-surface-variant font-medium">Tx:</span>
-                              <code className="font-code-sm tabular-nums text-on-surface">
-                                {truncateAddress(work.signature, 10, 8)}
+                              <span className="text-on-surface-variant font-medium">BLAKE3:</span>
+                              <code className="font-code-sm tabular-nums text-tertiary">
+                                {shortHash}
                               </code>
                               <IconActionButton
                                 onClick={() =>
                                   void handleCopy(
-                                    work.signature,
-                                    `Assinatura da transação de ${displayTitle} copiada para a área de transferência.`,
+                                    work.recordHashHex,
+                                    `Hash BLAKE3 de ${displayTitle} copiado para a área de transferência.`,
                                   )
                                 }
-                                aria-label="Copiar assinatura da transação"
-                                title="Copiar assinatura da transação"
+                                aria-label="Copiar hash BLAKE3"
+                                title="Copiar hash BLAKE3"
                               >
-                                {copiedValue === work.signature ? (
+                                {copiedValue === work.recordHashHex ? (
                                   <Check
                                     className="w-3.5 h-3.5 text-secondary-fixed"
                                     aria-hidden="true"
@@ -279,37 +358,71 @@ export default function CreatorDashboard() {
                                   <Copy className="w-3.5 h-3.5" aria-hidden="true" />
                                 )}
                               </IconActionButton>
-                              <IconActionLink
-                                href={getSolanaExplorerUrl(
-                                  'tx',
-                                  work.signature,
-                                  network,
-                                  customRpcUrl,
-                                )}
-                                external
-                                className="hover:text-tertiary"
-                                aria-label="Abrir transação no Solana Explorer"
-                                title="Abrir transação no Solana Explorer"
-                              >
-                                <ExternalLink className="w-3.5 h-3.5" aria-hidden="true" />
-                              </IconActionLink>
                             </div>
-                          )}
+                            {work.isDemo && work.royaltyPercent !== undefined ? (
+                              <div className="font-code-sm text-xs text-on-surface-variant">
+                                Royalty:{' '}
+                                <span className="text-on-surface">
+                                  {work.royaltyPercent.toFixed(1)}%
+                                </span>
+                              </div>
+                            ) : (
+                              <div className="flex items-center gap-1.5 min-w-0">
+                                <span className="text-on-surface-variant font-medium">Tx:</span>
+                                <code className="font-code-sm tabular-nums text-on-surface">
+                                  {truncateAddress(work.signature, 10, 8)}
+                                </code>
+                                <IconActionButton
+                                  onClick={() =>
+                                    void handleCopy(
+                                      work.signature,
+                                      `Assinatura da transação de ${displayTitle} copiada para a área de transferência.`,
+                                    )
+                                  }
+                                  aria-label="Copiar assinatura da transação"
+                                  title="Copiar assinatura da transação"
+                                >
+                                  {copiedValue === work.signature ? (
+                                    <Check
+                                      className="w-3.5 h-3.5 text-secondary-fixed"
+                                      aria-hidden="true"
+                                    />
+                                  ) : (
+                                    <Copy className="w-3.5 h-3.5" aria-hidden="true" />
+                                  )}
+                                </IconActionButton>
+                                <IconActionLink
+                                  href={getSolanaExplorerUrl(
+                                    'tx',
+                                    work.signature,
+                                    network,
+                                    customRpcUrl,
+                                  )}
+                                  external
+                                  className="hover:text-tertiary"
+                                  aria-label="Abrir transação no Solana Explorer"
+                                  title="Abrir transação no Solana Explorer"
+                                >
+                                  <ExternalLink className="w-3.5 h-3.5" aria-hidden="true" />
+                                </IconActionLink>
+                              </div>
+                            )}
+                          </div>
                         </div>
                       </div>
-                    </div>
 
-                    <WorkspaceLink
-                      to={`/wormgraph?sig=${encodeURIComponent(work.signature)}`}
-                      className="shrink-0 px-3 py-1.5 rounded-lg bg-surface-container border border-outline-interactive hover:border-tertiary text-on-surface hover:text-tertiary text-xs font-medium transition-colors duration-150 inline-flex items-center gap-1.5 self-start whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-tertiary focus-visible:ring-offset-2 focus-visible:ring-offset-surface-container-low"
-                    >
-                      <FileCheck2 className="w-4 h-4" />
-                      <span>Verificar Inclusão</span>
-                    </WorkspaceLink>
-                  </div>
-                </article>
-              );
-            })}
+                      <WorkspaceLink
+                        to={`/wormgraph?sig=${encodeURIComponent(work.signature)}`}
+                        className="shrink-0 px-3 py-1.5 rounded-lg bg-surface-container border border-outline-interactive hover:border-tertiary text-on-surface hover:text-tertiary text-xs font-medium transition-colors duration-150 inline-flex items-center gap-1.5 self-start whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-tertiary focus-visible:ring-offset-2 focus-visible:ring-offset-surface-container-low"
+                      >
+                        <FileCheck2 className="w-4 h-4" />
+                        <span>Verificar Inclusão</span>
+                      </WorkspaceLink>
+                    </div>
+                  </article>
+                );
+              })
+            )}
           </div>
         )}
       </section>
