@@ -122,6 +122,17 @@ class RepoHygieneTests(unittest.TestCase):
             self.assertEqual(res["orphaned_manifests"], ["bridge/orphan/Cargo.toml"])
             self.assertEqual(hygiene.main(["--root", str(root)]), 1)
 
+    def test_rejects_forbidden_arkhe_t0_directory(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            _init_git_repo(root)
+            _track(root, "arkhe-t0/README.md", "# ArkheOS T0\n")
+            _track(root, "arkhe/report.json", '{"status": "ok"}\n')
+
+            res = hygiene.check_repo(root)
+            self.assertEqual(res["dir_offending"], ["arkhe-t0/README.md"])
+            self.assertEqual(hygiene.main(["--root", str(root)]), 1)
+
     def test_real_repository_passes(self) -> None:
         rc = hygiene.main(["--root", str(hygiene.ROOT)])
         self.assertEqual(rc, 0)

@@ -1,5 +1,6 @@
 import crypto from 'node:crypto';
 import * as anchor from '@coral-xyz/anchor';
+import { blake3 } from '@noble/hashes/blake3';
 import {
   Ed25519Program,
   Keypair,
@@ -13,7 +14,16 @@ import { expect } from 'chai';
 
 const BPF_LOADER_UPGRADEABLE_ID = new PublicKey('BPFLoaderUpgradeab1e11111111111111111111111');
 const ROYALTY_VOUCHER_DOMAIN = Buffer.from('ARKHE-ROYALTY-V1', 'utf8');
+const ROYALTY_MMR_VOUCHER_DOMAIN = Buffer.from('ARKHE-ROY-MMR-V1', 'utf8');
 const ED25519_PKCS8_PREFIX = Buffer.from('302e020100300506032b657004220420', 'hex');
+
+function mmrLeafHash(leaf: Buffer): Buffer {
+  return Buffer.from(blake3(Buffer.concat([Buffer.from([0x00]), leaf])));
+}
+
+function mmrNodeHash(left: Buffer, right: Buffer): Buffer {
+  return Buffer.from(blake3(Buffer.concat([Buffer.from([0x01]), left, right])));
+}
 
 function encodeU64LE(value: bigint): Buffer {
   const buf = Buffer.alloc(8);
@@ -22,6 +32,7 @@ function encodeU64LE(value: bigint): Buffer {
 }
 
 function buildSettlementVoucherMessage(params: {
+  domain?: Buffer;
   programId: PublicKey;
   recordHash: Buffer;
   recipient: PublicKey;
@@ -30,7 +41,7 @@ function buildSettlementVoucherMessage(params: {
   expirySlot: bigint;
 }): Buffer {
   return Buffer.concat([
-    ROYALTY_VOUCHER_DOMAIN,
+    params.domain ?? ROYALTY_VOUCHER_DOMAIN,
     params.programId.toBuffer(),
     params.recordHash,
     params.recipient.toBuffer(),
@@ -82,6 +93,7 @@ describe('arkhe_verify checkpoint authority and signed settlement vouchers', () 
         updatedAtSlot: BN;
         bump: number;
         pendingAuthority: PublicKey;
+        slhDsaRootCommitment: number[];
       }>;
     };
     work: {
@@ -298,7 +310,7 @@ describe('arkhe_verify checkpoint authority and signed settlement vouchers', () 
 
     const recordHash = Buffer.alloc(32, 0xaa);
     const [workPda] = PublicKey.findProgramAddressSync(
-      [Buffer.from('work'), recordHash],
+      [Buffer.from('work'), creator.publicKey.toBuffer(), recordHash],
       program.programId,
     );
     const metadataUri = 'ipfs://bafybeigdyrzt5sfp7udm7hu76uh7y26nf3efuylqabf3oclgtqy55fbzdi';
@@ -306,7 +318,7 @@ describe('arkhe_verify checkpoint authority and signed settlement vouchers', () 
     // Rejects all-zero record_hash
     const zeroHash = Buffer.alloc(32, 0);
     const [zeroWorkPda] = PublicKey.findProgramAddressSync(
-      [Buffer.from('work'), zeroHash],
+      [Buffer.from('work'), creator.publicKey.toBuffer(), zeroHash],
       program.programId,
     );
     await expectRejection(
@@ -354,19 +366,19 @@ describe('arkhe_verify checkpoint authority and signed settlement vouchers', () 
     expect(Array.from(work.recordHash)).to.deep.equal(Array.from(recordHash));
     expect(work.metadataUri).to.equal(metadataUri);
 
-    // Rejects duplicate anchoring of the same record_hash
+    // Rejects duplicate anchoring of the same (authority, record_hash)
     await expectRejection(
       () =>
         program.methods
           .anchorRecord(Array.from(recordHash), metadataUri)
           .accounts({
             work: workPda,
-            authority: attacker.publicKey,
+            authority: creator.publicKey,
             systemProgram: SystemProgram.programId,
           })
-          .signers([attacker])
+          .signers([creator])
           .rpc(),
-      'duplicate anchorRecord for same record_hash',
+      'duplicate anchorRecord for same authority and record_hash',
     );
   });
 
@@ -379,8 +391,11 @@ describe('arkhe_verify checkpoint authority and signed settlement vouchers', () 
     const currentSlot = BigInt(await provider.connection.getSlot('confirmed'));
     const validExpirySlot = currentSlot + 500n;
 
-    const deriveWorkPda = (hash: Buffer): PublicKey =>
-      PublicKey.findProgramAddressSync([Buffer.from('work'), hash], program.programId)[0];
+    const deriveWorkPda = (authority: PublicKey, hash: Buffer): PublicKey =>
+      PublicKey.findProgramAddressSync(
+        [Buffer.from('work'), authority.toBuffer(), hash],
+        program.programId,
+      )[0];
 
     const deriveReceiptPda = (settlementId: Buffer): PublicKey =>
       PublicKey.findProgramAddressSync(
@@ -388,7 +403,7 @@ describe('arkhe_verify checkpoint authority and signed settlement vouchers', () 
         program.programId,
       )[0];
 
-    const workPda = deriveWorkPda(recordHash);
+    const workPda = deriveWorkPda(creator.publicKey, recordHash);
 
     // 0. Unanchored work is rejected even with a valid Ed25519 voucher
     const unanchoredSettlementId = Buffer.alloc(32, 0x05);
@@ -690,5 +705,251 @@ describe('arkhe_verify checkpoint authority and signed settlement vouchers', () 
           .rpc(),
       'replay of duplicate settlement_id',
     );
+  });
+
+  it('rejects MMR voucher replayed into settle_royalty and direct voucher replayed into settle_royalty_with_mmr_proof', async () => {
+    const creator = Keypair.generate();
+    await airdrop(provider, creator.publicKey);
+    const recipient = creator.publicKey;
+    const recordHash = Buffer.alloc(32, 0xc1);
+    const siblingRawLeaf = Buffer.alloc(32, 0xc2);
+    const amountLamports = 50_000_000n;
+    const currentSlot = BigInt(await provider.connection.getSlot('confirmed'));
+    const validExpirySlot = currentSlot + 500n;
+
+    const [workPda] = PublicKey.findProgramAddressSync(
+      [Buffer.from('work'), creator.publicKey.toBuffer(), recordHash],
+      program.programId,
+    );
+    const deriveReceiptPda = (settlementId: Buffer): PublicKey =>
+      PublicKey.findProgramAddressSync(
+        [Buffer.from('receipt'), settlementId],
+        program.programId,
+      )[0];
+
+    await program.methods
+      .anchorRecord(Array.from(recordHash), 'ipfs://bafybeigarkhemmrvoucher')
+      .accounts({
+        work: workPda,
+        authority: creator.publicKey,
+        systemProgram: SystemProgram.programId,
+      })
+      .signers([creator])
+      .rpc();
+
+    // Post a valid 2-leaf AKG-MMR-v2 root containing `recordHash` at index 0
+    const leaf0 = mmrLeafHash(recordHash);
+    const leaf1 = mmrLeafHash(siblingRawLeaf);
+    const mmrRoot = mmrNodeHash(leaf0, leaf1);
+    const currentCheckpoint = await accounts.mmrRootCheckpoint.fetch(checkpointPda);
+    const totalLeaves = Math.max(2, currentCheckpoint.leafCount.toNumber());
+    expect(totalLeaves).to.equal(2);
+
+    await program.methods
+      .postMmrRoot(Array.from(mmrRoot), new BN(2))
+      .accounts({
+        checkpoint: checkpointPda,
+        authority: rotatedAuthority.publicKey,
+      })
+      .signers([rotatedAuthority])
+      .rpc();
+
+    const validProof = {
+      leafIndex: new BN(0),
+      totalLeaves: new BN(2),
+      siblings: [Array.from(leaf1)],
+      leftPeaks: [],
+      rightPeaks: [],
+    };
+
+    // 1. MMR voucher (ARKHE-ROY-MMR-V1) MUST be rejected if replayed into settle_royalty
+    const mmrSettlementId = Buffer.alloc(32, 0x61);
+    const mmrVoucherMsg = buildSettlementVoucherMessage({
+      domain: ROYALTY_MMR_VOUCHER_DOMAIN,
+      programId: program.programId,
+      recordHash,
+      recipient,
+      amount: amountLamports,
+      settlementId: mmrSettlementId,
+      expirySlot: validExpirySlot,
+    });
+    const mmrVoucherIx = Ed25519Program.createInstructionWithPublicKey({
+      publicKey: rotatedAuthority.publicKey.toBytes(),
+      message: mmrVoucherMsg,
+      signature: signEd25519(rotatedAuthority, mmrVoucherMsg),
+    });
+
+    await expectRejection(
+      () =>
+        program.methods
+          .settleRoyalty(
+            Array.from(recordHash),
+            new BN(amountLamports.toString()),
+            Array.from(mmrSettlementId),
+            new BN(validExpirySlot.toString()),
+          )
+          .accounts({
+            checkpoint: checkpointPda,
+            work: workPda,
+            receipt: deriveReceiptPda(mmrSettlementId),
+            payer: provider.wallet.publicKey,
+            recipient,
+            instructionsSysvar: SYSVAR_INSTRUCTIONS_PUBKEY,
+            systemProgram: SystemProgram.programId,
+          })
+          .preInstructions([mmrVoucherIx])
+          .rpc(),
+      'MMR voucher replayed into settle_royalty',
+    );
+
+    // 2. Direct voucher (ARKHE-ROYALTY-V1) MUST be rejected if replayed into settle_royalty_with_mmr_proof
+    const directSettlementId = Buffer.alloc(32, 0x62);
+    const directVoucherMsg = buildSettlementVoucherMessage({
+      domain: ROYALTY_VOUCHER_DOMAIN,
+      programId: program.programId,
+      recordHash,
+      recipient,
+      amount: amountLamports,
+      settlementId: directSettlementId,
+      expirySlot: validExpirySlot,
+    });
+    const directVoucherIx = Ed25519Program.createInstructionWithPublicKey({
+      publicKey: rotatedAuthority.publicKey.toBytes(),
+      message: directVoucherMsg,
+      signature: signEd25519(rotatedAuthority, directVoucherMsg),
+    });
+
+    await expectRejection(
+      () =>
+        program.methods
+          .settleRoyaltyWithMmrProof(
+            Array.from(recordHash),
+            new BN(amountLamports.toString()),
+            Array.from(directSettlementId),
+            new BN(validExpirySlot.toString()),
+            validProof,
+          )
+          .accounts({
+            checkpoint: checkpointPda,
+            work: workPda,
+            receipt: deriveReceiptPda(directSettlementId),
+            payer: provider.wallet.publicKey,
+            recipient,
+            instructionsSysvar: SYSVAR_INSTRUCTIONS_PUBKEY,
+            systemProgram: SystemProgram.programId,
+          })
+          .preInstructions([directVoucherIx])
+          .rpc(),
+      'direct voucher replayed into settle_royalty_with_mmr_proof',
+    );
+
+    // 3. Matching MMR voucher (ARKHE-ROY-MMR-V1) succeeds in settle_royalty_with_mmr_proof
+    await program.methods
+      .settleRoyaltyWithMmrProof(
+        Array.from(recordHash),
+        new BN(amountLamports.toString()),
+        Array.from(mmrSettlementId),
+        new BN(validExpirySlot.toString()),
+        validProof,
+      )
+      .accounts({
+        checkpoint: checkpointPda,
+        work: workPda,
+        receipt: deriveReceiptPda(mmrSettlementId),
+        payer: provider.wallet.publicKey,
+        recipient,
+        instructionsSysvar: SYSVAR_INSTRUCTIONS_PUBKEY,
+        systemProgram: SystemProgram.programId,
+      })
+      .preInstructions([mmrVoucherIx])
+      .rpc();
+  });
+
+  it('prevents mempool front-running by isolating Work PDA per authority', async () => {
+    const creator = Keypair.generate();
+    await airdrop(provider, creator.publicKey);
+    const recordHash = Buffer.alloc(32, 0xd4);
+    const amountLamports = 25_000_000n;
+    const currentSlot = BigInt(await provider.connection.getSlot('confirmed'));
+    const validExpirySlot = currentSlot + 500n;
+
+    const [attackerWorkPda] = PublicKey.findProgramAddressSync(
+      [Buffer.from('work'), attacker.publicKey.toBuffer(), recordHash],
+      program.programId,
+    );
+    const [creatorWorkPda] = PublicKey.findProgramAddressSync(
+      [Buffer.from('work'), creator.publicKey.toBuffer(), recordHash],
+      program.programId,
+    );
+    expect(attackerWorkPda.toBase58()).to.not.equal(creatorWorkPda.toBase58());
+
+    // Attacker observes mempool and front-runs anchor_record with the same recordHash
+    await program.methods
+      .anchorRecord(Array.from(recordHash), 'ipfs://bafybeigattackerfrontrun')
+      .accounts({
+        work: attackerWorkPda,
+        authority: attacker.publicKey,
+        systemProgram: SystemProgram.programId,
+      })
+      .signers([attacker])
+      .rpc();
+
+    // Legitimate creator is NOT blocked and anchors their own isolated Work PDA
+    await program.methods
+      .anchorRecord(Array.from(recordHash), 'ipfs://bafybeigcreatorlegitimate')
+      .accounts({
+        work: creatorWorkPda,
+        authority: creator.publicKey,
+        systemProgram: SystemProgram.programId,
+      })
+      .signers([creator])
+      .rpc();
+
+    const creatorWork = await accounts.work.fetch(creatorWorkPda);
+    expect(creatorWork.authority.toBase58()).to.equal(creator.publicKey.toBase58());
+
+    // Voucher issued for recipient == creator settles to creator without being hijacked by attacker
+    const settlementId = Buffer.alloc(32, 0xd5);
+    const [receiptPda] = PublicKey.findProgramAddressSync(
+      [Buffer.from('receipt'), settlementId],
+      program.programId,
+    );
+    const creatorVoucherMsg = buildSettlementVoucherMessage({
+      domain: ROYALTY_VOUCHER_DOMAIN,
+      programId: program.programId,
+      recordHash,
+      recipient: creator.publicKey,
+      amount: amountLamports,
+      settlementId,
+      expirySlot: validExpirySlot,
+    });
+    const creatorVoucherIx = Ed25519Program.createInstructionWithPublicKey({
+      publicKey: rotatedAuthority.publicKey.toBytes(),
+      message: creatorVoucherMsg,
+      signature: signEd25519(rotatedAuthority, creatorVoucherMsg),
+    });
+
+    const beforeBalance = await provider.connection.getBalance(creator.publicKey, 'confirmed');
+    await program.methods
+      .settleRoyalty(
+        Array.from(recordHash),
+        new BN(amountLamports.toString()),
+        Array.from(settlementId),
+        new BN(validExpirySlot.toString()),
+      )
+      .accounts({
+        checkpoint: checkpointPda,
+        work: creatorWorkPda,
+        receipt: receiptPda,
+        payer: provider.wallet.publicKey,
+        recipient: creator.publicKey,
+        instructionsSysvar: SYSVAR_INSTRUCTIONS_PUBKEY,
+        systemProgram: SystemProgram.programId,
+      })
+      .preInstructions([creatorVoucherIx])
+      .rpc();
+
+    const afterBalance = await provider.connection.getBalance(creator.publicKey, 'confirmed');
+    expect(afterBalance - beforeBalance).to.equal(Number(amountLamports));
   });
 });
