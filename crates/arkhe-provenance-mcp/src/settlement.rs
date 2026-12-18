@@ -24,8 +24,8 @@ use std::time::Duration;
 use thiserror::Error;
 use uuid::Uuid;
 use wormhole_ntt::{
-    NttMode, NttSettlementReceipt, SolanaNttPort, StaticGuardianSetProvider, VaaReplayStore,
-    VerifiedVaa, WormholeNttError, WormholeNttRelayer,
+    GuardianSetProvider, NttMode, NttSettlementReceipt, SolanaNttPort, StaticGuardianSetProvider,
+    VaaReplayStore, VerifiedVaa, WormholeNttError, WormholeNttRelayer,
 };
 use zeroize::Zeroize;
 
@@ -2352,11 +2352,46 @@ impl SolanaNttPort for RpcWormholeSolanaPort {
 }
 
 /// Configuration for live bridge relayers. Unconfigured protocols fail closed.
-#[derive(Debug, Clone, Default)]
+#[derive(Clone, Default)]
 pub struct BridgeRelayerConfig {
     pub circle_iris_base_url: Option<String>,
+    pub circle_executor_base_url: Option<String>,
+    pub solana_rpc_url: Option<String>,
+    pub wormhole_executor_base_url: Option<String>,
+    pub wormhole_ntt_manager_program_id: Option<String>,
     pub wormhole_trusted_emitters: HashMap<u16, String>,
     pub wormhole_min_guardian_quorum: Option<usize>,
+    pub wormhole_guardian_set_provider: Option<Arc<dyn GuardianSetProvider>>,
+}
+
+impl std::fmt::Debug for BridgeRelayerConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("BridgeRelayerConfig")
+            .field("circle_iris_base_url", &self.circle_iris_base_url)
+            .field("circle_executor_base_url", &self.circle_executor_base_url)
+            .field("solana_rpc_url", &self.solana_rpc_url)
+            .field(
+                "wormhole_executor_base_url",
+                &self.wormhole_executor_base_url,
+            )
+            .field(
+                "wormhole_ntt_manager_program_id",
+                &self.wormhole_ntt_manager_program_id,
+            )
+            .field(
+                "wormhole_trusted_emitters_count",
+                &self.wormhole_trusted_emitters.len(),
+            )
+            .field(
+                "wormhole_min_guardian_quorum",
+                &self.wormhole_min_guardian_quorum,
+            )
+            .field(
+                "wormhole_guardian_set_provider_configured",
+                &self.wormhole_guardian_set_provider.is_some(),
+            )
+            .finish()
+    }
 }
 
 /// Durable PostgreSQL + Solana RPC dispatcher wiring live `CctpRelayer` and `WormholeNttRelayer`.

@@ -3,10 +3,15 @@ use crate::types::CircleAttestation;
 use async_trait::async_trait;
 use reqwest::Client;
 
-/// Port for fetching Circle Iris attestations by CCTP message hash.
+/// Port for fetching Circle Iris V2 attestations by `(source_domain, source_tx_hash, message_hash)`.
 #[async_trait]
 pub trait AttestationProvider: Send + Sync {
-    async fn fetch_attestation(&self, message_hash: &str) -> Result<CircleAttestation, CctpError>;
+    async fn fetch_attestation(
+        &self,
+        source_domain: u32,
+        source_tx_hash: &str,
+        message_hash: &str,
+    ) -> Result<CircleAttestation, CctpError>;
 }
 
 /// HTTP client for Circle Iris API (`GET /v1/attestations/{messageHash}`).
@@ -33,7 +38,12 @@ impl CircleIrisClient {
 
 #[async_trait]
 impl AttestationProvider for CircleIrisClient {
-    async fn fetch_attestation(&self, message_hash: &str) -> Result<CircleAttestation, CctpError> {
+    async fn fetch_attestation(
+        &self,
+        _source_domain: u32,
+        _source_tx_hash: &str,
+        message_hash: &str,
+    ) -> Result<CircleAttestation, CctpError> {
         let normalized = if message_hash.starts_with("0x") {
             message_hash.to_owned()
         } else {
