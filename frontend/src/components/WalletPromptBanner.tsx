@@ -51,9 +51,11 @@ export function ConnectWalletBanner({ actionLabel }: ConnectWalletBannerProps) {
   );
 }
 
-interface RpcErrorBannerProps {
+export interface RpcErrorBannerProps {
   message: string;
   onRetry: () => void;
+  onUseCustomRpc?: () => void;
+  onExploreDemo?: () => void;
 }
 
 export function RpcErrorBanner({ message, onRetry }: RpcErrorBannerProps) {

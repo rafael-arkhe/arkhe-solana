@@ -1,6 +1,6 @@
 import { PublicKey } from '@solana/web3.js';
 
-export type SolanaNetworkId = 'devnet' | 'localnet';
+export type SolanaNetworkId = 'devnet' | 'localnet' | 'custom';
 
 export interface NetworkOption {
   id: SolanaNetworkId;
@@ -8,7 +8,18 @@ export interface NetworkOption {
   shortLabel: string;
   endpoint: string;
   explorerClusterParam: string;
+  isCustom?: boolean;
 }
+
+export interface CustomRpcValidationResult {
+  valid: boolean;
+  normalizedUrl?: string;
+  error?: string;
+}
+
+export const SOLANA_FAUCET_URL = 'https://faucet.solana.com/';
+export const SOLANA_NETWORK_STORAGE_KEY = 'arkhe.solana.network';
+export const SOLANA_CUSTOM_RPC_STORAGE_KEY = 'arkhe.solana.customRpcUrl';
 
 const DEFAULT_DEVNET_RPC = 'https://api.devnet.solana.com';
 const DEFAULT_LOCALNET_RPC = 'http://127.0.0.1:8899';
@@ -29,7 +40,15 @@ export function getConfiguredDevnetRpc(): string {
   return fromEnv && fromEnv.length > 0 ? fromEnv : DEFAULT_DEVNET_RPC;
 }
 
-export function getNetworkOptions(): Record<SolanaNetworkId, NetworkOption> {
+export function validateCustomRpcUrl(_rawUrl: string): CustomRpcValidationResult {
+  return {
+    valid: false,
+    error: 'Validação de RPC personalizado ainda não inicializada.',
+  };
+}
+
+export function getNetworkOptions(customRpcUrl?: string): Record<SolanaNetworkId, NetworkOption> {
+  const resolvedCustom = customRpcUrl?.trim() || getConfiguredDevnetRpc();
   return {
     devnet: {
       id: 'devnet',
@@ -44,6 +63,14 @@ export function getNetworkOptions(): Record<SolanaNetworkId, NetworkOption> {
       shortLabel: 'Localnet',
       endpoint: DEFAULT_LOCALNET_RPC,
       explorerClusterParam: '?cluster=custom&customUrl=http%3A%2F%2F127.0.0.1%3A8899',
+    },
+    custom: {
+      id: 'custom',
+      label: 'RPC Personalizado',
+      shortLabel: 'RPC Custom',
+      endpoint: resolvedCustom,
+      explorerClusterParam: `?cluster=custom&customUrl=${encodeURIComponent(resolvedCustom)}`,
+      isCustom: true,
     },
   };
 }
@@ -61,8 +88,9 @@ export function getSolanaExplorerUrl(
   kind: 'tx' | 'address',
   value: string,
   network: SolanaNetworkId,
+  customRpcUrl?: string,
 ): string {
-  const options = getNetworkOptions();
+  const options = getNetworkOptions(customRpcUrl);
   const suffix = options[network].explorerClusterParam;
   return `https://explorer.solana.com/${kind}/${value}${suffix}`;
 }

@@ -25,10 +25,12 @@ import {
   type MmrRootCheckpointAccount,
 } from '../anchor/client';
 import {
+  type CustomRpcValidationResult,
   getArkheProgramId,
   getNetworkOptions,
   type NetworkOption,
   type SolanaNetworkId,
+  validateCustomRpcUrl,
 } from './config';
 import {
   appendDemoRoyaltyActivity,
@@ -74,6 +76,12 @@ export interface RpcTelemetry {
   error: string | null;
 }
 
+export interface AirdropStatus {
+  state: 'idle' | 'requesting' | 'success' | 'error';
+  message: string | null;
+  signature: string | null;
+}
+
 export interface SolanaWorkspaceContextValue {
   mode: WorkspaceMode;
   setMode: (mode: WorkspaceMode) => void;
@@ -95,10 +103,17 @@ export interface SolanaWorkspaceContextValue {
   network: SolanaNetworkId;
   networkOption: NetworkOption;
   setNetwork: (network: SolanaNetworkId) => void;
+  customRpcUrl: string;
+  setCustomRpcUrl: (url: string) => CustomRpcValidationResult;
+  isCustomRpcEditorOpen: boolean;
+  openCustomRpcEditor: () => void;
+  closeCustomRpcEditor: () => void;
   programId: string;
   telemetry: RpcTelemetry;
   refreshTelemetry: () => Promise<void>;
   balanceSol: number | null;
+  airdropStatus: AirdropStatus;
+  requestDevnetAirdrop: () => Promise<{ signature: string } | null>;
   works: WorkspaceWorkRecord[];
   isLoadingWorks: boolean;
   worksError: string | null;
@@ -119,9 +134,11 @@ export interface SolanaWorkspaceContextValue {
 
 const SolanaWorkspaceContext = createContext<SolanaWorkspaceContextValue | null>(null);
 
-interface SolanaWorkspaceProviderProps {
+export interface SolanaWorkspaceProviderProps {
   network: SolanaNetworkId;
   setNetwork: (network: SolanaNetworkId) => void;
+  customRpcUrl?: string;
+  setCustomRpcUrl?: (url: string) => CustomRpcValidationResult;
   children: ReactNode;
 }
 
@@ -138,15 +155,38 @@ const PAUSED_TELEMETRY: RpcTelemetry = {
   error: null,
 };
 
+const IDLE_AIRDROP_STATUS: AirdropStatus = {
+  state: 'idle',
+  message: null,
+  signature: null,
+};
+
 function SolanaWorkspaceProviderInner({
   network,
   setNetwork,
+  customRpcUrl = '',
+  setCustomRpcUrl: setCustomRpcUrlProp,
   children,
   routerLocation,
   routerNavigate,
 }: SolanaWorkspaceProviderInnerProps) {
   const { connection } = useConnection();
   const { publicKey, sendTransaction } = useWallet();
+  const setCustomRpcUrl = useCallback(
+    (url: string): CustomRpcValidationResult => {
+      if (setCustomRpcUrlProp) {
+        return setCustomRpcUrlProp(url);
+      }
+      return validateCustomRpcUrl(url);
+    },
+    [setCustomRpcUrlProp],
+  );
+  const [isCustomRpcEditorOpen, setIsCustomRpcEditorOpen] = useState(false);
+  const openCustomRpcEditor = useCallback(() => setIsCustomRpcEditorOpen(true), []);
+  const closeCustomRpcEditor = useCallback(() => setIsCustomRpcEditorOpen(false), []);
+  const requestDevnetAirdrop = useCallback(async (): Promise<{ signature: string } | null> => {
+    return null;
+  }, []);
 
   // Resolve initial mode: explicit ?mode=demo|live overrides sessionStorage; bare routes inherit session mode.
   const [mode, setModeState] = useState<WorkspaceMode>(() => {
@@ -560,10 +600,17 @@ function SolanaWorkspaceProviderInner({
       network,
       networkOption,
       setNetwork,
+      customRpcUrl,
+      setCustomRpcUrl,
+      isCustomRpcEditorOpen,
+      openCustomRpcEditor,
+      closeCustomRpcEditor,
       programId,
       telemetry: mode === 'demo' ? PAUSED_TELEMETRY : liveTelemetry,
       refreshTelemetry,
       balanceSol: mode === 'demo' ? null : liveBalanceSol,
+      airdropStatus: IDLE_AIRDROP_STATUS,
+      requestDevnetAirdrop,
       works: mode === 'demo' ? demoWorks : liveWorks,
       isLoadingWorks: mode === 'demo' ? false : isLoadingLiveWorks,
       worksError: mode === 'demo' ? null : liveWorksError,
@@ -584,10 +631,16 @@ function SolanaWorkspaceProviderInner({
       network,
       networkOption,
       setNetwork,
+      customRpcUrl,
+      setCustomRpcUrl,
+      isCustomRpcEditorOpen,
+      openCustomRpcEditor,
+      closeCustomRpcEditor,
       programId,
       liveTelemetry,
       refreshTelemetry,
       liveBalanceSol,
+      requestDevnetAirdrop,
       demoWorks,
       liveWorks,
       isLoadingLiveWorks,
