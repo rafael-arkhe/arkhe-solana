@@ -1,9 +1,8 @@
 use crate::error::BridgeRelayerError;
 use crate::solana::{SolanaAccountMeta, SolanaInstruction, SolanaPubkey, SolanaTxSubmitter};
 use async_trait::async_trait;
-use circle_gateway::{
-    encode_receive_message_instruction, CctpBurnEvent, CctpError, SolanaSettlementPort,
-};
+use circle_gateway::{CctpBurnEvent, CctpError, SolanaSettlementPort};
+use sha2::{Digest, Sha256};
 use std::sync::Arc;
 
 /// Configuration for canonical Circle CCTP V2 Solana `MessageTransmitter::receive_message` building.
@@ -117,4 +116,22 @@ impl SolanaSettlementPort for SolanaCctpAdapter {
 
         Ok(submitted.signature)
     }
+}
+
+fn encode_receive_message_instruction(
+    message: &[u8],
+    attestation: &[u8],
+) -> Result<Vec<u8>, CctpError> {
+    let msg_len = u32::try_from(message.len())
+        .map_err(|_| CctpError::InvalidRequest("CCTP message exceeds u32 length".into()))?;
+    let att_len = u32::try_from(attestation.len())
+        .map_err(|_| CctpError::InvalidRequest("CCTP attestation exceeds u32 length".into()))?;
+    let digest = Sha256::digest(b"global:receive_message");
+    let mut data = Vec::with_capacity(8 + 4 + message.len() + 4 + attestation.len());
+    data.extend_from_slice(&digest[..8]);
+    data.extend_from_slice(&msg_len.to_le_bytes());
+    data.extend_from_slice(message);
+    data.extend_from_slice(&att_len.to_le_bytes());
+    data.extend_from_slice(attestation);
+    Ok(data)
 }

@@ -9,7 +9,7 @@ import {
   Send,
   ShieldCheck,
 } from 'lucide-react';
-import { type ChangeEvent, type FormEvent, useMemo, useState } from 'react';
+import { type FormEvent, useMemo, useState } from 'react';
 import {
   ARKHE_MEMO_VERSION,
   buildAnchorRecordTx,
@@ -99,9 +99,7 @@ export default function WorkRegistrationC2Pa() {
     }
   };
 
-  const handleFileChange = async (event: ChangeEvent<HTMLInputElement>) => {
-    const file = event.target.files?.[0];
-    if (!file) return;
+  const handleFileSelect = async (file: File) => {
     const buffer = await file.arrayBuffer();
     await runHash(new Uint8Array(buffer), file.name);
   };
@@ -223,7 +221,7 @@ export default function WorkRegistrationC2Pa() {
 
           <FileDropzone
             id="c2pa-file-upload"
-            onChange={handleFileChange}
+            onFileSelect={(file) => void handleFileSelect(file)}
             title={
               selectedFileName
                 ? t('registration.dropzoneSelected', { fileName: selectedFileName })
