@@ -1,6 +1,7 @@
-import { readFileSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { build as viteBuild } from 'vite';
 import { describe, expect, it } from 'vitest';
 
 const frontendRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..');
@@ -100,5 +101,59 @@ describe('arkhe-solana frontend offline assets, typography, and CSP guardrails',
         'https://api.devnet.solana.com',
       ]),
     );
+  });
+
+  it('isolates WASM crypto, Anchor IDL, Solana vendor, and secondary routes out of the initial entry chunk', async () => {
+    const distDir = resolve(frontendRoot, 'dist');
+    const distIndexHtmlPath = resolve(distDir, 'index.html');
+    if (!existsSync(distIndexHtmlPath)) {
+      await viteBuild({
+        root: frontendRoot,
+        configFile: resolve(frontendRoot, 'vite.config.ts'),
+        logLevel: 'silent',
+      });
+    }
+
+    const builtHtml = readFileSync(distIndexHtmlPath, 'utf-8');
+    const entryMatch = builtHtml.match(
+      /<script\b[^>]*type=["']module["'][^>]*src=["']\/?(assets\/index-[^"']+\.js)["']/i,
+    );
+    expect(entryMatch?.[1]).toBeTruthy();
+
+    // Initial HTML must not modulepreload on-demand WASM or Anchor IDL chunks
+    expect(builtHtml).not.toMatch(/href=["'][^"']*wasm-crypto[^"']*["']/i);
+    expect(builtHtml).not.toMatch(/href=["'][^"']*anchor-idl[^"']*["']/i);
+
+    const entryChunkCode = readFileSync(resolve(distDir, entryMatch![1]), 'utf-8');
+
+    // Entry chunk must not statically import wasm-crypto or anchor-idl chunks
+    const staticImports = [
+      ...entryChunkCode.matchAll(/import\s*[^;]*?\s*from\s*["']([^"']+)["']/g),
+    ].map((match) => match[1]);
+    for (const importedPath of staticImports) {
+      expect(importedPath).not.toMatch(/wasm-crypto|anchor-idl/i);
+    }
+
+    // Entry chunk must not inline @arkhe/mmr-wasm or blake3-wasm-rs binaries/wrappers
+    expect(entryChunkCode).not.toMatch(
+      /@arkhe\/mmr-wasm|arkhe_mmr_bg|blake3-wasm-rs|blake3_wasm_rs_bg/i,
+    );
+
+    // On-demand vendor/crypto/IDL and lazy route chunks must be emitted separately
+    const assetFiles = readdirSync(resolve(distDir, 'assets'));
+    for (const expectedPrefix of [
+      'wasm-crypto-',
+      'anchor-idl-',
+      'solana-vendor-',
+      'FullstackArchitecture-',
+      'ProvenanceWormgraph-',
+      'RoyaltiesSolanaBlinks-',
+      'WorkRegistrationC2Pa-',
+      'WebGPUBenchmarkPage-',
+    ]) {
+      expect(
+        assetFiles.some((file) => file.startsWith(expectedPrefix) && file.endsWith('.js')),
+      ).toBe(true);
+    }
   });
 });
