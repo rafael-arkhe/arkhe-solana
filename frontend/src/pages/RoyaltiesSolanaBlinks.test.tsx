@@ -141,6 +141,7 @@ describe('RoyaltiesSolanaBlinks guided 3-step settlement stepper', () => {
 
     await user.click(screen.getByRole('button', { name: 'Continuar para Voucher' }));
     expect(screen.getByTestId('settlement-step-2')).toBeTruthy();
+    expect(screen.queryByLabelText(/Prova de Inclusão AKG-MMR-v2/i)).toBeNull();
 
     // Navigate back to Step 1 and verify entered data is preserved
     await user.click(screen.getByRole('button', { name: 'Voltar' }));

@@ -136,7 +136,11 @@ export const SOLANA_APP_CATALOG = {
   // Work registration page (/registration)
   'registration.title': 'Registrar Obra e Comprovar Autoria',
   'registration.subtitle':
-    'Calcule a impressão digital criptográfica BLAKE3 localmente no navegador e registre a autoria da sua obra na rede Solana sem custo de depósito por conta.',
+    'Calcule a impressão digital criptográfica BLAKE3 localmente no navegador e prepare o registro de autoria via anchor_record na rede Solana ou simule localmente no Modo Demo Offline.',
+  'registration.liveIssuerMissingTitle': 'Emissor ARKHE-ANCHOR-V1 não configurado neste ambiente',
+  'registration.liveIssuerMissingDescription':
+    'A ancoragem on-chain (anchor_record) exige uma pré-autorização Ed25519 ARKHE-ANCHOR-V1 assinada por checkpoint.authority (configure VITE_ARKHE_ANCHOR_ISSUER_URL). Enquanto o emissor não estiver disponível, o envio Live permanece desabilitado — alterne para o Modo Demo Offline para testar o fluxo localmente.',
+  'registration.switchToDemoCta': 'Alternar para Demo Offline',
   'registration.walletActionLabel': 'assinar e registrar obras na Solana',
   'registration.step1Heading': '1. Cálculo Local da Impressão Digital (BLAKE3)',
   'registration.step2Heading': '2. Metadados da Obra e Assinatura',
@@ -150,6 +154,7 @@ export const SOLANA_APP_CATALOG = {
   'registration.hashingButton': 'Calculando...',
   'registration.hashComputed': 'BLAKE3 calculado ({backend})',
   'registration.submitLive': 'Assinar e Registrar Obra',
+  'registration.submitLiveUnavailable': 'Ancoragem Live indisponível (sem emissor)',
   'registration.submitDemo': 'Registrar Obra Localmente (Demo)',
   'registration.submitting': 'Aguardando assinatura...',
   'registration.recentHeading': 'Obras Registradas Recentemente ({count})',
