@@ -33,6 +33,7 @@ anyhow = "1"
 axum = "0.8.9"
 k256 = { version = "0.14", features = ["ecdsa"] }
 postgresql_embedded = { version = "0.21", features = ["tokio"] }
+wormhole-ntt = { path = "../../bridge/wormhole-ntt", features = ["test-utils"] }
 
 [lints.rust]
 unsafe_code = "forbid"

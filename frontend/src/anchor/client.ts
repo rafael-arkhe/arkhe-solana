@@ -32,7 +32,9 @@ export const MAX_MMR_PROOF_DEPTH = 32;
 export const MAX_MMR_PEAKS = 32;
 export const MAX_VERIFY_MMR_SINGLE_TX_HASHES = 30;
 export const MAX_SETTLE_MMR_SINGLE_TX_HASHES = 13;
-export const MMR_ROOT_CHECKPOINT_BYTE_LEN = 153;
+export const MMR_ROOT_HISTORY_LEN = 16;
+export const MMR_ROOT_CHECKPOINT_BYTE_LEN = 676;
+export const MMR_ROOT_CHECKPOINT_SIZE = MMR_ROOT_CHECKPOINT_BYTE_LEN;
 
 export interface ArkheMemoPayload {
   v: typeof ARKHE_MEMO_VERSION;
@@ -55,14 +57,20 @@ export interface AnchoredMemoRecord {
 export interface MmrRootCheckpointAccount {
   pda: string;
   authority: string;
+  pendingAuthority?: string | null;
   root: Uint8Array;
   rootHex: string;
   leafCount: bigint;
   updatedAtSlot: bigint;
-  bump: number;
-  pendingAuthority?: string | null;
+  rootHistory: Uint8Array[];
+  rootHistoryHex: string[];
+  rootHistoryIndex: number;
+  rootHistoryLen: number;
   slhDsaRootCommitment: Uint8Array;
   slhDsaRootCommitmentHex: string;
+  bump: number;
+  emergencyRotationEpoch: bigint;
+  starkEmergencyEnabled: boolean;
 }
 
 export interface WorkAccount {
@@ -769,15 +777,20 @@ export function buildSettlementVoucherMessage(params: {
 }
 
 /**
- * Decodes an on-chain Anchor `MmrRootCheckpoint` account buffer (153 bytes):
+ * Decodes an on-chain Anchor `MmrRootCheckpoint` account buffer (676 bytes):
  * - [0..8]: 8-byte Anchor account discriminator
  * - [8..40]: authority (Pubkey, 32 bytes)
- * - [40..72]: root ([u8; 32], 32 bytes)
- * - [72..80]: leaf_count (u64 LE)
- * - [80..88]: updated_at_slot (u64 LE)
- * - [88]: bump (u8)
- * - [89..121]: pending_authority (Pubkey, 32 bytes)
- * - [121..153]: slh_dsa_root_commitment ([u8; 32], 32 bytes)
+ * - [40..72]: pending_authority (Pubkey, 32 bytes)
+ * - [72..104]: root ([u8; 32], 32 bytes)
+ * - [104..112]: leaf_count (u64 LE)
+ * - [112..120]: updated_at_slot (u64 LE)
+ * - [120..632]: root_history ([[u8; 32]; 16], 512 bytes)
+ * - [632]: root_history_index (u8)
+ * - [633]: root_history_len (u8)
+ * - [634..666]: slh_dsa_root_commitment ([u8; 32], 32 bytes)
+ * - [666]: bump (u8)
+ * - [667..675]: emergency_rotation_epoch (u64 LE)
+ * - [675]: stark_emergency_enabled (bool u8)
  */
 export function decodeMmrRootCheckpointData(
   pda: PublicKey,
@@ -788,60 +801,101 @@ export function decodeMmrRootCheckpointData(
   }
   const view = new DataView(raw.buffer, raw.byteOffset, raw.byteLength);
   const authority = new PublicKey(raw.slice(8, 40)).toBase58();
-  const root = raw.slice(40, 72);
-  const leafCount = view.getBigUint64(72, true);
-  const updatedAtSlot = view.getBigUint64(80, true);
-  const bump = raw[88];
-  const pendingAuthorityBytes = raw.slice(89, 121);
+  const pendingAuthorityBytes = raw.slice(40, 72);
   const pendingAuthority = isAllZero(pendingAuthorityBytes)
     ? null
     : new PublicKey(pendingAuthorityBytes).toBase58();
-  const slhDsaRootCommitment = raw.slice(121, 153);
+  const root = raw.slice(72, 104);
+  const leafCount = view.getBigUint64(104, true);
+  const updatedAtSlot = view.getBigUint64(112, true);
+  const rootHistoryIndex = raw[632];
+  const rootHistoryLen = Math.min(raw[633], MMR_ROOT_HISTORY_LEN);
+  const slhDsaRootCommitment = raw.slice(634, 666);
+  const bump = raw[666];
+  const emergencyRotationEpoch = view.getBigUint64(667, true);
+  const starkEmergencyEnabled = raw[675] !== 0;
+
+  const rootHistory: Uint8Array[] = [];
+  const rootHistoryHex: string[] = [];
+  for (let i = 0; i < rootHistoryLen; i++) {
+    const start = 120 + i * 32;
+    const entry = raw.slice(start, start + 32);
+    rootHistory.push(entry);
+    rootHistoryHex.push(bytesToHex(entry));
+  }
 
   return {
     pda: pda.toBase58(),
     authority,
+    pendingAuthority,
     root,
     rootHex: bytesToHex(root),
     leafCount,
     updatedAtSlot,
-    bump,
-    pendingAuthority,
+    rootHistory,
+    rootHistoryHex,
+    rootHistoryIndex,
+    rootHistoryLen,
     slhDsaRootCommitment,
     slhDsaRootCommitmentHex: bytesToHex(slhDsaRootCommitment),
+    bump,
+    emergencyRotationEpoch,
+    starkEmergencyEnabled,
   };
 }
 
 /**
- * Encodes an `MmrRootCheckpoint` account payload (153 bytes, useful for testing and local verification).
+ * Encodes an `MmrRootCheckpoint` account payload (676 bytes, useful for testing and local verification).
  */
 export async function encodeMmrRootCheckpointData(checkpoint: {
   authority: PublicKey;
+  pendingAuthority?: PublicKey | null;
   root: Uint8Array;
   leafCount: bigint;
   updatedAtSlot: bigint;
-  bump: number;
-  pendingAuthority?: PublicKey | null;
+  rootHistory?: Uint8Array[];
+  rootHistoryIndex?: number;
+  rootHistoryLen?: number;
   slhDsaRootCommitment?: Uint8Array | null;
+  bump: number;
+  emergencyRotationEpoch?: bigint;
+  starkEmergencyEnabled?: boolean;
 }): Promise<Uint8Array> {
   assertValid32ByteHash(checkpoint.root, 'Raiz MMR');
   const discriminator = await computeAnchorDiscriminator('account', IDL.accounts[0].name);
   const pendingAuthorityBytes = checkpoint.pendingAuthority
     ? checkpoint.pendingAuthority.toBytes()
     : new Uint8Array(32);
+  const historyInput = checkpoint.rootHistory ?? [checkpoint.root];
+  const historyLen =
+    checkpoint.rootHistoryLen ?? Math.min(historyInput.length, MMR_ROOT_HISTORY_LEN);
+  const historyIndex = checkpoint.rootHistoryIndex ?? historyLen % MMR_ROOT_HISTORY_LEN;
+  const historyBuf = new Uint8Array(MMR_ROOT_HISTORY_LEN * 32);
+  for (let i = 0; i < Math.min(historyInput.length, MMR_ROOT_HISTORY_LEN); i++) {
+    if (historyInput[i].length !== 32) {
+      throw new Error('Cada entrada do buffer circular MMR deve ter 32 bytes.');
+    }
+    historyBuf.set(historyInput[i], i * 32);
+  }
   const slhDsaRootCommitmentBytes = checkpoint.slhDsaRootCommitment ?? new Uint8Array(32);
   if (slhDsaRootCommitmentBytes.length !== 32) {
     throw new Error('O compromisso SLH-DSA deve ter exatamente 32 bytes.');
   }
+  const emergencyRotationEpoch = checkpoint.emergencyRotationEpoch ?? 0n;
+  const starkEmergencyEnabled = checkpoint.starkEmergencyEnabled ? 1 : 0;
   return concatBytes([
     discriminator,
     checkpoint.authority.toBytes(),
+    pendingAuthorityBytes,
     checkpoint.root,
     encodeU64LE(checkpoint.leafCount),
     encodeU64LE(checkpoint.updatedAtSlot),
-    new Uint8Array([checkpoint.bump & 0xff]),
-    pendingAuthorityBytes,
+    historyBuf,
+    new Uint8Array([historyIndex & 0xff, historyLen & 0xff]),
     slhDsaRootCommitmentBytes,
+    new Uint8Array([checkpoint.bump & 0xff]),
+    encodeU64LE(emergencyRotationEpoch),
+    new Uint8Array([starkEmergencyEnabled]),
   ]);
 }
 

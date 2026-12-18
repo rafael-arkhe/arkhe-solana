@@ -67,7 +67,6 @@ export function buildUrlWithWorkspaceMode(currentHref: string, mode: WorkspaceMo
   }
   return `${url.pathname}${url.search}${url.hash}`;
 }
-
 export const DEMO_WORKSPACE_STORAGE_KEY = 'arkhe-solana-demo-workspace-v1';
 
 /**
@@ -339,17 +338,24 @@ export function toWorkspaceWorkRecords(works: PersistedDemoWork[]): WorkspaceWor
 }
 
 export function toDemoMmrCheckpoint(state: PersistedDemoWorkspaceState): MmrRootCheckpointAccount {
+  const rootBytes = hexToBytes(state.mmrRootHex);
   return {
     pda: 'DemoMmrRootCheckpointPDA11111111111111111111',
     authority: DEMO_AUTHORITY_ADDRESS,
     pendingAuthority: PublicKey.default.toBase58(),
-    root: hexToBytes(state.mmrRootHex),
+    root: rootBytes,
     rootHex: state.mmrRootHex,
     leafCount: BigInt(state.leafCount),
     updatedAtSlot: BigInt(state.checkpointSlot),
-    bump: 255,
+    rootHistory: [rootBytes],
+    rootHistoryHex: [state.mmrRootHex],
+    rootHistoryIndex: 1,
+    rootHistoryLen: 1,
     slhDsaRootCommitment: new Uint8Array(32),
-    slhDsaRootCommitmentHex: '00'.repeat(32),
+    slhDsaRootCommitmentHex: '0'.repeat(64),
+    bump: 255,
+    emergencyRotationEpoch: 0n,
+    starkEmergencyEnabled: false,
   };
 }
 

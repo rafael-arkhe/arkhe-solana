@@ -25,18 +25,13 @@ import { StatusBanner } from '../components/StatusBanner';
 import { ConnectWalletBanner } from '../components/WalletPromptBanner';
 import { computeHash } from '../gpu/hash';
 import { useSolanaCopy } from '../i18n/solanaCopy';
-import {
-  bytesToHex,
-  getSolanaExplorerUrl,
-  SPL_MEMO_PROGRAM_ID,
-  truncateAddress,
-} from '../solana/config';
-import { DEMO_AUTHORITY_ADDRESS, isLiveExplorerRecord } from '../solana/demoWorkspace';
+import { bytesToHex, SPL_MEMO_PROGRAM_ID, truncateAddress } from '../solana/config';
+import { DEMO_AUTHORITY_ADDRESS } from '../solana/demoWorkspace';
 import { useSolanaWorkspace } from '../solana/SolanaWorkspaceContext';
 
 export default function WorkRegistrationC2Pa() {
   const { connected, publicKey } = useWallet();
-  const { mode, works, network, registerDemoWork } = useSolanaWorkspace();
+  const { mode, works, registerDemoWork, getRecordExplorerUrl } = useSolanaWorkspace();
   const { t } = useSolanaCopy();
   const isDemo = mode === 'demo';
   const effectiveAuthority = useMemo(
@@ -337,29 +332,36 @@ export default function WorkRegistrationC2Pa() {
             </StatusBanner>
           )}
 
-          {lastSignature && (
-            <StatusBanner
-              variant="success"
-              action={
-                isLiveExplorerRecord(isDemo) ? (
-                  <a
-                    href={getSolanaExplorerUrl('tx', lastSignature, network)}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="inline-flex items-center gap-1 text-xs font-medium text-tertiary hover:underline shrink-0"
-                  >
-                    <span>Explorer</span>
-                    <ExternalLink className="w-3.5 h-3.5" aria-hidden="true" />
-                  </a>
-                ) : undefined
-              }
-            >
-              <span>
-                {isDemo ? t('registration.successDemo') : t('registration.successLive')}
-                <code className="font-code-sm break-all">{lastSignature}</code>
-              </span>
-            </StatusBanner>
-          )}
+          {lastSignature &&
+            (() => {
+              const lastSignatureExplorerUrl = getRecordExplorerUrl({
+                signature: lastSignature,
+                isDemo,
+              });
+              return (
+                <StatusBanner
+                  variant="success"
+                  action={
+                    lastSignatureExplorerUrl ? (
+                      <a
+                        href={lastSignatureExplorerUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center gap-1 text-xs font-medium text-tertiary hover:underline shrink-0"
+                      >
+                        <span>Explorer</span>
+                        <ExternalLink className="w-3.5 h-3.5" aria-hidden="true" />
+                      </a>
+                    ) : undefined
+                  }
+                >
+                  <span>
+                    {isDemo ? t('registration.successDemo') : t('registration.successLive')}
+                    <code className="font-code-sm break-all">{lastSignature}</code>
+                  </span>
+                </StatusBanner>
+              );
+            })()}
 
           <div className="flex items-center justify-end gap-3 pt-1">
             <button
@@ -393,35 +395,38 @@ export default function WorkRegistrationC2Pa() {
               {t('registration.recentHeading', { count: works.length })}
             </h2>
             <div className="divide-y divide-outline-variant/50">
-              {works.slice(0, 5).map((item) => (
-                <div
-                  key={item.signature}
-                  className="py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs"
-                >
-                  <div className="min-w-0">
-                    <p className="font-code-sm text-on-surface truncate">{item.metadataUri}</p>
-                    <p className="font-code-sm text-[11px] text-tertiary">
-                      0x{item.recordHashHex.slice(0, 16)}... · tx{' '}
-                      {truncateAddress(item.signature, 6, 6)}
-                    </p>
+              {works.slice(0, 5).map((item) => {
+                const explorerUrl = getRecordExplorerUrl(item);
+                return (
+                  <div
+                    key={item.signature}
+                    className="py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs"
+                  >
+                    <div className="min-w-0">
+                      <p className="font-code-sm text-on-surface truncate">{item.metadataUri}</p>
+                      <p className="font-code-sm text-[11px] text-tertiary">
+                        0x{item.recordHashHex.slice(0, 16)}... · tx{' '}
+                        {truncateAddress(item.signature, 6, 6)}
+                      </p>
+                    </div>
+                    {explorerUrl ? (
+                      <a
+                        href={explorerUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center gap-1 text-xs text-tertiary hover:underline shrink-0"
+                      >
+                        <span>Explorer</span>
+                        <ExternalLink className="w-3.5 h-3.5" />
+                      </a>
+                    ) : (
+                      <span className="inline-flex items-center px-2 py-0.5 rounded-md bg-surface-container border border-outline-variant text-[11px] text-on-surface-variant shrink-0">
+                        {t('registration.localRecordBadge')}
+                      </span>
+                    )}
                   </div>
-                  {isLiveExplorerRecord(isDemo, item) ? (
-                    <a
-                      href={getSolanaExplorerUrl('tx', item.signature, network)}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="inline-flex items-center gap-1 text-xs text-tertiary hover:underline shrink-0"
-                    >
-                      <span>Explorer</span>
-                      <ExternalLink className="w-3.5 h-3.5" />
-                    </a>
-                  ) : (
-                    <span className="inline-flex items-center px-2 py-0.5 rounded-md bg-surface-container border border-outline-variant text-[11px] font-medium text-on-surface-variant shrink-0">
-                      {t('registration.localSimulationBadge')}
-                    </span>
-                  )}
-                </div>
-              ))}
+                );
+              })}
             </div>
           </div>
         )}

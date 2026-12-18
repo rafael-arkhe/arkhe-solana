@@ -4,9 +4,10 @@ export type IdlFieldType =
   | 'publicKey'
   | 'u64'
   | 'u8'
+  | 'bool'
   | 'bytes'
   | 'string'
-  | { array: ['u8', 32] }
+  | { array: [IdlFieldType, number] }
   | { vec: IdlFieldType }
   | { defined: string };
 
@@ -22,6 +23,8 @@ export type ArkheVerify = {
       | 'proposeAuthority'
       | 'acceptAuthority'
       | 'postMmrRoot'
+      | 'configureSlhDsaEmergencyRoot'
+      | 'emergencyRotateAuthorityWithStark'
       | 'setSlhDsaCommitment'
       | 'verifyMmrInclusion'
       | 'anchorRecord'
@@ -48,7 +51,7 @@ export type ArkheVerify = {
     };
   }>;
   types: Array<{
-    name: 'MmrInclusionProofArgs';
+    name: 'MmrInclusionProofArgs' | 'CompactStarkRotationProof';
     type: {
       kind: 'struct';
       fields: Array<{
@@ -66,7 +69,9 @@ export type ArkheVerify = {
       | 'WorkAnchoredEvent'
       | 'RoyaltySettledEvent'
       | 'MmrInclusionVerifiedEvent'
-      | 'SlhDsaCommitmentUpdatedEvent';
+      | 'SlhDsaCommitmentUpdatedEvent'
+      | 'SlhDsaEmergencyRootConfiguredEvent'
+      | 'EmergencyAuthorityRotatedEvent';
     fields: Array<{
       name: string;
       type: IdlFieldType;
@@ -84,7 +89,7 @@ export const IDL: ArkheVerify = idlJson as ArkheVerify;
 
 export function formatIdlType(type: IdlFieldType): string {
   if (typeof type === 'string') return type;
-  if ('array' in type) return `[${type.array[0]}; ${type.array[1]}]`;
+  if ('array' in type) return `[${formatIdlType(type.array[0])}; ${type.array[1]}]`;
   if ('vec' in type) return `Vec<${formatIdlType(type.vec)}>`;
   return type.defined;
 }

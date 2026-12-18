@@ -337,6 +337,70 @@
           }
         }
       ]
+    },
+    {
+      "name": "configureSlhDsaEmergencyRoot",
+      "accounts": [
+        {
+          "name": "checkpoint",
+          "isMut": true,
+          "isSigner": false
+        },
+        {
+          "name": "authority",
+          "isMut": false,
+          "isSigner": true
+        }
+      ],
+      "args": [
+        {
+          "name": "slhDsaRootCommitment",
+          "type": {
+            "array": ["u8", 32]
+          }
+        },
+        {
+          "name": "enableStarkEmergency",
+          "type": "bool"
+        }
+      ]
+    },
+    {
+      "name": "emergencyRotateAuthorityWithStark",
+      "accounts": [
+        {
+          "name": "checkpoint",
+          "isMut": true,
+          "isSigner": false
+        },
+        {
+          "name": "relayer",
+          "isMut": false,
+          "isSigner": true
+        }
+      ],
+      "args": [
+        {
+          "name": "newAuthority",
+          "type": "publicKey"
+        },
+        {
+          "name": "rotationEpoch",
+          "type": "u64"
+        },
+        {
+          "name": "envelopeHash",
+          "type": {
+            "array": ["u8", 32]
+          }
+        },
+        {
+          "name": "starkProof",
+          "type": {
+            "defined": "CompactStarkRotationProof"
+          }
+        }
+      ]
     }
   ],
   "accounts": [
@@ -347,6 +411,10 @@
         "fields": [
           {
             "name": "authority",
+            "type": "publicKey"
+          },
+          {
+            "name": "pendingAuthority",
             "type": "publicKey"
           },
           {
@@ -364,18 +432,41 @@
             "type": "u64"
           },
           {
-            "name": "bump",
+            "name": "rootHistory",
+            "type": {
+              "array": [
+                {
+                  "array": ["u8", 32]
+                },
+                16
+              ]
+            }
+          },
+          {
+            "name": "rootHistoryIndex",
             "type": "u8"
           },
           {
-            "name": "pendingAuthority",
-            "type": "publicKey"
+            "name": "rootHistoryLen",
+            "type": "u8"
           },
           {
             "name": "slhDsaRootCommitment",
             "type": {
               "array": ["u8", 32]
             }
+          },
+          {
+            "name": "bump",
+            "type": "u8"
+          },
+          {
+            "name": "emergencyRotationEpoch",
+            "type": "u64"
+          },
+          {
+            "name": "starkEmergencyEnabled",
+            "type": "bool"
           }
         ]
       }
@@ -488,6 +579,40 @@
                 "array": ["u8", 32]
               }
             }
+          }
+        ]
+      }
+    },
+    {
+      "name": "CompactStarkRotationProof",
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "version",
+            "type": "u8"
+          },
+          {
+            "name": "slhDsaRootCommitment",
+            "type": {
+              "array": ["u8", 32]
+            }
+          },
+          {
+            "name": "friRoot",
+            "type": {
+              "array": ["u8", 32]
+            }
+          },
+          {
+            "name": "publicInputsDigest",
+            "type": {
+              "array": ["u8", 32]
+            }
+          },
+          {
+            "name": "proofBytes",
+            "type": "bytes"
           }
         ]
       }
@@ -709,6 +834,79 @@
           "index": false
         }
       ]
+    },
+    {
+      "name": "SlhDsaEmergencyRootConfiguredEvent",
+      "fields": [
+        {
+          "name": "authority",
+          "type": "publicKey",
+          "index": false
+        },
+        {
+          "name": "slhDsaRootCommitment",
+          "type": {
+            "array": ["u8", 32]
+          },
+          "index": false
+        },
+        {
+          "name": "starkEmergencyEnabled",
+          "type": "bool",
+          "index": false
+        },
+        {
+          "name": "slot",
+          "type": "u64",
+          "index": false
+        }
+      ]
+    },
+    {
+      "name": "EmergencyAuthorityRotatedEvent",
+      "fields": [
+        {
+          "name": "previousAuthority",
+          "type": "publicKey",
+          "index": false
+        },
+        {
+          "name": "newAuthority",
+          "type": "publicKey",
+          "index": false
+        },
+        {
+          "name": "slhDsaRootCommitment",
+          "type": {
+            "array": ["u8", 32]
+          },
+          "index": false
+        },
+        {
+          "name": "rotationEpoch",
+          "type": "u64",
+          "index": false
+        },
+        {
+          "name": "envelopeHash",
+          "type": {
+            "array": ["u8", 32]
+          },
+          "index": false
+        },
+        {
+          "name": "friRoot",
+          "type": {
+            "array": ["u8", 32]
+          },
+          "index": false
+        },
+        {
+          "name": "slot",
+          "type": "u64",
+          "index": false
+        }
+      ]
     }
   ],
   "errors": [
@@ -861,6 +1059,36 @@
       "code": 6029,
       "name": "UnauthorizedSlhDsaCommitmentAuthority",
       "msg": "Apenas a autoridade atual do checkpoint ou a upgrade_authority pode atualizar o compromisso SLH-DSA."
+    },
+    {
+      "code": 6030,
+      "name": "StarkEmergencyVerificationDisabled",
+      "msg": "Verificação STARK emergencial SLH-DSA está desabilitada neste checkpoint."
+    },
+    {
+      "code": 6031,
+      "name": "InvalidSlhDsaRootCommitment",
+      "msg": "Compromisso slh_dsa_root_commitment inválido ou não configurado."
+    },
+    {
+      "code": 6032,
+      "name": "SlhDsaRootCommitmentMismatch",
+      "msg": "Compromisso slh_dsa_root_commitment da prova STARK diverge do checkpoint on-chain."
+    },
+    {
+      "code": 6033,
+      "name": "InvalidEmergencyRotationEpoch",
+      "msg": "Época de rotação emergencial SLH-DSA inválida ou já consumida."
+    },
+    {
+      "code": 6034,
+      "name": "InvalidEmergencyEnvelopeHash",
+      "msg": "Resumo do envelope de rotação emergencial SLH-DSA inválido (nulo)."
+    },
+    {
+      "code": 6035,
+      "name": "InvalidStarkRotationProof",
+      "msg": "Prova STARK compacta de rotação emergencial SLH-DSA inválida ou excede limite de tamanho."
     }
   ]
 }

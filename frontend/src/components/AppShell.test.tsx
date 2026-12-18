@@ -246,25 +246,70 @@ describe('AppShell accessibility', () => {
     expect(screen.getByTestId('theme-dark')).toBeTruthy();
   });
 
-  it('renders non-sticky header and opaque live-mode pill classes', () => {
-    const { container } = render(<StatefulAppShellHarness />);
+  it('renders opaque high-contrast active mode pill and syncs header height CSS variable', () => {
+    const originalResizeObserver = globalThis.ResizeObserver;
+    let resizeCallback: ResizeObserverCallback | null = null;
+    const observedElements: Element[] = [];
+    const disconnectSpy = vi.fn();
 
-    const header = container.querySelector('header');
-    expect(header).not.toBeNull();
-    expect(header?.className).not.toMatch(/\bsticky\b/);
-    expect(header?.className).not.toMatch(/\btop-0\b/);
-    expect(header?.className).not.toMatch(/\bz-50\b/);
+    class MockResizeObserver implements ResizeObserver {
+      constructor(callback: ResizeObserverCallback) {
+        resizeCallback = callback;
+      }
+      observe(target: Element) {
+        observedElements.push(target);
+      }
+      unobserve() {}
+      disconnect() {
+        disconnectSpy();
+      }
+    }
 
-    expect(header?.textContent).toContain('#312.450.000');
-    expect(header?.textContent).not.toContain('#312,450,000');
+    globalThis.ResizeObserver = MockResizeObserver;
+    document.documentElement.style.removeProperty('--arkhe-header-height');
 
-    const liveModeButton = screen.getByTestId('mode-live-btn');
-    expect(liveModeButton.getAttribute('aria-pressed')).toBe('true');
-    expect(liveModeButton.className).toContain('bg-secondary-container');
-    expect(liveModeButton.className).toContain('text-on-secondary-container');
-    expect(liveModeButton.className).toContain('border-secondary-fixed');
-    expect(liveModeButton.className).not.toContain('bg-secondary-fixed/15');
-    expect(liveModeButton.className).not.toContain('border-secondary-fixed/40');
+    try {
+      const { unmount } = render(<StatefulAppShellHarness />);
+
+      const liveBtn = screen.getByTestId('mode-live-btn');
+      expect(liveBtn.getAttribute('aria-pressed')).toBe('true');
+      expect(liveBtn.className).toContain('bg-secondary-container');
+      expect(liveBtn.className).toContain('border-secondary-fixed');
+      expect(liveBtn.className).toContain('text-on-secondary-container');
+      expect(liveBtn.className).not.toContain('bg-secondary-fixed/15');
+      expect(liveBtn.className).not.toContain('border-secondary-fixed/40');
+
+      const header = document.querySelector('header');
+      expect(header).not.toBeNull();
+      expect(header?.textContent).toContain('#312.450.000');
+      expect(header?.textContent).not.toContain('#312,450,000');
+      expect(observedElements).toContain(header!);
+      expect(resizeCallback).not.toBeNull();
+
+      resizeCallback!(
+        [
+          {
+            target: header!,
+            contentRect: { height: 112 } as DOMRectReadOnly,
+            borderBoxSize: [{ blockSize: 112, inlineSize: 390 } as ResizeObserverSize],
+            contentBoxSize: [{ blockSize: 112, inlineSize: 390 } as ResizeObserverSize],
+            devicePixelContentBoxSize: [],
+          },
+        ],
+        {} as ResizeObserver,
+      );
+
+      expect(document.documentElement.style.getPropertyValue('--arkhe-header-height')).toBe(
+        '112px',
+      );
+
+      unmount();
+      expect(disconnectSpy).toHaveBeenCalled();
+      expect(document.documentElement.style.getPropertyValue('--arkhe-header-height')).toBe('');
+    } finally {
+      globalThis.ResizeObserver = originalResizeObserver;
+      document.documentElement.style.removeProperty('--arkhe-header-height');
+    }
   });
 
   it('formats telemetry slot with pt-BR thousands separators', () => {

@@ -72,6 +72,12 @@ pub struct ArkheMcpConfig {
     pub solana_voucher_authority_keypair: Option<String>,
     /// Explicit Circle Iris API base URL (required to enable live Circle CCTP relayer).
     pub circle_iris_base_url: Option<String>,
+    /// Explicit managed Circle CCTP V2 executor base URL for Solana delivery.
+    pub circle_executor_base_url: Option<String>,
+    /// Explicit managed Wormhole NTT executor base URL for Solana delivery.
+    pub wormhole_executor_base_url: Option<String>,
+    /// Explicit Solana NTT Manager program ID for on-chain state confirmation.
+    pub wormhole_ntt_manager_program_id: Option<String>,
     /// Explicit Wormhole trusted emitter map (`chain_id -> 32-byte hex emitter`).
     pub wormhole_trusted_emitters: HashMap<u16, String>,
     /// Explicit Wormhole guardian quorum threshold (required to enable live Wormhole NTT relayer).
@@ -102,6 +108,15 @@ impl fmt::Debug for ArkheMcpConfig {
                     .map(|_| "[REDACTED]"),
             )
             .field("circle_iris_base_url", &self.circle_iris_base_url)
+            .field("circle_executor_base_url", &self.circle_executor_base_url)
+            .field(
+                "wormhole_executor_base_url",
+                &self.wormhole_executor_base_url,
+            )
+            .field(
+                "wormhole_ntt_manager_program_id",
+                &self.wormhole_ntt_manager_program_id,
+            )
             .field(
                 "wormhole_trusted_emitters_count",
                 &self.wormhole_trusted_emitters.len(),
@@ -189,6 +204,10 @@ impl ArkheMcpConfig {
             )
             .ok(),
             circle_iris_base_url: std::env::var("ARKHE_CIRCLE_IRIS_URL").ok(),
+            circle_executor_base_url: std::env::var("ARKHE_CIRCLE_EXECUTOR_URL").ok(),
+            wormhole_executor_base_url: std::env::var("ARKHE_WORMHOLE_EXECUTOR_URL").ok(),
+            wormhole_ntt_manager_program_id: std::env::var("ARKHE_WORMHOLE_NTT_MANAGER_PROGRAM_ID")
+                .ok(),
             wormhole_trusted_emitters,
             wormhole_min_guardian_quorum,
             runtime_url: std::env::var("ARKHE_RUNTIME_URL").ok(),
@@ -279,8 +298,13 @@ impl ArkheMcp {
 
         let bridge_config = BridgeRelayerConfig {
             circle_iris_base_url: config.circle_iris_base_url.clone(),
+            circle_executor_base_url: config.circle_executor_base_url.clone(),
+            solana_rpc_url: config.solana_rpc_url.clone(),
+            wormhole_executor_base_url: config.wormhole_executor_base_url.clone(),
+            wormhole_ntt_manager_program_id: config.wormhole_ntt_manager_program_id.clone(),
             wormhole_trusted_emitters: config.wormhole_trusted_emitters.clone(),
             wormhole_min_guardian_quorum: config.wormhole_min_guardian_quorum,
+            wormhole_guardian_set_provider: None,
         };
         let bridge_dispatcher = Arc::new(DurableBridgeSettlementDispatcher::from_config(
             pool.clone(),
