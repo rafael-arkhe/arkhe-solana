@@ -22,6 +22,7 @@ export type ArkheVerify = {
       | 'proposeAuthority'
       | 'acceptAuthority'
       | 'postMmrRoot'
+      | 'setSlhDsaCommitment'
       | 'verifyMmrInclusion'
       | 'anchorRecord'
       | 'settleRoyalty'
@@ -64,7 +65,8 @@ export type ArkheVerify = {
       | 'MmrRootPostedEvent'
       | 'WorkAnchoredEvent'
       | 'RoyaltySettledEvent'
-      | 'MmrInclusionVerifiedEvent';
+      | 'MmrInclusionVerifiedEvent'
+      | 'SlhDsaCommitmentUpdatedEvent';
     fields: Array<{
       name: string;
       type: IdlFieldType;

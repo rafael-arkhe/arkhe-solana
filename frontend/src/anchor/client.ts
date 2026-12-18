@@ -16,6 +16,10 @@ import { IDL } from './arkhe_verify';
 
 export const ARKHE_MEMO_VERSION = 'arkhe-memo-v1' as const;
 export const ROYALTY_VOUCHER_DOMAIN = 'ARKHE-ROYALTY-V1' as const;
+export const ROYALTY_MMR_VOUCHER_DOMAIN = 'ARKHE-ROY-MMR-V1' as const;
+export type RoyaltyVoucherDomain =
+  | typeof ROYALTY_VOUCHER_DOMAIN
+  | typeof ROYALTY_MMR_VOUCHER_DOMAIN;
 export const ROYALTY_VOUCHER_MESSAGE_BYTES = 160;
 export const MAX_METADATA_URI_BYTES = 512;
 export const MAX_WORK_METADATA_URI_BYTES = 200;
@@ -23,7 +27,9 @@ export const MAX_SPL_MEMO_BYTES = 800;
 export const SOLANA_TX_PACKET_LIMIT_BYTES = 1232;
 export const MAX_MMR_PROOF_DEPTH = 32;
 export const MAX_MMR_PEAKS = 32;
-export const MAX_MMR_SINGLE_TX_HASHES = 30;
+export const MAX_VERIFY_MMR_SINGLE_TX_HASHES = 30;
+export const MAX_SETTLE_MMR_SINGLE_TX_HASHES = 13;
+export const MMR_ROOT_CHECKPOINT_BYTE_LEN = 153;
 
 export interface ArkheMemoPayload {
   v: typeof ARKHE_MEMO_VERSION;
@@ -52,6 +58,8 @@ export interface MmrRootCheckpointAccount {
   updatedAtSlot: bigint;
   bump: number;
   pendingAuthority?: string | null;
+  slhDsaRootCommitment: Uint8Array;
+  slhDsaRootCommitmentHex: string;
 }
 
 export interface WorkAccount {
@@ -86,6 +94,7 @@ export type AnchorInstructionName =
   | 'proposeAuthority'
   | 'acceptAuthority'
   | 'postMmrRoot'
+  | 'setSlhDsaCommitment'
   | 'verifyMmrInclusion'
   | 'settleRoyalty'
   | 'settleRoyaltyWithMmrProof';
@@ -93,8 +102,6 @@ export type AnchorInstructionName =
 const MMR_ROOT_SEED = new TextEncoder().encode('mmr_root');
 const WORK_SEED = new TextEncoder().encode('work');
 const RECEIPT_SEED = new TextEncoder().encode('receipt');
-const ROYALTY_VOUCHER_DOMAIN_BYTES = new TextEncoder().encode(ROYALTY_VOUCHER_DOMAIN);
-const MMR_ROOT_CHECKPOINT_BYTE_LEN = 121;
 const REFERENCE_TX_FEE_PAYER = new PublicKey(new Uint8Array(32).fill(0xff));
 const REFERENCE_TX_FALLBACK_FEE_PAYER = new PublicKey(new Uint8Array(32).fill(0xfe));
 const REFERENCE_TX_BLOCKHASH = '11111111111111111111111111111111';
@@ -218,7 +225,10 @@ function encodeHashVec(hashes: Uint8Array[], label: string): Uint8Array {
 /**
  * Validates and Borsh-encodes `MmrInclusionProofArgs` matching `programs/arkhe-verify/src/lib.rs`.
  */
-export function encodeMmrInclusionProofArgs(proof: MmrInclusionProofArgs): Uint8Array {
+export function encodeMmrInclusionProofArgs(
+  proof: MmrInclusionProofArgs,
+  maxHashes: number = MAX_VERIFY_MMR_SINGLE_TX_HASHES,
+): Uint8Array {
   if (proof.totalLeaves <= 0n) {
     throw new Error('A contagem total de folhas MMR deve ser maior que zero.');
   }
@@ -236,9 +246,13 @@ export function encodeMmrInclusionProofArgs(proof: MmrInclusionProofArgs): Uint8
     );
   }
   const totalHashes = proof.siblings.length + proof.leftPeaks.length + proof.rightPeaks.length;
-  if (totalHashes > MAX_MMR_SINGLE_TX_HASHES) {
+  if (totalHashes > maxHashes) {
+    const splitGuidance =
+      maxHashes <= MAX_SETTLE_MMR_SINGLE_TX_HASHES
+        ? ' Divida a operação em 2 transações separadas: execute verifyMmrInclusion primeiro e settleRoyalty em seguida.'
+        : '';
     throw new Error(
-      `A prova MMR possui ${totalHashes} hashes, excedendo o limite combinado de ${MAX_MMR_SINGLE_TX_HASHES} hashes por transação Solana (${SOLANA_TX_PACKET_LIMIT_BYTES} bytes).`,
+      `A prova MMR possui ${totalHashes} hashes, excedendo o limite combinado de ${maxHashes} hashes por transação Solana (${SOLANA_TX_PACKET_LIMIT_BYTES} bytes).${splitGuidance}`,
     );
   }
 
@@ -393,7 +407,7 @@ function encodeU32LE(value: number): Uint8Array {
 
 /**
  * Builds an unsigned `anchorRecord` transaction for `arkhe_verify` that initializes
- * a deterministic `Work` PDA (`[b"work", record_hash]`) binding `recordHash` and
+ * a deterministic `Work` PDA (`[b"work", authority, record_hash]`) binding `recordHash` and
  * `metadataUri` (<= 200 UTF-8 bytes) to the signing creator `authority`.
  */
 export async function buildAnchorRecordTx(params: {
@@ -420,7 +434,7 @@ export async function buildAnchorRecordTx(params: {
   const programId = params.programId ?? getArkheProgramId();
   const idlIx = getIdlInstruction('anchorRecord');
   const discriminator = await computeAnchorDiscriminator('global', toSnakeCase(idlIx.name));
-  const [workPda, bump] = deriveWorkPda(params.recordHash, programId);
+  const [workPda, bump] = deriveWorkPda(params.authority, params.recordHash, programId);
 
   const data = concatBytes([
     discriminator,
@@ -580,14 +594,16 @@ export function deriveMmrRootPda(programId: PublicKey = getArkheProgramId()): [P
 }
 
 /**
- * Derives the deterministic `Work` provenance PDA: seeds = [b"work", record_hash].
+ * Derives the deterministic `Work` provenance PDA scoped by creator authority:
+ * seeds = [b"work", authority, record_hash].
  */
 export function deriveWorkPda(
+  authority: PublicKey,
   recordHash: Uint8Array,
   programId: PublicKey = getArkheProgramId(),
 ): [PublicKey, number] {
   assertValid32ByteHash(recordHash, 'Resumo BLAKE3 da obra');
-  return PublicKey.findProgramAddressSync([WORK_SEED, recordHash], programId);
+  return PublicKey.findProgramAddressSync([WORK_SEED, authority.toBytes(), recordHash], programId);
 }
 
 /**
@@ -638,9 +654,11 @@ export function deriveRoyaltyReceiptPda(
 
 /**
  * Builds the canonical 160-byte message signed by `checkpoint.authority` for an
- * Ed25519 royalty settlement voucher.
+ * Ed25519 royalty settlement voucher using the selected 16-byte domain separator
+ * (`ARKHE-ROYALTY-V1` for `settleRoyalty` or `ARKHE-ROY-MMR-V1` for `settleRoyaltyWithMmrProof`).
  */
 export function buildSettlementVoucherMessage(params: {
+  domain?: RoyaltyVoucherDomain;
   programId?: PublicKey;
   recordHash: Uint8Array;
   recipient: PublicKey;
@@ -657,9 +675,15 @@ export function buildSettlementVoucherMessage(params: {
     throw new Error('O slot de expiração do voucher não pode ser negativo.');
   }
 
+  const domain = params.domain ?? ROYALTY_VOUCHER_DOMAIN;
+  const domainBytes = textEncoder.encode(domain);
+  if (domainBytes.byteLength !== 16) {
+    throw new Error('O separador de domínio do voucher deve ter exatamente 16 bytes.');
+  }
+
   const programId = params.programId ?? getArkheProgramId();
   return concatBytes([
-    ROYALTY_VOUCHER_DOMAIN_BYTES,
+    domainBytes,
     programId.toBytes(),
     params.recordHash,
     params.recipient.toBytes(),
@@ -670,7 +694,7 @@ export function buildSettlementVoucherMessage(params: {
 }
 
 /**
- * Decodes an on-chain Anchor `MmrRootCheckpoint` account buffer:
+ * Decodes an on-chain Anchor `MmrRootCheckpoint` account buffer (153 bytes):
  * - [0..8]: 8-byte Anchor account discriminator
  * - [8..40]: authority (Pubkey, 32 bytes)
  * - [40..72]: root ([u8; 32], 32 bytes)
@@ -678,6 +702,7 @@ export function buildSettlementVoucherMessage(params: {
  * - [80..88]: updated_at_slot (u64 LE)
  * - [88]: bump (u8)
  * - [89..121]: pending_authority (Pubkey, 32 bytes)
+ * - [121..153]: slh_dsa_root_commitment ([u8; 32], 32 bytes)
  */
 export function decodeMmrRootCheckpointData(
   pda: PublicKey,
@@ -696,6 +721,7 @@ export function decodeMmrRootCheckpointData(
   const pendingAuthority = isAllZero(pendingAuthorityBytes)
     ? null
     : new PublicKey(pendingAuthorityBytes).toBase58();
+  const slhDsaRootCommitment = raw.slice(121, 153);
 
   return {
     pda: pda.toBase58(),
@@ -706,11 +732,13 @@ export function decodeMmrRootCheckpointData(
     updatedAtSlot,
     bump,
     pendingAuthority,
+    slhDsaRootCommitment,
+    slhDsaRootCommitmentHex: bytesToHex(slhDsaRootCommitment),
   };
 }
 
 /**
- * Encodes an `MmrRootCheckpoint` account payload (useful for testing and local verification).
+ * Encodes an `MmrRootCheckpoint` account payload (153 bytes, useful for testing and local verification).
  */
 export async function encodeMmrRootCheckpointData(checkpoint: {
   authority: PublicKey;
@@ -719,12 +747,19 @@ export async function encodeMmrRootCheckpointData(checkpoint: {
   updatedAtSlot: bigint;
   bump: number;
   pendingAuthority?: PublicKey | null;
+  slhDsaRootCommitment?: Uint8Array | null;
 }): Promise<Uint8Array> {
   assertValid32ByteHash(checkpoint.root, 'Raiz MMR');
+  if (checkpoint.slhDsaRootCommitment && checkpoint.slhDsaRootCommitment.length !== 32) {
+    throw new Error(
+      'Compromisso SLH-DSA deve ter exatamente 32 bytes (64 caracteres hexadecimais).',
+    );
+  }
   const discriminator = await computeAnchorDiscriminator('account', IDL.accounts[0].name);
   const pendingAuthorityBytes = checkpoint.pendingAuthority
     ? checkpoint.pendingAuthority.toBytes()
     : new Uint8Array(32);
+  const slhDsaRootCommitmentBytes = checkpoint.slhDsaRootCommitment ?? new Uint8Array(32);
   return concatBytes([
     discriminator,
     checkpoint.authority.toBytes(),
@@ -733,6 +768,7 @@ export async function encodeMmrRootCheckpointData(checkpoint: {
     encodeU64LE(checkpoint.updatedAtSlot),
     new Uint8Array([checkpoint.bump & 0xff]),
     pendingAuthorityBytes,
+    slhDsaRootCommitmentBytes,
   ]);
 }
 
@@ -764,6 +800,7 @@ function getIdlInstruction(
     | 'proposeAuthority'
     | 'acceptAuthority'
     | 'postMmrRoot'
+    | 'setSlhDsaCommitment'
     | 'verifyMmrInclusion'
     | 'anchorRecord'
     | 'settleRoyalty'
@@ -854,10 +891,11 @@ export async function buildSettleRoyaltyTx(params: {
   const idlIx = getIdlInstruction('settleRoyalty');
   const discriminator = await computeAnchorDiscriminator('global', toSnakeCase(idlIx.name));
   const [checkpointPda] = deriveMmrRootPda(programId);
-  const [workPda] = deriveWorkPda(params.recordHash, programId);
+  const [workPda] = deriveWorkPda(params.recipient, params.recordHash, programId);
   const [receiptPda, receiptBump] = deriveRoyaltyReceiptPda(params.voucher.settlementId, programId);
 
   const voucherMessage = buildSettlementVoucherMessage({
+    domain: ROYALTY_VOUCHER_DOMAIN,
     programId,
     recordHash: params.recordHash,
     recipient: params.recipient,
@@ -927,7 +965,7 @@ export async function buildVerifyMmrInclusionTx(params: {
   bump: number;
 }> {
   assertValid32ByteHash(params.leaf, 'Folha BLAKE3 MMR');
-  const encodedProof = encodeMmrInclusionProofArgs(params.proof);
+  const encodedProof = encodeMmrInclusionProofArgs(params.proof, MAX_VERIFY_MMR_SINGLE_TX_HASHES);
 
   const programId = params.programId ?? getArkheProgramId();
   const idlIx = getIdlInstruction('verifyMmrInclusion');
@@ -983,16 +1021,17 @@ export async function buildSettleRoyaltyWithMmrProofTx(params: {
   if (params.voucher.expirySlot < 0n) {
     throw new Error('O slot de expiração do voucher não pode ser negativo.');
   }
-  const encodedProof = encodeMmrInclusionProofArgs(params.proof);
+  const encodedProof = encodeMmrInclusionProofArgs(params.proof, MAX_SETTLE_MMR_SINGLE_TX_HASHES);
 
   const programId = params.programId ?? getArkheProgramId();
   const idlIx = getIdlInstruction('settleRoyaltyWithMmrProof');
   const discriminator = await computeAnchorDiscriminator('global', toSnakeCase(idlIx.name));
   const [checkpointPda] = deriveMmrRootPda(programId);
-  const [workPda] = deriveWorkPda(params.recordHash, programId);
+  const [workPda] = deriveWorkPda(params.recipient, params.recordHash, programId);
   const [receiptPda, receiptBump] = deriveRoyaltyReceiptPda(params.voucher.settlementId, programId);
 
   const voucherMessage = buildSettlementVoucherMessage({
+    domain: ROYALTY_MMR_VOUCHER_DOMAIN,
     programId,
     recordHash: params.recordHash,
     recipient: params.recipient,
