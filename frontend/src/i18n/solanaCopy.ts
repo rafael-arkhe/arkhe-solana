@@ -219,8 +219,15 @@ export function useSolanaCopy() {
 
 const INSTRUCTION_PLAIN_LABELS: Record<AnchorInstructionName, string> = {
   anchorMemo: 'Registro de Obra',
+  anchorRecord: 'Ancoragem de Obra (PDA)',
+  initializeCheckpoint: 'Inicialização de Checkpoint',
+  proposeAuthority: 'Proposta de Autoridade',
+  acceptAuthority: 'Aceite de Autoridade',
   postMmrRoot: 'Atualização de Checkpoint',
+  setSlhDsaCommitment: 'Compromisso SLH-DSA',
+  verifyMmrInclusion: 'Verificação MMR On-Chain',
   settleRoyalty: 'Liquidação de Royalty',
+  settleRoyaltyWithMmrProof: 'Liquidação de Royalty com Prova MMR',
 };
 
 export const ANCHOR_INSTRUCTION_NAMES = Object.keys(

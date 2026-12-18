@@ -244,21 +244,6 @@ export function useRoyaltySettlementFlow(initialStep: SettlementStep = 1) {
 
     const parsedVoucher = voucherValidation.parsedVoucher;
 
-    let inclusionProof: Uint8Array;
-    try {
-      if (!proofHexInput.trim()) {
-        throw new Error('Informe a prova de inclusão AKG-MMR-v2 serializada em hexadecimal.');
-      }
-      inclusionProof = hexToBytes(proofHexInput);
-      if (inclusionProof.length === 0) {
-        throw new Error('A prova de inclusão AKG-MMR-v2 não pode estar vazia.');
-      }
-    } catch (err) {
-      setFormError(err instanceof Error ? err.message : 'Prova de inclusão AKG-MMR-v2 inválida.');
-      setCurrentStep(2);
-      return;
-    }
-
     setIsSubmitting(true);
     try {
       const result = await executeAnchorTransaction({
@@ -271,8 +256,7 @@ export function useRoyaltySettlementFlow(initialStep: SettlementStep = 1) {
             payer: publicKey,
             recipient,
             amountLamports: lamportsPreview,
-            settlementId: parsedVoucher.settlementId,
-            inclusionProof,
+            voucher: parsedVoucher,
           });
           return transaction;
         },

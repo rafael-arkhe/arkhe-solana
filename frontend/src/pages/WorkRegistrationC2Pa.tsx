@@ -12,7 +12,6 @@ import {
 import { type FormEvent, useMemo, useState } from 'react';
 import {
   ARKHE_MEMO_VERSION,
-  buildAnchorRecordTx,
   encodeArkheMemoPayload,
   MAX_METADATA_URI_BYTES,
   MAX_SPL_MEMO_BYTES,
@@ -32,8 +31,7 @@ import { useSolanaWorkspace } from '../solana/SolanaWorkspaceContext';
 
 export default function WorkRegistrationC2Pa() {
   const { connected, publicKey } = useWallet();
-  const { mode, works, executeAnchorTransaction, registerDemoWork, getRecordExplorerUrl } =
-    useSolanaWorkspace();
+  const { mode, works, registerDemoWork, getRecordExplorerUrl } = useSolanaWorkspace();
   const { t } = useSolanaCopy();
   const isDemo = mode === 'demo';
   const effectiveAuthority = useMemo(
@@ -160,34 +158,10 @@ export default function WorkRegistrationC2Pa() {
       return;
     }
 
-    setIsSubmitting(true);
-    try {
-      const result = await executeAnchorTransaction({
-        instruction: 'anchorMemo',
-        summary: t('registration.summaryLive', {
-          hash: hashHex.slice(0, 10),
-          uri: trimmedUri,
-        }),
-        buildTransaction: async () => {
-          const { transaction } = await buildAnchorRecordTx({
-            authority: effectiveAuthority,
-            recordHash: hashBytes,
-            metadataUri: trimmedUri,
-          });
-          return transaction;
-        },
-        onConfirmed: (sig) => {
-          setLastSignature(sig);
-        },
-      });
-      if (!result) {
-        setSubmitError(
-          'A transação SPL Memo não foi confirmada. Consulte o painel Atividade Anchor & RPC ao lado para detalhes ou tentar novamente.',
-        );
-      }
-    } finally {
-      setIsSubmitting(false);
-    }
+    setIsSubmitting(false);
+    setSubmitError(
+      'A ancoragem on-chain (anchor_record) exige uma pré-autorização Ed25519 ARKHE-ANCHOR-V1 assinada por checkpoint.authority. Configure um emissor de autorizações antes de enviar transações live.',
+    );
   };
 
   return (
