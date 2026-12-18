@@ -35,6 +35,7 @@ export const MAX_SETTLE_MMR_SINGLE_TX_HASHES = 13;
 export const MMR_ROOT_HISTORY_LEN = 16;
 export const MMR_ROOT_CHECKPOINT_BYTE_LEN = 676;
 export const MMR_ROOT_CHECKPOINT_SIZE = MMR_ROOT_CHECKPOINT_BYTE_LEN;
+export const ROYALTY_RECEIPT_BYTE_LEN = 153;
 
 export interface ArkheMemoPayload {
   v: typeof ARKHE_MEMO_VERSION;
