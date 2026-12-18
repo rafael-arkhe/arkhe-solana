@@ -3,11 +3,20 @@
 import { cleanup, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter } from 'react-router-dom';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { SolanaNetworkId } from '../solana/config';
 import CreatorDashboard from './CreatorDashboard';
 
 const SAMPLE_HASH = 'a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90';
 const SAMPLE_SIG = '5xJ2k9mNpQrStUvWxYz1234567890AbCdEfGhIjKlMnOpQrStUvWxYz1234567890';
+
+const mockRefreshWorks = vi.fn();
+const mockSetMode = vi.fn();
+const mockSetNetwork = vi.fn();
+const mockOpenCustomRpcEditor = vi.fn();
+let currentWorksError: string | null = null;
+let currentNetwork: SolanaNetworkId = 'devnet';
+let currentCustomRpcUrl = '';
 
 vi.mock('@solana/wallet-adapter-react', () => ({
   useWallet: () => ({
@@ -25,6 +34,7 @@ vi.mock('../components/ActivityFeedPanel', () => ({
 vi.mock('../solana/SolanaWorkspaceContext', () => ({
   useSolanaWorkspace: () => ({
     mode: 'live' as const,
+    setMode: mockSetMode,
     works: [
       {
         signature: SAMPLE_SIG,
@@ -39,14 +49,27 @@ vi.mock('../solana/SolanaWorkspaceContext', () => ({
       },
     ],
     isLoadingWorks: false,
-    worksError: null,
-    refreshWorks: vi.fn(),
-    network: 'devnet' as const,
+    worksError: currentWorksError,
+    refreshWorks: mockRefreshWorks,
+    network: currentNetwork,
+    customRpcUrl: currentCustomRpcUrl,
+    setNetwork: mockSetNetwork,
+    openCustomRpcEditor: mockOpenCustomRpcEditor,
     programId: '85bCURXZaXqGuFG6iwAUVnjexm5FwNZwUj9odzUAJwaY',
   }),
 }));
 
 describe('CreatorDashboard IconAction accessibility', () => {
+  beforeEach(() => {
+    currentWorksError = null;
+    currentNetwork = 'devnet';
+    currentCustomRpcUrl = '';
+    mockRefreshWorks.mockReset();
+    mockSetMode.mockReset();
+    mockSetNetwork.mockReset();
+    mockOpenCustomRpcEditor.mockReset();
+  });
+
   afterEach(() => {
     cleanup();
   });
@@ -104,5 +127,39 @@ describe('CreatorDashboard IconAction accessibility', () => {
         'Assinatura da transação de Sinfonia C2PA #1 copiada',
       );
     });
+  });
+
+  it('offers custom RPC and Demo Offline recovery actions inside RpcErrorBanner on RPC failure', async () => {
+    currentWorksError =
+      'Limite de requisições (HTTP 429) atingido no RPC público da Solana. Configure um RPC Personalizado.';
+    currentNetwork = 'custom';
+    currentCustomRpcUrl = 'https://devnet-custom.arkhe.example';
+
+    const user = userEvent.setup();
+    render(
+      <MemoryRouter>
+        <CreatorDashboard />
+      </MemoryRouter>,
+    );
+
+    const alert = screen.getByRole('alert');
+    expect(alert.textContent).toContain('Erro de conexão com o RPC Solana');
+    expect(alert.textContent).toContain('HTTP 429');
+
+    await user.click(screen.getByRole('button', { name: 'Tentar novamente' }));
+    expect(mockRefreshWorks).toHaveBeenCalledTimes(1);
+
+    await user.click(screen.getByRole('button', { name: 'Usar RPC Personalizado' }));
+    expect(mockOpenCustomRpcEditor).toHaveBeenCalledTimes(1);
+
+    await user.click(screen.getByRole('button', { name: 'Explorar Demo Offline' }));
+    expect(mockSetMode).toHaveBeenCalledWith('demo');
+
+    const explorerLink = screen.getByRole('link', {
+      name: 'Abrir transação no Solana Explorer',
+    });
+    expect(explorerLink.getAttribute('href')).toBe(
+      `https://explorer.solana.com/tx/${SAMPLE_SIG}?cluster=custom&customUrl=https%3A%2F%2Fdevnet-custom.arkhe.example`,
+    );
   });
 });
