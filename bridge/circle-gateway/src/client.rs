@@ -51,6 +51,8 @@ impl CircleIrisClient {
             ));
         }
         let http = Client::builder()
+            .connect_timeout(connect_timeout)
+            .timeout(request_timeout)
             .build()
             .map_err(|e| CctpError::Transport(e.to_string()))?;
         Ok(Self { base_url, http })
