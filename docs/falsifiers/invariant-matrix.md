@@ -1,6 +1,6 @@
 # Matriz de Invariantes
 
-> **Nota sobre status das crates:** os 5 membros ativos compilados no workspace raiz (`Cargo.toml`) são `arkhe-core`, `arkhe-provenance-mcp`, `arkhe-attestation`, `arkhe-finance` e `arkhe-boot`. Na matriz abaixo, `arkhe-c2pa-bridge` é uma crate isolada (`standalone`), e as demais 5 crates (`arkhe-watermark-llm`, `arkhe-provenance-llm`, `arkhe-royalty-verify`, `arkhe-eu-ai-act` e `arkhe-light-shed-detect`) são componentes planejados (`planned`), ainda não implementados. Consulte [`docs/ROADMAP_COMPONENTS.md`](../ROADMAP_COMPONENTS.md) para o registro completo.
+> **Nota sobre status das crates:** os 4 membros ativos compilados no workspace raiz (`Cargo.toml`) são `arkhe-core`, `arkhe-provenance-mcp`, `arkhe-attestation` e `arkhe-finance`. Na matriz abaixo, `arkhe-c2pa-bridge` é uma crate isolada (`standalone`), e as demais 5 crates (`arkhe-watermark-llm`, `arkhe-provenance-llm`, `arkhe-royalty-verify`, `arkhe-eu-ai-act` e `arkhe-light-shed-detect`) são componentes planejados (`planned`), ainda não implementados. Consulte [`docs/ROADMAP_COMPONENTS.md`](../ROADMAP_COMPONENTS.md) para o registro completo.
 
 | ID | Declaração | Falsificador | Crate | Status |
 | --- | --- | --- | --- | --- |

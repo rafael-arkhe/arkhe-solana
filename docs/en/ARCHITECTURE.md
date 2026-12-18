@@ -18,7 +18,7 @@ The provenance layer operates off-chain and is chain-agnostic. It verifies AI or
 The `arkhe-c2pa-bridge` manages C2PA (ISO 22144) manifests by parsing signatures and anchoring the hash (RecordHash) on Solana (via WormGraph) or on Ethereum (via Ethereum Attestation Service - EAS).
 
 ### Active Workspace Members (`Cargo.toml`):
-* **`arkhe-core`**, **`arkhe-provenance-mcp`**, **`arkhe-attestation`**, **`arkhe-finance`**, and **`arkhe-boot`** are the 5 compiled members of the current Rust workspace.
+* **`arkhe-core`**, **`arkhe-provenance-mcp`**, **`arkhe-attestation`**, and **`arkhe-finance`** are the 4 compiled members of the current Rust workspace.
 * **`arkhe-c2pa-bridge`** is maintained under `crates/arkhe-c2pa-bridge` as a standalone crate outside the root workspace.
 
 ### Planned Modules (`planned` — not yet implemented):
