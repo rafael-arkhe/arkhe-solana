@@ -169,7 +169,7 @@ export default function WorkRegistrationC2Pa() {
     setIsSubmitting(true);
     try {
       const result = await executeAnchorTransaction({
-        instruction: 'anchorRecord',
+        instruction: 'anchorMemo',
         summary: t('registration.summaryLive', {
           hash: hashHex.slice(0, 10),
           uri: trimmedUri,

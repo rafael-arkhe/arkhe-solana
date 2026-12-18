@@ -2,9 +2,7 @@
 
 use crate::program::ArkheVerify;
 use anchor_lang::prelude::*;
-use anchor_lang::solana_program::{
-    blake3, ed25519_program, instruction::Instruction, sysvar::instructions as sysvar_instructions,
-};
+use anchor_lang::solana_program::blake3;
 use anchor_lang::system_program;
 
 declare_id!("85bCURXZaXqGuFG6iwAUVnjexm5FwNZwUj9odzUAJwaY");
@@ -12,118 +10,130 @@ declare_id!("85bCURXZaXqGuFG6iwAUVnjexm5FwNZwUj9odzUAJwaY");
 /// PDA seed for the singleton `MmrRootCheckpoint` account.
 pub const MMR_ROOT_SEED: &[u8] = b"mmr_root";
 
-/// PDA seed prefix for deterministic `Work` provenance accounts (`[b"work", authority, record_hash]`).
-pub const WORK_SEED: &[u8] = b"work";
-
-/// PDA seed prefix for single-use `RoyaltyReceipt` replay-protection accounts.
+/// PDA seed prefix for `RoyaltyReceipt` replay-protection accounts.
 pub const RECEIPT_SEED: &[u8] = b"receipt";
 
-/// Maximum UTF-8 byte length for a `Work.metadata_uri` string.
-pub const MAX_METADATA_URI_LEN: usize = 200;
+/// Number of recent authorized MMR roots retained in the checkpoint ring buffer.
+pub const MMR_ROOT_HISTORY_LEN: usize = 16;
 
-/// Domain separator for canonical Ed25519 royalty settlement vouchers (`settle_royalty`).
-pub const ROYALTY_VOUCHER_DOMAIN: &[u8; 16] = b"ARKHE-ROYALTY-V1";
+/// Domain separation prefix for `AKG-MMR-v2` leaf hashes: `BLAKE3(0x00 || leaf)`.
+pub const DOMAIN_LEAF: u8 = 0x00;
 
-/// Domain separator for Ed25519 royalty settlement vouchers requiring on-chain `AKG-MMR-v2` proof
-/// (`settle_royalty_with_mmr_proof`).
-pub const ROYALTY_MMR_VOUCHER_DOMAIN: &[u8; 16] = b"ARKHE-ROY-MMR-V1";
+/// Domain separation prefix for `AKG-MMR-v2` internal node hashes: `BLAKE3(0x01 || left || right)`.
+pub const DOMAIN_NODE: u8 = 0x01;
 
-/// Exact byte length of a canonical royalty settlement voucher message:
-/// 16 (domain) + 32 (program_id) + 32 (record_hash) + 32 (recipient) + 8 (amount)
-/// + 32 (settlement_id) + 8 (expiry_slot) = 160 bytes.
-pub const ROYALTY_VOUCHER_MESSAGE_LEN: usize = 160;
-
-/// Minimum length of an Ed25519SigVerify precompile instruction header (2-byte header + 14-byte offsets).
-const ED25519_HEADER_LEN: usize = 16;
+/// Domain separation prefix for `AKG-MMR-v2` right-to-left peak bagging:
+/// `BLAKE3(0x02 || total_leaves_u64_le || right_acc || left_peak)`.
+pub const DOMAIN_BAG: u8 = 0x02;
 
 /// Limite de pacote de transação legacy da Solana (IPv6 MTU 1280 - 48 bytes de cabeçalho).
 pub const SOLANA_TX_PACKET_LIMIT_BYTES: usize = 1232;
 
-/// Profundidade máxima permitida de prova de inclusão `AKG-MMR-v2` on-chain
-/// (limita o orçamento de computação Solana e suporta até 2^32 folhas).
-pub const MAX_MMR_PROOF_DEPTH: usize = 32;
+/// Teto combinado de hashes de uma prova `AKG-MMR-v2` que cabe em uma única transação legacy
+/// Solana de 1232 bytes.
+pub const MAX_MMR_SINGLE_TX_HASHES: usize = 30;
 
-/// Número máximo de picos auxiliares permitidos na verificação `AKG-MMR-v2` on-chain.
-pub const MAX_MMR_PEAKS: usize = 32;
+/// Maximum number of proof hashes accepted in an `AKG-MMR-v2` inclusion proof
+/// (at most 63 internal siblings + 63 other peaks for `u64` leaf counts).
+pub const MAX_INCLUSION_PROOF_HASHES: usize = 128;
 
-/// Teto combinado de hashes (`siblings + left_peaks + right_peaks`) de uma prova `AKG-MMR-v2`
-/// que cabe em uma única transação legacy Solana de 1232 bytes na instrução `verify_mmr_inclusion`.
-pub const MAX_VERIFY_MMR_SINGLE_TX_HASHES: usize = 30;
+/// Serialized `AKG-MMR-v2` inclusion proof passed to `settle_royalty`.
+#[derive(AnchorSerialize, AnchorDeserialize, Clone, Debug, PartialEq, Eq)]
+pub struct SerializedInclusionProof {
+    pub expected_root: [u8; 32],
+    pub leaf_index: u64,
+    pub total_leaves: u64,
+    pub hashes: Vec<[u8; 32]>,
+    pub directions: Vec<String>,
+}
 
-/// Teto combinado de hashes (`siblings + left_peaks + right_peaks`) de uma prova `AKG-MMR-v2`
-/// que cabe em uma única transação legacy Solana de 1232 bytes na instrução
-/// `settle_royalty_with_mmr_proof` (com `Ed25519SigVerify` de 272 B e 9 contas).
-pub const MAX_SETTLE_MMR_SINGLE_TX_HASHES: usize = 13;
+/// Computes `LeafHash = BLAKE3(0x00 || leaf)` using Solana's `sol_blake3` syscall on-chain.
+pub fn mmr_leaf_hash(leaf: &[u8]) -> [u8; 32] {
+    blake3::hashv(&[&[DOMAIN_LEAF], leaf]).to_bytes()
+}
 
-/// Número máximo de hashes aceitos em uma prova de inclusão `AKG-MMR-v2` (limite O(log N) para u64).
-pub const MAX_MMR_PROOF_HASHES: usize = 128;
+/// Computes `NodeHash = BLAKE3(0x01 || left || right)` using Solana's `sol_blake3` syscall on-chain.
+pub fn mmr_node_hash(left: &[u8; 32], right: &[u8; 32]) -> [u8; 32] {
+    blake3::hashv(&[&[DOMAIN_NODE], left, right]).to_bytes()
+}
 
-/// Separador de domínio de folha `AKG-MMR-v2`: `BLAKE3(0x00 || leaf)`.
-const MMR_DOMAIN_LEAF: [u8; 1] = [0x00];
-/// Separador de domínio de nó interno `AKG-MMR-v2`: `BLAKE3(0x01 || left || right)`.
-const MMR_DOMAIN_NODE: [u8; 1] = [0x01];
-/// Separador de domínio de empacotamento de picos `AKG-MMR-v2`:
-/// `BLAKE3(0x02 || total_leaves_le || right_acc || left_peak)`.
-const MMR_DOMAIN_BAG: [u8; 1] = [0x02];
+/// Computes `BagHash = BLAKE3(0x02 || total_leaves_u64_le || right_acc || left_peak)`
+/// using Solana's `sol_blake3` syscall on-chain.
+pub fn mmr_bag_hash(total_leaves: u64, right_acc: &[u8; 32], left_peak: &[u8; 32]) -> [u8; 32] {
+    let total_le = total_leaves.to_le_bytes();
+    blake3::hashv(&[&[DOMAIN_BAG], &total_le, right_acc, left_peak]).to_bytes()
+}
 
-/// Empacota picos `AKG-MMR-v2` da direita para a esquerda sobre picos ordenados da maior para a menor montanha.
-pub fn mmr_v2_bag_peaks(total_leaves: u64, peaks: &[[u8; 32]]) -> [u8; 32] {
+/// Bags mountain peaks right-to-left per `AKG-MMR-v2`.
+pub fn mmr_bag_peaks(total_leaves: u64, peaks: &[[u8; 32]]) -> [u8; 32] {
     match peaks.len() {
-        0 => blake3::hashv(&[b""]).to_bytes(),
+        0 => blake3::hash(b"").to_bytes(),
         1 => peaks[0],
         _ => {
-            let mut acc = *peaks.last().expect("peaks non-empty");
-            for left_peak in peaks[..peaks.len() - 1].iter().rev() {
-                acc = mmr_bag_hash(total_leaves, &acc, left_peak);
+            let mut acc = peaks[peaks.len() - 1];
+            for peak in peaks[..peaks.len() - 1].iter().rev() {
+                acc = mmr_bag_hash(total_leaves, &acc, peak);
             }
             acc
         }
     }
 }
 
-/// Calcula o layout determinístico de montanhas `(start_leaf_index, leaf_count, height)` para `total_leaves`.
-pub fn mmr_v2_mountain_layout(total_leaves: u64) -> Vec<(u64, u64, u32)> {
+/// Decomposes `total_leaves` into mountains `(start_leaf_index, leaf_count, height)`
+/// ordered left-to-right from largest power-of-two mountain to smallest.
+pub fn mmr_mountain_layout(total_leaves: u64) -> Vec<(u64, u64, u32)> {
     let mut layout = Vec::new();
-    let mut offset = 0u64;
-    for bit in (0..64u32).rev() {
-        let size = 1u64 << bit;
-        if (total_leaves & size) != 0 {
-            layout.push((offset, size, bit));
-            offset += size;
-        }
+    let mut current_idx = 0u64;
+    let mut remaining = total_leaves;
+
+    while remaining > 0 {
+        let height = 63 - remaining.leading_zeros();
+        let size = 1u64 << height;
+        layout.push((current_idx, size, height));
+        current_idx = current_idx.wrapping_add(size);
+        remaining -= size;
     }
+
     layout
 }
 
-/// Verificador autocontido de prova de inclusão `AKG-MMR-v2` usando a syscall nativa `blake3` da Solana
-/// no formato federado (`hashes` + `directions` com `left`/`right`/`bag_peak_<idx>`).
-pub fn verify_mmr_inclusion_v2(
-    leaf: &[u8],
-    leaf_index: u64,
-    total_leaves: u64,
-    hashes: &[[u8; 32]],
-    directions: &[String],
-    expected_root: &[u8; 32],
-) -> Result<()> {
-    require!(*expected_root != [0u8; 32], ArkheError::InvalidMmrRoot);
-    require!(total_leaves > 0, ArkheError::InvalidLeafCount);
-    require!(leaf_index < total_leaves, ArkheError::MmrIndexOutOfBounds);
+/// Encodes the 64-byte royalty settlement leaf binding `(record_hash, recipient)`.
+pub fn encode_settlement_leaf(record_hash: &[u8; 32], recipient: &Pubkey) -> [u8; 64] {
+    let mut leaf = [0u8; 64];
+    leaf[..32].copy_from_slice(record_hash);
+    leaf[32..].copy_from_slice(recipient.as_ref());
+    leaf
+}
+
+/// Strictly deserializes and verifies an `AKG-MMR-v2` inclusion proof for `leaf`
+/// and returns the verified 32-byte `expected_root`.
+pub fn verify_mmr_inclusion_proof_bytes(leaf: &[u8], proof_bytes: &[u8]) -> Result<[u8; 32]> {
+    require!(!proof_bytes.is_empty(), ArkheError::EmptyProof);
+
+    let mut slice = proof_bytes;
+    let proof = SerializedInclusionProof::deserialize(&mut slice)
+        .map_err(|_| error!(ArkheError::MalformedProof))?;
+    require!(slice.is_empty(), ArkheError::MalformedProof);
+
+    require!(proof.total_leaves > 0, ArkheError::MalformedProof);
     require!(
-        hashes.len() <= MAX_MMR_PROOF_HASHES && directions.len() <= MAX_MMR_PROOF_HASHES,
-        ArkheError::InvalidMmrProofShape
+        proof.leaf_index < proof.total_leaves,
+        ArkheError::MalformedProof
     );
     require!(
-        hashes.len() == directions.len(),
-        ArkheError::InvalidMmrProofShape
+        proof.hashes.len() <= MAX_INCLUSION_PROOF_HASHES
+            && proof.directions.len() <= MAX_INCLUSION_PROOF_HASHES
+            && proof.hashes.len() == proof.directions.len(),
+        ArkheError::MalformedProof
     );
 
-    let layout = mmr_v2_mountain_layout(total_leaves);
+    let layout = mmr_mountain_layout(proof.total_leaves);
     let mut target_peak_idx = None;
     let mut target_start = 0u64;
     let mut target_height = 0u32;
 
     for (i, &(start, size, height)) in layout.iter().enumerate() {
-        if leaf_index >= start && leaf_index - start < size {
+        if proof.leaf_index >= start && proof.leaf_index - start < size {
             target_peak_idx = Some(i);
             target_start = start;
             target_height = height;
@@ -131,27 +141,28 @@ pub fn verify_mmr_inclusion_v2(
         }
     }
 
-    let target_peak_idx = target_peak_idx.ok_or_else(|| error!(ArkheError::MmrIndexOutOfBounds))?;
+    let target_peak_idx = target_peak_idx.ok_or_else(|| error!(ArkheError::MalformedProof))?;
     let expected_steps = (target_height as usize)
         .checked_add(layout.len().saturating_sub(1))
-        .ok_or_else(|| error!(ArkheError::InvalidMmrProofShape))?;
+        .ok_or_else(|| error!(ArkheError::MalformedProof))?;
     require!(
-        hashes.len() == expected_steps,
-        ArkheError::InvalidMmrProofShape
+        proof.hashes.len() == expected_steps,
+        ArkheError::MalformedProof
     );
 
-    let mut current = blake3::hashv(&[&MMR_DOMAIN_LEAF, leaf]).to_bytes();
-    let mut pos = leaf_index - target_start;
+    let mut current = mmr_leaf_hash(leaf);
+    let mut pos = proof.leaf_index - target_start;
 
     for step in 0..(target_height as usize) {
-        let sibling = &hashes[step];
-        let dir = directions[step].as_str();
+        let sibling = &proof.hashes[step];
+        let dir = proof.directions[step].as_str();
         let expect_right = (pos & 1) == 0;
+
         if expect_right {
-            require!(dir == "right", ArkheError::InvalidMmrProofDirection);
+            require!(dir == "right", ArkheError::MalformedProof);
             current = mmr_node_hash(&current, sibling);
         } else {
-            require!(dir == "left", ArkheError::InvalidMmrProofDirection);
+            require!(dir == "left", ArkheError::MalformedProof);
             current = mmr_node_hash(sibling, &current);
         }
         pos >>= 1;
@@ -160,199 +171,43 @@ pub fn verify_mmr_inclusion_v2(
     let mut peaks: Vec<Option<[u8; 32]>> = vec![None; layout.len()];
     peaks[target_peak_idx] = Some(current);
 
-    for step in (target_height as usize)..hashes.len() {
-        let dir = directions[step].as_str();
+    for step in (target_height as usize)..proof.hashes.len() {
+        let dir = proof.directions[step].as_str();
         let idx_str = dir
             .strip_prefix("bag_peak_")
-            .ok_or_else(|| error!(ArkheError::InvalidMmrProofDirection))?;
+            .ok_or_else(|| error!(ArkheError::MalformedProof))?;
         let peak_idx = idx_str
             .parse::<usize>()
-            .map_err(|_| error!(ArkheError::InvalidMmrProofDirection))?;
+            .map_err(|_| error!(ArkheError::MalformedProof))?;
         require!(
             peak_idx < layout.len() && peak_idx != target_peak_idx && peaks[peak_idx].is_none(),
-            ArkheError::InvalidMmrPeakIndex
+            ArkheError::MalformedProof
         );
-        peaks[peak_idx] = Some(hashes[step]);
+        peaks[peak_idx] = Some(proof.hashes[step]);
     }
 
     let resolved_peaks: Vec<[u8; 32]> = peaks
         .into_iter()
         .collect::<Option<Vec<_>>>()
-        .ok_or_else(|| error!(ArkheError::InvalidMmrProofShape))?;
+        .ok_or_else(|| error!(ArkheError::MalformedProof))?;
 
-    let computed_root = mmr_v2_bag_peaks(total_leaves, &resolved_peaks);
-    require!(computed_root == *expected_root, ArkheError::MmrRootMismatch);
-    Ok(())
+    let computed_root = mmr_bag_peaks(proof.total_leaves, &resolved_peaks);
+    require!(
+        computed_root == proof.expected_root,
+        ArkheError::InvalidInclusionProof
+    );
+
+    Ok(proof.expected_root)
 }
 
-/// Prova de inclusão `AKG-MMR-v2` serializada para verificação on-chain via syscall nativa `blake3`.
-#[derive(AnchorSerialize, AnchorDeserialize, Clone, Debug, PartialEq, Eq)]
-pub struct MmrInclusionProofArgs {
-    /// Índice baseado em zero da folha na MMR.
-    pub leaf_index: u64,
-    /// Total de folhas na MMR no momento do checkpoint.
-    pub total_leaves: u64,
-    /// Nós irmãos da folha até o pico da sua montanha (de baixo para cima).
-    pub siblings: Vec<[u8; 32]>,
-    /// Picos das montanhas à esquerda da montanha alvo (da maior para a menor).
-    pub left_peaks: Vec<[u8; 32]>,
-    /// Picos das montanhas à direita da montanha alvo (da maior para a menor).
-    pub right_peaks: Vec<[u8; 32]>,
-}
-
-/// Calcula `LeafHash = BLAKE3(0x00 || leaf)` usando a syscall nativa `blake3` da Solana.
-#[inline]
-pub fn mmr_leaf_hash(leaf: &[u8; 32]) -> [u8; 32] {
-    blake3::hashv(&[&MMR_DOMAIN_LEAF, leaf]).to_bytes()
-}
-
-/// Calcula `NodeHash = BLAKE3(0x01 || left || right)` usando a syscall nativa `blake3` da Solana.
-#[inline]
-pub fn mmr_node_hash(left: &[u8; 32], right: &[u8; 32]) -> [u8; 32] {
-    blake3::hashv(&[&MMR_DOMAIN_NODE, left, right]).to_bytes()
-}
-
-/// Calcula `BagHash = BLAKE3(0x02 || total_leaves_le || right_acc || left_peak)` usando a syscall nativa `blake3`.
-#[inline]
-pub fn mmr_bag_hash(total_leaves: u64, right_acc: &[u8; 32], left_peak: &[u8; 32]) -> [u8; 32] {
-    let total_le = total_leaves.to_le_bytes();
-    blake3::hashv(&[&MMR_DOMAIN_BAG, &total_le, right_acc, left_peak]).to_bytes()
-}
-
-/// Verifica estritamente uma prova de inclusão `AKG-MMR-v2` para `leaf` contra `expected_root`
-/// com profundidade, picos auxiliares e orçamento combinado limitados (`MAX_MMR_PROOF_DEPTH`,
-/// `MAX_MMR_PEAKS` e `max_hashes` específico da instrução).
-pub fn verify_akg_mmr_v2_inclusion(
-    leaf: &[u8; 32],
-    proof: &MmrInclusionProofArgs,
-    expected_root: &[u8; 32],
-    max_hashes: usize,
-) -> Result<()> {
-    require!(*expected_root != [0u8; 32], ArkheError::InvalidMmrRoot);
-    require!(proof.total_leaves > 0, ArkheError::InvalidLeafCount);
-    require!(
-        proof.leaf_index < proof.total_leaves,
-        ArkheError::InvalidMmrProof
-    );
-    require!(
-        proof.siblings.len() <= MAX_MMR_PROOF_DEPTH,
-        ArkheError::MmrProofDepthExceeded
-    );
-    let aux_peaks = proof
-        .left_peaks
-        .len()
-        .checked_add(proof.right_peaks.len())
-        .ok_or_else(|| error!(ArkheError::MmrProofDepthExceeded))?;
-    require!(
-        aux_peaks <= MAX_MMR_PEAKS,
-        ArkheError::MmrProofDepthExceeded
-    );
-    let total_hashes = proof
-        .siblings
-        .len()
-        .checked_add(aux_peaks)
-        .ok_or_else(|| error!(ArkheError::MmrProofDepthExceeded))?;
-    require!(
-        total_hashes <= max_hashes,
-        ArkheError::MmrProofDepthExceeded
-    );
-
-    // Decompõe `total_leaves` em montanhas (potências de 2 da maior para a menor).
-    let mut layout: Vec<(u64, u64, usize)> = Vec::new();
-    let mut current_idx: u64 = 0;
-    let mut remaining = proof.total_leaves;
-    while remaining > 0 {
-        let height = (63 - remaining.leading_zeros()) as usize;
-        let size = 1u64 << height;
-        layout.push((current_idx, size, height));
-        current_idx = current_idx
-            .checked_add(size)
-            .ok_or_else(|| error!(ArkheError::InvalidMmrProof))?;
-        remaining -= size;
-    }
-
-    // Localiza a montanha que contém `proof.leaf_index`.
-    let mut target_peak_idx = None;
-    for (idx, &(start, size, height)) in layout.iter().enumerate() {
-        let end = start
-            .checked_add(size)
-            .ok_or_else(|| error!(ArkheError::InvalidMmrProof))?;
-        if proof.leaf_index >= start && proof.leaf_index < end {
-            target_peak_idx = Some((idx, start, height));
-            break;
-        }
-    }
-    let (peak_idx, mountain_start, expected_height) =
-        target_peak_idx.ok_or_else(|| error!(ArkheError::InvalidMmrProof))?;
-
-    require!(
-        expected_height <= MAX_MMR_PROOF_DEPTH,
-        ArkheError::MmrProofDepthExceeded
-    );
-    require!(
-        proof.siblings.len() == expected_height,
-        ArkheError::InvalidMmrProof
-    );
-    require!(
-        proof.left_peaks.len() == peak_idx,
-        ArkheError::InvalidMmrProof
-    );
-    require!(
-        proof.right_peaks.len() == layout.len().saturating_sub(peak_idx + 1),
-        ArkheError::InvalidMmrProof
-    );
-
-    // Sobe da folha até o pico da montanha alvo.
-    let mut acc = mmr_leaf_hash(leaf);
-    let mut local_pos = proof.leaf_index - mountain_start;
-    for sibling in &proof.siblings {
-        if (local_pos & 1) == 0 {
-            acc = mmr_node_hash(&acc, sibling);
-        } else {
-            acc = mmr_node_hash(sibling, &acc);
-        }
-        local_pos >>= 1;
-    }
-
-    // Empacota os picos da direita para a esquerda conforme `AKG-MMR-v2`.
-    let mut peaks = Vec::with_capacity(layout.len());
-    peaks.extend_from_slice(&proof.left_peaks);
-    peaks.push(acc);
-    peaks.extend_from_slice(&proof.right_peaks);
-
-    let computed_root = match peaks.len() {
-        0 => return err!(ArkheError::InvalidMmrProof),
-        1 => peaks[0],
-        _ => {
-            let mut bagged = peaks[peaks.len() - 1];
-            for peak in peaks[..peaks.len() - 1].iter().rev() {
-                bagged = mmr_bag_hash(proof.total_leaves, &bagged, peak);
-            }
-            bagged
-        }
-    };
-
-    require!(computed_root == *expected_root, ArkheError::InvalidMmrProof);
-    Ok(())
-}
-
-/// Validates that a proposed or initial checkpoint authority key is usable.
-pub fn validate_authority_pubkey(authority: Pubkey) -> Result<()> {
-    require_keys_neq!(authority, Pubkey::default(), ArkheError::InvalidAuthority);
-    require_keys_neq!(authority, system_program::ID, ArkheError::InvalidAuthority);
-    require_keys_neq!(authority, crate::ID, ArkheError::InvalidAuthority);
-    Ok(())
-}
-
-/// Validates that the signer matches the program's configured BPF upgrade authority.
-pub fn validate_upgrade_authority(
-    upgrade_authority_address: Option<Pubkey>,
-    signer: Pubkey,
-) -> Result<()> {
-    match upgrade_authority_address {
-        Some(expected) if expected == signer => Ok(()),
-        _ => err!(ArkheError::UnauthorizedUpgradeAuthority),
-    }
+/// Verifies an `AKG-MMR-v2` inclusion proof binding `(record_hash, recipient)` to a root.
+pub fn verify_settlement_inclusion_proof(
+    record_hash: &[u8; 32],
+    recipient: &Pubkey,
+    proof_bytes: &[u8],
+) -> Result<[u8; 32]> {
+    let leaf = encode_settlement_leaf(record_hash, recipient);
+    verify_mmr_inclusion_proof_bytes(&leaf, proof_bytes)
 }
 
 /// Validates inputs and authority rules for an MMR root checkpoint update.
@@ -363,13 +218,13 @@ pub fn validate_mmr_root_update(
     root: [u8; 32],
     leaf_count: u64,
 ) -> Result<()> {
-    require!(root != [0u8; 32], ArkheError::InvalidMmrRoot);
-    require!(leaf_count > 0, ArkheError::InvalidLeafCount);
     require_keys_neq!(
         existing_authority,
         Pubkey::default(),
-        ArkheError::UnauthorizedRootAuthority
+        ArkheError::CheckpointNotInitialized
     );
+    require!(root != [0u8; 32], ArkheError::InvalidMmrRoot);
+    require!(leaf_count > 0, ArkheError::InvalidLeafCount);
     require_keys_eq!(
         existing_authority,
         signer,
@@ -408,20 +263,19 @@ pub fn validate_slh_dsa_commitment_update(
     Ok(())
 }
 
-/// Validates inputs for anchoring a deterministic `Work` provenance PDA.
-pub fn validate_anchor_record(record_hash: [u8; 32], metadata_uri: &str) -> Result<String> {
-    require!(record_hash != [0u8; 32], ArkheError::InvalidRecordHash);
-    require!(
-        metadata_uri.len() <= MAX_METADATA_URI_LEN,
-        ArkheError::MetadataUriTooLong
+/// Validates inputs for proposing a new checkpoint authority.
+pub fn validate_authority_proposal(current_authority: Pubkey, new_authority: Pubkey) -> Result<()> {
+    require_keys_neq!(
+        new_authority,
+        Pubkey::default(),
+        ArkheError::InvalidAuthority
     );
-    let trimmed = metadata_uri.trim();
-    require!(!trimmed.is_empty(), ArkheError::EmptyMetadataUri);
-    require!(
-        !trimmed.chars().any(|c| c.is_control()),
-        ArkheError::InvalidMetadataUri
+    require_keys_neq!(
+        new_authority,
+        current_authority,
+        ArkheError::InvalidAuthority
     );
-    Ok(trimmed.to_string())
+    Ok(())
 }
 
 /// Validates inputs and recipient constraints for a SOL royalty settlement.
@@ -429,10 +283,7 @@ pub fn validate_royalty_settlement(
     record_hash: [u8; 32],
     amount: u64,
     recipient: Pubkey,
-    work_authority: Pubkey,
     settlement_id: [u8; 32],
-    current_slot: u64,
-    expiry_slot: u64,
 ) -> Result<()> {
     require!(amount > 0, ArkheError::ZeroRoyaltyAmount);
     require!(record_hash != [0u8; 32], ArkheError::InvalidRecordHash);
@@ -440,200 +291,6 @@ pub fn validate_royalty_settlement(
     require_keys_neq!(recipient, Pubkey::default(), ArkheError::InvalidRecipient);
     require_keys_neq!(recipient, system_program::ID, ArkheError::InvalidRecipient);
     require_keys_neq!(recipient, crate::ID, ArkheError::InvalidRecipient);
-    require_keys_eq!(recipient, work_authority, ArkheError::UnauthorizedRecipient);
-    require!(current_slot <= expiry_slot, ArkheError::VoucherExpired);
-    Ok(())
-}
-
-/// Builds the canonical 160-byte message signed by `checkpoint.authority` for a
-/// royalty settlement voucher using the given 16-byte domain separator.
-pub fn build_settlement_voucher_message(
-    domain: &[u8; 16],
-    program_id: &Pubkey,
-    record_hash: &[u8; 32],
-    recipient: &Pubkey,
-    amount: u64,
-    settlement_id: &[u8; 32],
-    expiry_slot: u64,
-) -> [u8; ROYALTY_VOUCHER_MESSAGE_LEN] {
-    let mut message = [0u8; ROYALTY_VOUCHER_MESSAGE_LEN];
-    message[0..16].copy_from_slice(domain);
-    message[16..48].copy_from_slice(program_id.as_ref());
-    message[48..80].copy_from_slice(record_hash);
-    message[80..112].copy_from_slice(recipient.as_ref());
-    message[112..120].copy_from_slice(&amount.to_le_bytes());
-    message[120..152].copy_from_slice(settlement_id);
-    message[152..160].copy_from_slice(&expiry_slot.to_le_bytes());
-    message
-}
-
-fn read_u16_le(data: &[u8], offset: usize) -> Result<u16> {
-    let bytes: [u8; 2] = data
-        .get(offset..offset + 2)
-        .ok_or_else(|| error!(ArkheError::InvalidVoucherSignature))?
-        .try_into()
-        .map_err(|_| error!(ArkheError::InvalidVoucherSignature))?;
-    Ok(u16::from_le_bytes(bytes))
-}
-
-/// Introspects a preceding native Solana `Ed25519SigVerify` precompile instruction
-/// and verifies that:
-/// - It targets the exact native Ed25519 precompile program ID with no accounts.
-/// - It verifies exactly one signature with zero cross-instruction offset indirection.
-/// - The embedded public key matches `expected_authority` verbatim.
-/// - The embedded message matches `expected_message` verbatim.
-pub fn verify_ed25519_voucher_instruction(
-    ix: &Instruction,
-    expected_authority: &Pubkey,
-    expected_message: &[u8],
-) -> Result<()> {
-    require_keys_eq!(
-        ix.program_id,
-        ed25519_program::ID,
-        ArkheError::InvalidVoucherSignature
-    );
-    require!(ix.accounts.is_empty(), ArkheError::InvalidVoucherSignature);
-    require!(
-        ix.data.len() >= ED25519_HEADER_LEN,
-        ArkheError::InvalidVoucherSignature
-    );
-
-    let num_signatures = ix.data[0];
-    let padding = ix.data[1];
-    require!(
-        num_signatures == 1 && padding == 0,
-        ArkheError::InvalidVoucherSignature
-    );
-
-    let signature_offset = read_u16_le(&ix.data, 2)? as usize;
-    let signature_ix_index = read_u16_le(&ix.data, 4)?;
-    let public_key_offset = read_u16_le(&ix.data, 6)? as usize;
-    let public_key_ix_index = read_u16_le(&ix.data, 8)?;
-    let message_data_offset = read_u16_le(&ix.data, 10)? as usize;
-    let message_data_size = read_u16_le(&ix.data, 12)? as usize;
-    let message_ix_index = read_u16_le(&ix.data, 14)?;
-
-    // Strictly forbid cross-instruction offset indirection: all fields must live inline.
-    require!(
-        signature_ix_index == u16::MAX
-            && public_key_ix_index == u16::MAX
-            && message_ix_index == u16::MAX,
-        ArkheError::InvalidVoucherSignature
-    );
-
-    // Offsets must not overlap the 16-byte header.
-    require!(
-        signature_offset >= ED25519_HEADER_LEN
-            && public_key_offset >= ED25519_HEADER_LEN
-            && message_data_offset >= ED25519_HEADER_LEN,
-        ArkheError::InvalidVoucherSignature
-    );
-
-    let sig_end = signature_offset
-        .checked_add(64)
-        .ok_or_else(|| error!(ArkheError::InvalidVoucherSignature))?;
-    let pk_end = public_key_offset
-        .checked_add(32)
-        .ok_or_else(|| error!(ArkheError::InvalidVoucherSignature))?;
-    let msg_end = message_data_offset
-        .checked_add(message_data_size)
-        .ok_or_else(|| error!(ArkheError::InvalidVoucherSignature))?;
-
-    require!(
-        sig_end <= ix.data.len() && pk_end <= ix.data.len() && msg_end <= ix.data.len(),
-        ArkheError::InvalidVoucherSignature
-    );
-
-    let pubkey_bytes = &ix.data[public_key_offset..pk_end];
-    require!(
-        pubkey_bytes == expected_authority.as_ref(),
-        ArkheError::InvalidVoucherSignature
-    );
-
-    require!(
-        message_data_size == expected_message.len(),
-        ArkheError::InvalidVoucherSignature
-    );
-    let message_bytes = &ix.data[message_data_offset..msg_end];
-    require!(
-        message_bytes == expected_message,
-        ArkheError::InvalidVoucherSignature
-    );
-
-    Ok(())
-}
-
-fn execute_royalty_settlement(
-    ctx: Context<SettleRoyalty>,
-    record_hash: [u8; 32],
-    amount: u64,
-    settlement_id: [u8; 32],
-    expiry_slot: u64,
-    expected_domain: &[u8; 16],
-) -> Result<()> {
-    let checkpoint_authority = ctx.accounts.checkpoint.authority;
-    validate_authority_pubkey(checkpoint_authority)?;
-
-    let recipient_key = ctx.accounts.recipient.key();
-    let work_authority = ctx.accounts.work.authority;
-    let slot = Clock::get()?.slot;
-    validate_royalty_settlement(
-        record_hash,
-        amount,
-        recipient_key,
-        work_authority,
-        settlement_id,
-        slot,
-        expiry_slot,
-    )?;
-
-    let ixs_info = ctx.accounts.instructions_sysvar.to_account_info();
-    let current_ix_index = sysvar_instructions::load_current_index_checked(&ixs_info)
-        .map_err(|_| error!(ArkheError::InvalidInstructionsSysvar))?
-        as usize;
-    require!(current_ix_index > 0, ArkheError::MissingVoucherSignature);
-
-    let prev_ix = sysvar_instructions::load_instruction_at_checked(current_ix_index - 1, &ixs_info)
-        .map_err(|_| error!(ArkheError::MissingVoucherSignature))?;
-
-    let expected_message = build_settlement_voucher_message(
-        expected_domain,
-        &crate::ID,
-        &record_hash,
-        &recipient_key,
-        amount,
-        &settlement_id,
-        expiry_slot,
-    );
-    verify_ed25519_voucher_instruction(&prev_ix, &checkpoint_authority, &expected_message)?;
-
-    let cpi_ctx = CpiContext::new(
-        ctx.accounts.system_program.to_account_info(),
-        system_program::Transfer {
-            from: ctx.accounts.payer.to_account_info(),
-            to: ctx.accounts.recipient.to_account_info(),
-        },
-    );
-    system_program::transfer(cpi_ctx, amount)?;
-
-    let receipt = &mut ctx.accounts.receipt;
-    receipt.settlement_id = settlement_id;
-    receipt.record_hash = record_hash;
-    receipt.payer = ctx.accounts.payer.key();
-    receipt.recipient = recipient_key;
-    receipt.amount = amount;
-    receipt.settled_at_slot = slot;
-    receipt.bump = ctx.bumps.receipt;
-
-    emit!(RoyaltySettledEvent {
-        settlement_id,
-        record_hash,
-        payer: ctx.accounts.payer.key(),
-        recipient: recipient_key,
-        amount,
-        slot,
-    });
-
     Ok(())
 }
 
@@ -643,48 +300,38 @@ pub mod arkhe_verify {
 
     /// Initializes the singleton `MmrRootCheckpoint` PDA.
     ///
-    /// Strictly gated on the BPF Upgradeable Loader upgrade authority of this program.
-    pub fn initialize_checkpoint(
-        ctx: Context<InitializeCheckpoint>,
-        authority: Pubkey,
-    ) -> Result<()> {
-        validate_upgrade_authority(
-            ctx.accounts.program_data.upgrade_authority_address,
-            ctx.accounts.upgrade_authority.key(),
-        )?;
-        validate_authority_pubkey(authority)?;
-
-        let slot = Clock::get()?.slot;
+    /// Strictly gated to the BPF upgrade authority of `arkhe_verify`.
+    pub fn initialize_checkpoint(ctx: Context<InitializeCheckpoint>) -> Result<()> {
         let checkpoint = &mut ctx.accounts.checkpoint;
-        checkpoint.authority = authority;
+        let authority_key = ctx.accounts.upgrade_authority.key();
+        let slot = Clock::get()?.slot;
+
+        checkpoint.authority = authority_key;
+        checkpoint.pending_authority = Pubkey::default();
         checkpoint.root = [0u8; 32];
         checkpoint.leaf_count = 0;
         checkpoint.updated_at_slot = slot;
-        checkpoint.bump = ctx.bumps.checkpoint;
-        checkpoint.pending_authority = Pubkey::default();
+        checkpoint.root_history = [[0u8; 32]; MMR_ROOT_HISTORY_LEN];
+        checkpoint.root_history_index = 0;
+        checkpoint.root_history_len = 0;
         checkpoint.slh_dsa_root_commitment = [0u8; 32];
+        checkpoint.bump = ctx.bumps.checkpoint;
 
         emit!(CheckpointInitializedEvent {
-            upgrade_authority: ctx.accounts.upgrade_authority.key(),
-            authority,
+            authority: authority_key,
             slot,
         });
 
         Ok(())
     }
 
-    /// Proposes a new checkpoint authority for two-step key rotation.
+    /// Step 1 of two-step authority rotation: current authority nominates `new_authority`.
     pub fn propose_authority(ctx: Context<ProposeAuthority>, new_authority: Pubkey) -> Result<()> {
-        validate_authority_pubkey(new_authority)?;
-        require_keys_neq!(
-            new_authority,
-            ctx.accounts.checkpoint.authority,
-            ArkheError::InvalidAuthority
-        );
-
-        let slot = Clock::get()?.slot;
         let checkpoint = &mut ctx.accounts.checkpoint;
+        validate_authority_proposal(checkpoint.authority, new_authority)?;
+
         checkpoint.pending_authority = new_authority;
+        let slot = Clock::get()?.slot;
 
         emit!(AuthorityProposedEvent {
             current_authority: checkpoint.authority,
@@ -695,17 +342,27 @@ pub mod arkhe_verify {
         Ok(())
     }
 
-    /// Accepts a pending checkpoint authority rotation.
+    /// Step 2 of two-step authority rotation: nominated `new_authority` accepts control.
     pub fn accept_authority(ctx: Context<AcceptAuthority>) -> Result<()> {
-        let slot = Clock::get()?.slot;
         let checkpoint = &mut ctx.accounts.checkpoint;
+        require_keys_neq!(
+            checkpoint.pending_authority,
+            Pubkey::default(),
+            ArkheError::NoPendingAuthority
+        );
+        require_keys_eq!(
+            checkpoint.pending_authority,
+            ctx.accounts.new_authority.key(),
+            ArkheError::UnauthorizedPendingAuthority
+        );
+
         let previous_authority = checkpoint.authority;
         let new_authority = ctx.accounts.new_authority.key();
-
         checkpoint.authority = new_authority;
         checkpoint.pending_authority = Pubkey::default();
+        let slot = Clock::get()?.slot;
 
-        emit!(AuthorityAcceptedEvent {
+        emit!(AuthorityTransferredEvent {
             previous_authority,
             new_authority,
             slot,
@@ -714,10 +371,7 @@ pub mod arkhe_verify {
         Ok(())
     }
 
-    /// Updates the latest authorized `AKG-MMR-v2` root checkpoint PDA.
-    ///
-    /// Requires `MmrRootCheckpoint` to have been initialized via `initialize_checkpoint`,
-    /// restricts updates to `checkpoint.authority`, and enforces monotonic `leaf_count`.
+    /// Posts a new authorized `AKG-MMR-v2` root into the checkpoint ring buffer.
     pub fn post_mmr_root(ctx: Context<PostMmrRoot>, root: [u8; 32], leaf_count: u64) -> Result<()> {
         let checkpoint = &mut ctx.accounts.checkpoint;
         let signer_key = ctx.accounts.authority.key();
@@ -731,9 +385,7 @@ pub mod arkhe_verify {
         )?;
 
         let slot = Clock::get()?.slot;
-        checkpoint.root = root;
-        checkpoint.leaf_count = leaf_count;
-        checkpoint.updated_at_slot = slot;
+        checkpoint.record_root(root, leaf_count, slot);
 
         emit!(MmrRootPostedEvent {
             authority: signer_key,
@@ -781,129 +433,56 @@ pub mod arkhe_verify {
         Ok(())
     }
 
-    /// Verifica on-chain uma prova de inclusão `AKG-MMR-v2` (via syscall nativa `blake3`)
-    /// contra a raiz armazenada em `MmrRootCheckpoint.root` com profundidade limitada.
-    pub fn verify_mmr_inclusion(
-        ctx: Context<VerifyMmrInclusion>,
-        leaf: [u8; 32],
-        proof: MmrInclusionProofArgs,
-    ) -> Result<()> {
-        let checkpoint = &ctx.accounts.checkpoint;
-        require!(checkpoint.root != [0u8; 32], ArkheError::InvalidMmrRoot);
-        require!(
-            checkpoint.leaf_count > 0 && proof.total_leaves == checkpoint.leaf_count,
-            ArkheError::InvalidLeafCount
-        );
-
-        verify_akg_mmr_v2_inclusion(
-            &leaf,
-            &proof,
-            &checkpoint.root,
-            MAX_VERIFY_MMR_SINGLE_TX_HASHES,
-        )?;
-
-        let slot = Clock::get()?.slot;
-        emit!(MmrInclusionVerifiedEvent {
-            leaf,
-            leaf_index: proof.leaf_index,
-            total_leaves: proof.total_leaves,
-            root: checkpoint.root,
-            slot,
-        });
-
-        Ok(())
-    }
-
-    /// Anchors a 32-byte BLAKE3 work `record_hash` and C2PA `metadata_uri` into a
-    /// deterministic `Work` PDA bound to the signing creator `authority`.
-    pub fn anchor_record(
-        ctx: Context<AnchorRecord>,
-        record_hash: [u8; 32],
-        metadata_uri: String,
-    ) -> Result<()> {
-        let normalized_uri = validate_anchor_record(record_hash, &metadata_uri)?;
-        let authority_key = ctx.accounts.authority.key();
-        let slot = Clock::get()?.slot;
-
-        let work = &mut ctx.accounts.work;
-        work.authority = authority_key;
-        work.record_hash = record_hash;
-        work.metadata_uri = normalized_uri.clone();
-        work.anchored_at_slot = slot;
-        work.bump = ctx.bumps.work;
-
-        emit!(WorkAnchoredEvent {
-            authority: authority_key,
-            record_hash,
-            metadata_uri: normalized_uri,
-            slot,
-        });
-
-        Ok(())
-    }
-
-    /// Settles a SOL royalty payment from `payer` to `work.authority` via System Program CPI
-    /// after verifying an anchored `Work` PDA, a preceding Ed25519 voucher signed by
-    /// `checkpoint.authority` under `ROYALTY_VOUCHER_DOMAIN`, and initializing a single-use
-    /// `RoyaltyReceipt` PDA for replay protection.
+    /// Verifies an `AKG-MMR-v2` inclusion proof binding `(record_hash, recipient)` against
+    /// the checkpoint root ring buffer, transfers SOL to `recipient`, and creates a
+    /// `RoyaltyReceipt` PDA keyed by `[b"receipt", record_hash, settlement_id]` to prevent replay.
     pub fn settle_royalty(
         ctx: Context<SettleRoyalty>,
         record_hash: [u8; 32],
         amount: u64,
         settlement_id: [u8; 32],
-        expiry_slot: u64,
+        proof: Vec<u8>,
     ) -> Result<()> {
-        execute_royalty_settlement(
-            ctx,
-            record_hash,
-            amount,
-            settlement_id,
-            expiry_slot,
-            ROYALTY_VOUCHER_DOMAIN,
-        )
-    }
+        let recipient_key = ctx.accounts.recipient.key();
+        validate_royalty_settlement(record_hash, amount, recipient_key, settlement_id)?;
 
-    /// Liquida um pagamento de royalty em SOL exigindo adicionalmente uma prova de inclusão
-    /// `AKG-MMR-v2` válida vinculando `record_hash` à raiz ancorada em `MmrRootCheckpoint.root`
-    /// e um voucher Ed25519 separado no domínio `ROYALTY_MMR_VOUCHER_DOMAIN`.
-    pub fn settle_royalty_with_mmr_proof(
-        ctx: Context<SettleRoyalty>,
-        record_hash: [u8; 32],
-        amount: u64,
-        settlement_id: [u8; 32],
-        expiry_slot: u64,
-        proof: MmrInclusionProofArgs,
-    ) -> Result<()> {
-        let checkpoint = &ctx.accounts.checkpoint;
-        require!(checkpoint.root != [0u8; 32], ArkheError::InvalidMmrRoot);
+        let proven_root = verify_settlement_inclusion_proof(&record_hash, &recipient_key, &proof)?;
         require!(
-            checkpoint.leaf_count > 0 && proof.total_leaves == checkpoint.leaf_count,
-            ArkheError::InvalidLeafCount
+            ctx.accounts.checkpoint.contains_root(&proven_root),
+            ArkheError::UnknownOrStaleMmrRoot
         );
-        verify_akg_mmr_v2_inclusion(
-            &record_hash,
-            &proof,
-            &checkpoint.root,
-            MAX_SETTLE_MMR_SINGLE_TX_HASHES,
-        )?;
+
+        let cpi_ctx = CpiContext::new(
+            ctx.accounts.system_program.to_account_info(),
+            system_program::Transfer {
+                from: ctx.accounts.payer.to_account_info(),
+                to: ctx.accounts.recipient.to_account_info(),
+            },
+        );
+        system_program::transfer(cpi_ctx, amount)?;
 
         let slot = Clock::get()?.slot;
-        emit!(MmrInclusionVerifiedEvent {
-            leaf: record_hash,
-            leaf_index: proof.leaf_index,
-            total_leaves: proof.total_leaves,
-            root: checkpoint.root,
+        let receipt = &mut ctx.accounts.receipt;
+        receipt.record_hash = record_hash;
+        receipt.settlement_id = settlement_id;
+        receipt.payer = ctx.accounts.payer.key();
+        receipt.recipient = recipient_key;
+        receipt.amount = amount;
+        receipt.root = proven_root;
+        receipt.settled_at_slot = slot;
+        receipt.bump = ctx.bumps.receipt;
+
+        emit!(RoyaltySettledEvent {
+            record_hash,
+            settlement_id,
+            payer: ctx.accounts.payer.key(),
+            recipient: recipient_key,
+            amount,
+            root: proven_root,
             slot,
         });
 
-        execute_royalty_settlement(
-            ctx,
-            record_hash,
-            amount,
-            settlement_id,
-            expiry_slot,
-            ROYALTY_MMR_VOUCHER_DOMAIN,
-        )
+        Ok(())
     }
 }
 
@@ -917,18 +496,16 @@ pub struct InitializeCheckpoint<'info> {
         bump
     )]
     pub checkpoint: Account<'info, MmrRootCheckpoint>,
-    #[account(mut)]
-    pub upgrade_authority: Signer<'info>,
     #[account(
-        constraint = program.programdata_address()? == Some(program_data.key())
-            @ ArkheError::InvalidProgramData
+        constraint = program.programdata_address()? == Some(program_data.key()) @ ArkheError::InvalidProgramData
     )]
     pub program: Program<'info, ArkheVerify>,
     #[account(
-        constraint = program_data.upgrade_authority_address == Some(upgrade_authority.key())
-            @ ArkheError::UnauthorizedUpgradeAuthority
+        constraint = program_data.upgrade_authority_address == Some(upgrade_authority.key()) @ ArkheError::UnauthorizedUpgradeAuthority
     )]
     pub program_data: Account<'info, ProgramData>,
+    #[account(mut)]
+    pub upgrade_authority: Signer<'info>,
     pub system_program: Program<'info, System>,
 }
 
@@ -938,7 +515,7 @@ pub struct ProposeAuthority<'info> {
         mut,
         seeds = [MMR_ROOT_SEED],
         bump = checkpoint.bump,
-        has_one = authority @ ArkheError::UnauthorizedRootAuthority,
+        has_one = authority @ ArkheError::UnauthorizedRootAuthority
     )]
     pub checkpoint: Account<'info, MmrRootCheckpoint>,
     pub authority: Signer<'info>,
@@ -949,11 +526,7 @@ pub struct AcceptAuthority<'info> {
     #[account(
         mut,
         seeds = [MMR_ROOT_SEED],
-        bump = checkpoint.bump,
-        constraint = checkpoint.pending_authority != Pubkey::default()
-            @ ArkheError::NoPendingAuthority,
-        constraint = checkpoint.pending_authority == new_authority.key()
-            @ ArkheError::UnauthorizedPendingAuthority,
+        bump = checkpoint.bump
     )]
     pub checkpoint: Account<'info, MmrRootCheckpoint>,
     pub new_authority: Signer<'info>,
@@ -965,7 +538,7 @@ pub struct PostMmrRoot<'info> {
         mut,
         seeds = [MMR_ROOT_SEED],
         bump = checkpoint.bump,
-        has_one = authority @ ArkheError::UnauthorizedRootAuthority,
+        has_one = authority @ ArkheError::UnauthorizedRootAuthority
     )]
     pub checkpoint: Account<'info, MmrRootCheckpoint>,
     pub authority: Signer<'info>,
@@ -991,66 +564,29 @@ pub struct SetSlhDsaCommitment<'info> {
 }
 
 #[derive(Accounts)]
-pub struct VerifyMmrInclusion<'info> {
-    #[account(
-        seeds = [MMR_ROOT_SEED],
-        bump = checkpoint.bump,
-    )]
-    pub checkpoint: Account<'info, MmrRootCheckpoint>,
-}
-
-#[derive(Accounts)]
-#[instruction(record_hash: [u8; 32])]
-pub struct AnchorRecord<'info> {
-    #[account(
-        init,
-        payer = authority,
-        space = 8 + Work::INIT_SPACE,
-        seeds = [WORK_SEED, authority.key().as_ref(), record_hash.as_ref()],
-        bump
-    )]
-    pub work: Account<'info, Work>,
-    #[account(mut)]
-    pub authority: Signer<'info>,
-    pub system_program: Program<'info, System>,
-}
-
-#[derive(Accounts)]
-#[instruction(record_hash: [u8; 32], amount: u64, settlement_id: [u8; 32], expiry_slot: u64)]
+#[instruction(record_hash: [u8; 32], amount: u64, settlement_id: [u8; 32])]
 pub struct SettleRoyalty<'info> {
     #[account(
         seeds = [MMR_ROOT_SEED],
-        bump = checkpoint.bump,
+        bump = checkpoint.bump
     )]
     pub checkpoint: Account<'info, MmrRootCheckpoint>,
-    #[account(
-        seeds = [WORK_SEED, recipient.key().as_ref(), record_hash.as_ref()],
-        bump = work.bump,
-        constraint = work.record_hash == record_hash @ ArkheError::InvalidRecordHash,
-    )]
-    pub work: Account<'info, Work>,
     #[account(
         init,
         payer = payer,
         space = 8 + RoyaltyReceipt::INIT_SPACE,
-        seeds = [RECEIPT_SEED, settlement_id.as_ref()],
+        seeds = [RECEIPT_SEED, record_hash.as_ref(), settlement_id.as_ref()],
         bump
     )]
     pub receipt: Account<'info, RoyaltyReceipt>,
     #[account(mut)]
     pub payer: Signer<'info>,
-    #[account(
-        mut,
-        constraint = recipient.key() == work.authority @ ArkheError::UnauthorizedRecipient,
-    )]
+    #[account(mut)]
     pub recipient: SystemAccount<'info>,
-    /// CHECK: Verified by address constraint to be the Solana Instructions sysvar.
-    #[account(address = sysvar_instructions::ID @ ArkheError::InvalidInstructionsSysvar)]
-    pub instructions_sysvar: UncheckedAccount<'info>,
     pub system_program: Program<'info, System>,
 }
 
-/// On-chain `AKG-MMR-v2` root checkpoint used by client-side WASM verifiers.
+/// On-chain `AKG-MMR-v2` root checkpoint with a 16-entry ring buffer of recent roots.
 ///
 /// Fase 1 (I-WG-06): inclui `slh_dsa_root_commitment` (32 bytes BLAKE3) ancorado on-chain
 /// para verificação off-chain SLH-DSA-SHA2-128s; a verificação PQ-STARK on-chain é Fase 2.
@@ -1058,42 +594,58 @@ pub struct SettleRoyalty<'info> {
 #[derive(InitSpace)]
 pub struct MmrRootCheckpoint {
     pub authority: Pubkey,
+    pub pending_authority: Pubkey,
     pub root: [u8; 32],
     pub leaf_count: u64,
     pub updated_at_slot: u64,
-    pub bump: u8,
-    pub pending_authority: Pubkey,
+    pub root_history: [[u8; 32]; MMR_ROOT_HISTORY_LEN],
+    pub root_history_index: u8,
+    pub root_history_len: u8,
     pub slh_dsa_root_commitment: [u8; 32],
-}
-
-/// Deterministic on-chain provenance record binding a BLAKE3 work hash to its creator wallet.
-#[account]
-#[derive(InitSpace)]
-pub struct Work {
-    pub authority: Pubkey,
-    pub record_hash: [u8; 32],
-    #[max_len(MAX_METADATA_URI_LEN)]
-    pub metadata_uri: String,
-    pub anchored_at_slot: u64,
     pub bump: u8,
 }
 
-/// Single-use on-chain receipt PDA preventing replay of a signed royalty settlement voucher.
+impl MmrRootCheckpoint {
+    /// Records a newly authorized MMR root into the ring buffer and updates latest metadata.
+    pub fn record_root(&mut self, root: [u8; 32], leaf_count: u64, slot: u64) {
+        self.root = root;
+        self.leaf_count = leaf_count;
+        self.updated_at_slot = slot;
+
+        let idx = (self.root_history_index as usize) % MMR_ROOT_HISTORY_LEN;
+        self.root_history[idx] = root;
+        self.root_history_index = ((idx + 1) % MMR_ROOT_HISTORY_LEN) as u8;
+        if (self.root_history_len as usize) < MMR_ROOT_HISTORY_LEN {
+            self.root_history_len += 1;
+        }
+    }
+
+    /// Returns `true` if `candidate` is a non-zero root present in the recent root ring buffer.
+    pub fn contains_root(&self, candidate: &[u8; 32]) -> bool {
+        if *candidate == [0u8; 32] {
+            return false;
+        }
+        let len = (self.root_history_len as usize).min(MMR_ROOT_HISTORY_LEN);
+        self.root_history[..len].iter().any(|r| r == candidate)
+    }
+}
+
+/// Replay-protection receipt PDA created on every verified `settle_royalty` execution.
 #[account]
 #[derive(InitSpace)]
 pub struct RoyaltyReceipt {
-    pub settlement_id: [u8; 32],
     pub record_hash: [u8; 32],
+    pub settlement_id: [u8; 32],
     pub payer: Pubkey,
     pub recipient: Pubkey,
     pub amount: u64,
+    pub root: [u8; 32],
     pub settled_at_slot: u64,
     pub bump: u8,
 }
 
 #[event]
 pub struct CheckpointInitializedEvent {
-    pub upgrade_authority: Pubkey,
     pub authority: Pubkey,
     pub slot: u64,
 }
@@ -1106,7 +658,7 @@ pub struct AuthorityProposedEvent {
 }
 
 #[event]
-pub struct AuthorityAcceptedEvent {
+pub struct AuthorityTransferredEvent {
     pub previous_authority: Pubkey,
     pub new_authority: Pubkey,
     pub slot: u64,
@@ -1121,28 +673,12 @@ pub struct MmrRootPostedEvent {
 }
 
 #[event]
-pub struct WorkAnchoredEvent {
-    pub authority: Pubkey,
-    pub record_hash: [u8; 32],
-    pub metadata_uri: String,
-    pub slot: u64,
-}
-
-#[event]
 pub struct RoyaltySettledEvent {
-    pub settlement_id: [u8; 32],
     pub record_hash: [u8; 32],
+    pub settlement_id: [u8; 32],
     pub payer: Pubkey,
     pub recipient: Pubkey,
     pub amount: u64,
-    pub slot: u64,
-}
-
-#[event]
-pub struct MmrInclusionVerifiedEvent {
-    pub leaf: [u8; 32],
-    pub leaf_index: u64,
-    pub total_leaves: u64,
     pub root: [u8; 32],
     pub slot: u64,
 }
@@ -1175,44 +711,24 @@ pub enum ArkheError {
     UnauthorizedUpgradeAuthority,
     #[msg("Conta ProgramData inválida para o programa arkhe_verify.")]
     InvalidProgramData,
-    #[msg("Chave pública de autoridade inválida.")]
+    #[msg("Checkpoint MMR ainda não foi inicializado.")]
+    CheckpointNotInitialized,
+    #[msg("Nova autoridade inválida para rotação do checkpoint MMR.")]
     InvalidAuthority,
-    #[msg("Nenhuma rotação de autoridade pendente foi proposta.")]
+    #[msg("Nenhuma autoridade pendente configurada para aceitação.")]
     NoPendingAuthority,
-    #[msg("Apenas a autoridade pendente proposta pode aceitar a titularidade.")]
+    #[msg("Apenas a autoridade pendente nomeada pode aceitar a rotação.")]
     UnauthorizedPendingAuthority,
     #[msg("Identificador de liquidação inválido: não pode ser nulo.")]
     InvalidSettlementId,
-    #[msg("Voucher de liquidação expirado para o slot atual.")]
-    VoucherExpired,
-    #[msg("Conta sysvar de instruções Solana inválida.")]
-    InvalidInstructionsSysvar,
-    #[msg("Instrução Ed25519 de verificação de assinatura do voucher ausente.")]
-    MissingVoucherSignature,
-    #[msg("Assinatura Ed25519 do voucher de liquidação inválida ou não autorizada.")]
-    InvalidVoucherSignature,
-    #[msg("A URI de metadados C2PA não pode estar vazia.")]
-    EmptyMetadataUri,
-    #[msg("A URI de metadados C2PA excede o limite máximo de 200 bytes UTF-8.")]
-    MetadataUriTooLong,
-    #[msg("A URI de metadados C2PA contém caracteres de controle inválidos.")]
-    InvalidMetadataUri,
-    #[msg("O destinatário do royalty deve corresponder à autoridade registrada da obra.")]
-    UnauthorizedRecipient,
-    #[msg("Profundidade ou número de picos da prova MMR excede o limite on-chain.")]
-    MmrProofDepthExceeded,
-    #[msg("Prova de inclusão AKG-MMR-v2 inválida para a raiz ancorada no checkpoint.")]
-    InvalidMmrProof,
-    #[msg("Índice de folha MMR fora dos limites do checkpoint.")]
-    MmrIndexOutOfBounds,
-    #[msg("Formato ou comprimento inválido de prova de inclusão AKG-MMR-v2.")]
-    InvalidMmrProofShape,
-    #[msg("Direção inválida na prova de inclusão AKG-MMR-v2.")]
-    InvalidMmrProofDirection,
-    #[msg("Índice de pico inválido ou duplicado na prova de inclusão AKG-MMR-v2.")]
-    InvalidMmrPeakIndex,
-    #[msg("Raiz AKG-MMR-v2 recalculada não corresponde ao checkpoint on-chain.")]
-    MmrRootMismatch,
+    #[msg("A prova de inclusão AKG-MMR-v2 não pode estar vazia.")]
+    EmptyProof,
+    #[msg("Prova de inclusão AKG-MMR-v2 malformada ou com bytes excedentes.")]
+    MalformedProof,
+    #[msg("Prova de inclusão AKG-MMR-v2 inválida para a obra e destinatário informados.")]
+    InvalidInclusionProof,
+    #[msg("Raiz MMR desconhecida ou expirada fora do buffer circular do checkpoint.")]
+    UnknownOrStaleMmrRoot,
     #[msg("Compromisso SLH-DSA inválido: o resumo BLAKE3 de 32 bytes não pode ser nulo.")]
     InvalidSlhDsaCommitment,
     #[msg("Apenas a autoridade atual do checkpoint ou a upgrade_authority pode atualizar o compromisso SLH-DSA.")]
@@ -1222,41 +738,27 @@ pub enum ArkheError {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use anchor_lang::solana_program::instruction::AccountMeta;
     use anchor_lang::{AccountDeserialize, AccountSerialize, InstructionData};
 
-    fn make_ed25519_ix(
-        authority: &Pubkey,
-        signature: &[u8; 64],
-        message: &[u8],
-        sig_ix_idx: u16,
-        pk_ix_idx: u16,
-        msg_ix_idx: u16,
-    ) -> Instruction {
-        let public_key_offset: u16 = 16;
-        let signature_offset: u16 = 48;
-        let message_data_offset: u16 = 112;
-        let message_data_size: u16 = message.len() as u16;
-
-        let mut data = Vec::with_capacity(112 + message.len());
-        data.push(1u8); // num_signatures
-        data.push(0u8); // padding
-        data.extend_from_slice(&signature_offset.to_le_bytes());
-        data.extend_from_slice(&sig_ix_idx.to_le_bytes());
-        data.extend_from_slice(&public_key_offset.to_le_bytes());
-        data.extend_from_slice(&pk_ix_idx.to_le_bytes());
-        data.extend_from_slice(&message_data_offset.to_le_bytes());
-        data.extend_from_slice(&message_data_size.to_le_bytes());
-        data.extend_from_slice(&msg_ix_idx.to_le_bytes());
-        data.extend_from_slice(authority.as_ref());
-        data.extend_from_slice(signature);
-        data.extend_from_slice(message);
-
-        Instruction {
-            program_id: ed25519_program::ID,
-            accounts: vec![],
-            data,
+    fn hex_to_32(hex_str: &str) -> [u8; 32] {
+        assert_eq!(hex_str.len(), 64);
+        let mut out = [0u8; 32];
+        for i in 0..32 {
+            out[i] = u8::from_str_radix(&hex_str[2 * i..2 * i + 2], 16).unwrap();
         }
+        out
+    }
+
+    fn make_seq_leaf(n: u8) -> [u8; 32] {
+        let mut leaf = [0u8; 32];
+        leaf[31] = n;
+        leaf
+    }
+
+    fn encode_proof(proof: &SerializedInclusionProof) -> Vec<u8> {
+        let mut buf = Vec::new();
+        proof.serialize(&mut buf).unwrap();
+        buf
     }
 
     #[test]
@@ -1265,25 +767,30 @@ mod tests {
             crate::ID.to_string(),
             "85bCURXZaXqGuFG6iwAUVnjexm5FwNZwUj9odzUAJwaY"
         );
-        // 32 (authority) + 32 (root) + 8 (leaf_count) + 8 (updated_at_slot) + 1 (bump) + 32 (pending_authority) + 32 (slh_dsa_root_commitment)
-        assert_eq!(MmrRootCheckpoint::INIT_SPACE, 145);
-        // 32 (authority) + 32 (record_hash) + (4 + 200) (metadata_uri) + 8 (anchored_at_slot) + 1 (bump)
-        assert_eq!(Work::INIT_SPACE, 277);
-        // 32 (settlement_id) + 32 (record_hash) + 32 (payer) + 32 (recipient) + 8 (amount) + 8 (settled_at_slot) + 1 (bump)
-        assert_eq!(RoyaltyReceipt::INIT_SPACE, 145);
+        // 32 (authority) + 32 (pending_authority) + 32 (root) + 8 (leaf_count)
+        // + 8 (updated_at_slot) + 16*32 (root_history) + 1 + 1 + 32 (slh_dsa_root_commitment) + 1
+        assert_eq!(MmrRootCheckpoint::INIT_SPACE, 659);
+        // 32 (record_hash) + 32 (settlement_id) + 32 (payer) + 32 (recipient)
+        // + 8 (amount) + 32 (root) + 8 (settled_at_slot) + 1 (bump)
+        assert_eq!(RoyaltyReceipt::INIT_SPACE, 177);
 
         let (pda, bump) = Pubkey::find_program_address(&[MMR_ROOT_SEED], &crate::ID);
         assert_ne!(pda, Pubkey::default());
 
-        let checkpoint = MmrRootCheckpoint {
+        let mut checkpoint = MmrRootCheckpoint {
             authority: Pubkey::new_unique(),
-            root: [0x42u8; 32],
-            leaf_count: 7,
-            updated_at_slot: 123_456,
-            bump,
             pending_authority: Pubkey::new_unique(),
+            root: [0u8; 32],
+            leaf_count: 0,
+            updated_at_slot: 0,
+            root_history: [[0u8; 32]; MMR_ROOT_HISTORY_LEN],
+            root_history_index: 0,
+            root_history_len: 0,
             slh_dsa_root_commitment: [0xabu8; 32],
+            bump,
         };
+        checkpoint.record_root([0x42u8; 32], 7, 123_456);
+
         let mut buf = Vec::new();
         checkpoint.try_serialize(&mut buf).unwrap();
         assert_eq!(buf.len(), 8 + MmrRootCheckpoint::INIT_SPACE);
@@ -1291,60 +798,75 @@ mod tests {
         let mut slice: &[u8] = &buf;
         let decoded = MmrRootCheckpoint::try_deserialize(&mut slice).unwrap();
         assert_eq!(decoded.authority, checkpoint.authority);
-        assert_eq!(decoded.root, checkpoint.root);
+        assert_eq!(decoded.pending_authority, checkpoint.pending_authority);
+        assert_eq!(decoded.root, [0x42u8; 32]);
         assert_eq!(decoded.leaf_count, 7);
         assert_eq!(decoded.updated_at_slot, 123_456);
+        assert_eq!(decoded.root_history_len, 1);
+        assert_eq!(decoded.root_history_index, 1);
+        assert!(decoded.contains_root(&[0x42u8; 32]));
+        assert_eq!(decoded.slh_dsa_root_commitment, [0xabu8; 32]);
         assert_eq!(decoded.bump, bump);
-        assert_eq!(decoded.pending_authority, checkpoint.pending_authority);
-
-        let settlement_id = [0x99u8; 32];
-        let (receipt_pda, receipt_bump) =
-            Pubkey::find_program_address(&[RECEIPT_SEED, settlement_id.as_ref()], &crate::ID);
-        assert_ne!(receipt_pda, Pubkey::default());
 
         let receipt = RoyaltyReceipt {
-            settlement_id,
             record_hash: [0x11u8; 32],
+            settlement_id: [0x22u8; 32],
             payer: Pubkey::new_unique(),
             recipient: Pubkey::new_unique(),
-            amount: 100_000_000,
-            settled_at_slot: 456_789,
-            bump: receipt_bump,
+            amount: 50_000_000,
+            root: [0x42u8; 32],
+            settled_at_slot: 123_500,
+            bump: 254,
         };
         let mut rbuf = Vec::new();
         receipt.try_serialize(&mut rbuf).unwrap();
         assert_eq!(rbuf.len(), 8 + RoyaltyReceipt::INIT_SPACE);
-
-        let mut rslice: &[u8] = &rbuf;
-        let rdecoded = RoyaltyReceipt::try_deserialize(&mut rslice).unwrap();
-        assert_eq!(rdecoded.settlement_id, settlement_id);
-        assert_eq!(rdecoded.amount, 100_000_000);
-        assert_eq!(rdecoded.bump, receipt_bump);
     }
 
     #[test]
-    fn upgrade_authority_and_authority_validation() {
-        let upgrade_auth = Pubkey::new_unique();
-        let attacker = Pubkey::new_unique();
+    fn ring_buffer_retains_last_16_roots_and_evicts_oldest() {
+        let mut checkpoint = MmrRootCheckpoint {
+            authority: Pubkey::new_unique(),
+            pending_authority: Pubkey::default(),
+            root: [0u8; 32],
+            leaf_count: 0,
+            updated_at_slot: 0,
+            root_history: [[0u8; 32]; MMR_ROOT_HISTORY_LEN],
+            root_history_index: 0,
+            root_history_len: 0,
+            slh_dsa_root_commitment: [0u8; 32],
+            bump: 255,
+        };
 
-        assert!(validate_upgrade_authority(Some(upgrade_auth), upgrade_auth).is_ok());
-        assert!(validate_upgrade_authority(Some(upgrade_auth), attacker).is_err());
-        assert!(validate_upgrade_authority(None, upgrade_auth).is_err());
+        assert!(!checkpoint.contains_root(&[0u8; 32]));
 
-        assert!(validate_authority_pubkey(upgrade_auth).is_ok());
-        assert!(validate_authority_pubkey(Pubkey::default()).is_err());
-        assert!(validate_authority_pubkey(system_program::ID).is_err());
-        assert!(validate_authority_pubkey(crate::ID).is_err());
+        for i in 1u8..=20u8 {
+            let root = [i; 32];
+            checkpoint.record_root(root, u64::from(i), u64::from(i) * 10);
+        }
+
+        assert_eq!(checkpoint.root_history_len as usize, MMR_ROOT_HISTORY_LEN);
+        assert_eq!(checkpoint.root_history_index, 4);
+        assert_eq!(checkpoint.root, [20u8; 32]);
+
+        // Roots 1..=4 were evicted; roots 5..=20 remain valid.
+        for i in 1u8..=4u8 {
+            assert!(!checkpoint.contains_root(&[i; 32]));
+        }
+        for i in 5u8..=20u8 {
+            assert!(checkpoint.contains_root(&[i; 32]));
+        }
     }
 
     #[test]
-    fn post_mmr_root_enforces_initialized_authority_and_monotonicity() {
+    fn post_mmr_root_and_authority_rotation_validation() {
         let authority = Pubkey::new_unique();
+        let new_authority = Pubkey::new_unique();
         let attacker = Pubkey::new_unique();
         let root_v1 = [0x11u8; 32];
         let root_v2 = [0x22u8; 32];
 
-        // Uninitialized checkpoint (Pubkey::default()) is rejected
+        // Uninitialized checkpoint is rejected
         assert!(validate_mmr_root_update(Pubkey::default(), 0, authority, root_v1, 1).is_err());
 
         // Zero root or zero leaf count fails
@@ -1355,250 +877,189 @@ mod tests {
         assert!(validate_mmr_root_update(authority, 1, attacker, root_v2, 2).is_err());
 
         // Authorized signer can advance monotonically
-        assert!(validate_mmr_root_update(authority, 0, authority, root_v1, 1).is_ok());
         assert!(validate_mmr_root_update(authority, 1, authority, root_v2, 5).is_ok());
 
         // Leaf count rollback is rejected
         assert!(validate_mmr_root_update(authority, 5, authority, root_v2, 4).is_err());
+
+        // Authority proposal rejects default or identical authority
+        assert!(validate_authority_proposal(authority, Pubkey::default()).is_err());
+        assert!(validate_authority_proposal(authority, authority).is_err());
+        assert!(validate_authority_proposal(authority, new_authority).is_ok());
     }
 
     #[test]
-    fn anchor_record_enforces_hash_and_metadata_uri_rules() {
-        let record_hash = [0x12u8; 32];
-
-        // Valid URI is trimmed and accepted
-        let uri = validate_anchor_record(record_hash, "  ipfs://bafybeigarkhework  ").unwrap();
-        assert_eq!(uri, "ipfs://bafybeigarkhework");
-
-        // Zero record hash rejected
-        assert!(validate_anchor_record([0u8; 32], "ipfs://ok").is_err());
-
-        // Empty or whitespace-only URI rejected
-        assert!(validate_anchor_record(record_hash, "").is_err());
-        assert!(validate_anchor_record(record_hash, "   \t  ").is_err());
-
-        // URI exceeding 200 UTF-8 bytes rejected
-        let long_uri = format!("ipfs://{}", "a".repeat(MAX_METADATA_URI_LEN));
-        assert!(validate_anchor_record(record_hash, &long_uri).is_err());
-
-        // Control characters rejected
-        assert!(validate_anchor_record(record_hash, "ipfs://bad\nuri").is_err());
-    }
-
-    #[test]
-    fn settle_royalty_enforces_amount_hash_recipient_settlement_id_and_expiry() {
-        let work_authority = Pubkey::new_unique();
-        let wrong_recipient = Pubkey::new_unique();
+    fn settle_royalty_validation_checks_inputs() {
+        let recipient = Pubkey::new_unique();
         let record_hash = [0xabu8; 32];
         let settlement_id = [0xcdu8; 32];
 
-        // Valid settlement passes (including exact expiry slot)
-        assert!(validate_royalty_settlement(
-            record_hash,
-            100_000_000,
-            work_authority,
-            work_authority,
-            settlement_id,
-            100,
-            100,
-        )
-        .is_ok());
-
-        // Recipient mismatch with work.authority rejected
-        assert!(validate_royalty_settlement(
-            record_hash,
-            100_000_000,
-            wrong_recipient,
-            work_authority,
-            settlement_id,
-            100,
-            100,
-        )
-        .is_err());
-
-        // Expired voucher rejected when current_slot > expiry_slot
-        assert!(validate_royalty_settlement(
-            record_hash,
-            100_000_000,
-            work_authority,
-            work_authority,
-            settlement_id,
-            101,
-            100,
-        )
-        .is_err());
-
-        // Zero-amount rejected
-        assert!(validate_royalty_settlement(
-            record_hash,
-            0,
-            work_authority,
-            work_authority,
-            settlement_id,
-            50,
-            100
-        )
-        .is_err());
-
-        // All-zero record hash rejected
-        assert!(validate_royalty_settlement(
-            [0u8; 32],
-            100_000,
-            work_authority,
-            work_authority,
-            settlement_id,
-            50,
-            100
-        )
-        .is_err());
-
-        // All-zero settlement_id rejected
-        assert!(validate_royalty_settlement(
-            record_hash,
-            100_000,
-            work_authority,
-            work_authority,
-            [0u8; 32],
-            50,
-            100
-        )
-        .is_err());
-
-        // Invalid recipients rejected
+        assert!(
+            validate_royalty_settlement(record_hash, 100_000_000, recipient, settlement_id).is_ok()
+        );
+        assert!(validate_royalty_settlement(record_hash, 0, recipient, settlement_id).is_err());
+        assert!(validate_royalty_settlement([0u8; 32], 100_000, recipient, settlement_id).is_err());
+        assert!(validate_royalty_settlement(record_hash, 100_000, recipient, [0u8; 32]).is_err());
         assert!(validate_royalty_settlement(
             record_hash,
             100_000,
             Pubkey::default(),
-            Pubkey::default(),
-            settlement_id,
-            50,
-            100
+            settlement_id
         )
         .is_err());
         assert!(validate_royalty_settlement(
             record_hash,
             100_000,
             system_program::ID,
-            system_program::ID,
-            settlement_id,
-            50,
-            100
+            settlement_id
         )
         .is_err());
-        assert!(validate_royalty_settlement(
-            record_hash,
-            100_000,
-            crate::ID,
-            crate::ID,
-            settlement_id,
-            50,
-            100
-        )
-        .is_err());
+        assert!(
+            validate_royalty_settlement(record_hash, 100_000, crate::ID, settlement_id).is_err()
+        );
     }
 
     #[test]
-    fn ed25519_voucher_introspection_enforces_program_offsets_authority_and_message() {
-        let authority = Pubkey::new_unique();
-        let wrong_authority = Pubkey::new_unique();
-        let recipient = Pubkey::new_unique();
-        let record_hash = [0x33u8; 32];
-        let settlement_id = [0x44u8; 32];
-        let amount = 250_000_000u64;
-        let expiry_slot = 999_000u64;
-        let sig = [0x55u8; 64];
+    fn on_chain_verifier_matches_akg_mmr_v2_golden_vectors() {
+        // Golden vectors from crates/arkhe-mmr (AKG-MMR-v2): sizes 1, 3, 4, 5, 7.
+        struct GoldenCase {
+            leaf: [u8; 32],
+            leaf_index: u64,
+            total_leaves: u64,
+            expected_root: &'static str,
+            hashes: &'static [&'static str],
+            directions: &'static [&'static str],
+        }
 
-        let msg = build_settlement_voucher_message(
-            ROYALTY_VOUCHER_DOMAIN,
-            &crate::ID,
-            &record_hash,
-            &recipient,
-            amount,
-            &settlement_id,
-            expiry_slot,
+        let cases = [
+            GoldenCase {
+                leaf: make_seq_leaf(1),
+                leaf_index: 0,
+                total_leaves: 1,
+                expected_root: "60499eb380feaca0c5b5385982e20abe3b4b3ef7ff5037dfad344b5f8a802c7b",
+                hashes: &[],
+                directions: &[],
+            },
+            GoldenCase {
+                leaf: make_seq_leaf(3),
+                leaf_index: 2,
+                total_leaves: 3,
+                expected_root: "ec10fcf94642ccc8a34d4cf20238df552f645513a0d0edeb9b5c224dbb9c0fa6",
+                hashes: &["f372742b780b1e913a79685dfa797b92716f38576d35b08840a369eafb26360c"],
+                directions: &["bag_peak_0"],
+            },
+            GoldenCase {
+                leaf: make_seq_leaf(3),
+                leaf_index: 2,
+                total_leaves: 4,
+                expected_root: "ff55b1c86c203cbc5c84a79803d4f921e317a8e72c0645535db4c1cc2e7d5d94",
+                hashes: &[
+                    "ae0a16419db8f57ecc730b1fcd8c2957637e5a5dbd83078960759a9b9bf8b637",
+                    "f372742b780b1e913a79685dfa797b92716f38576d35b08840a369eafb26360c",
+                ],
+                directions: &["right", "left"],
+            },
+            GoldenCase {
+                leaf: make_seq_leaf(3),
+                leaf_index: 2,
+                total_leaves: 5,
+                expected_root: "0fe4f06ecbc8bde7d1b8ce50c19575f050d1d69110f1112a3109e7fccc86582f",
+                hashes: &[
+                    "ae0a16419db8f57ecc730b1fcd8c2957637e5a5dbd83078960759a9b9bf8b637",
+                    "f372742b780b1e913a79685dfa797b92716f38576d35b08840a369eafb26360c",
+                    "014486f26ca863608c1ffb242275bbcbcf1479a662124e631d1719a0b795f71a",
+                ],
+                directions: &["right", "left", "bag_peak_1"],
+            },
+            GoldenCase {
+                leaf: make_seq_leaf(3),
+                leaf_index: 2,
+                total_leaves: 7,
+                expected_root: "4a31cdeab4b3724e5b70bf417f6c790d0493daa0ccacaa04fc7e74d5e2db0cfe",
+                hashes: &[
+                    "ae0a16419db8f57ecc730b1fcd8c2957637e5a5dbd83078960759a9b9bf8b637",
+                    "f372742b780b1e913a79685dfa797b92716f38576d35b08840a369eafb26360c",
+                    "3e405514d5bd48d670e457b92c484d3f6089cb692472e9c2ffc6a68415ba1543",
+                    "fbb0dc973121b4536952de0370b3dfd5cc1eb45c432d8b7c33e8142cc9fb91ed",
+                ],
+                directions: &["right", "left", "bag_peak_1", "bag_peak_2"],
+            },
+        ];
+
+        for c in cases {
+            let expected_root = hex_to_32(c.expected_root);
+            let proof = SerializedInclusionProof {
+                expected_root,
+                leaf_index: c.leaf_index,
+                total_leaves: c.total_leaves,
+                hashes: c.hashes.iter().map(|h| hex_to_32(h)).collect(),
+                directions: c.directions.iter().map(|d| (*d).to_string()).collect(),
+            };
+            let bytes = encode_proof(&proof);
+            assert_eq!(
+                verify_mmr_inclusion_proof_bytes(&c.leaf, &bytes).unwrap(),
+                expected_root
+            );
+        }
+    }
+
+    #[test]
+    fn settlement_proof_binds_record_hash_and_recipient_and_rejects_tampering() {
+        let recipient_a = Pubkey::new_unique();
+        let recipient_b = Pubkey::new_unique();
+        let recipient_c = Pubkey::new_unique();
+
+        let rec_1 = [0x11u8; 32];
+        let rec_2 = [0x22u8; 32];
+        let rec_3 = [0x33u8; 32];
+
+        let h1 = mmr_leaf_hash(&encode_settlement_leaf(&rec_1, &recipient_a));
+        let h2 = mmr_leaf_hash(&encode_settlement_leaf(&rec_2, &recipient_b));
+        let h3 = mmr_leaf_hash(&encode_settlement_leaf(&rec_3, &recipient_c));
+
+        let peak0 = mmr_node_hash(&h1, &h2);
+        let peak1 = h3;
+        let root3 = mmr_bag_hash(3, &peak1, &peak0);
+
+        let proof_for_rec2 = SerializedInclusionProof {
+            expected_root: root3,
+            leaf_index: 1,
+            total_leaves: 3,
+            hashes: vec![h1, peak1],
+            directions: vec!["left".to_string(), "bag_peak_1".to_string()],
+        };
+        let proof_bytes = encode_proof(&proof_for_rec2);
+
+        // Valid settlement proof succeeds
+        assert_eq!(
+            verify_settlement_inclusion_proof(&rec_2, &recipient_b, &proof_bytes).unwrap(),
+            root3
         );
-        assert_eq!(msg.len(), ROYALTY_VOUCHER_MESSAGE_LEN);
-        assert_eq!(&msg[0..16], ROYALTY_VOUCHER_DOMAIN);
-        assert_eq!(&msg[16..48], crate::ID.as_ref());
 
-        // Valid inline Ed25519 instruction passes
-        let valid_ix = make_ed25519_ix(&authority, &sig, &msg, u16::MAX, u16::MAX, u16::MAX);
-        assert!(verify_ed25519_voucher_instruction(&valid_ix, &authority, &msg).is_ok());
+        // Wrong recipient rejected
+        assert!(verify_settlement_inclusion_proof(&rec_2, &recipient_a, &proof_bytes).is_err());
 
-        // Wrong program ID rejected
-        let mut wrong_prog = valid_ix.clone();
-        wrong_prog.program_id = system_program::ID;
-        assert!(verify_ed25519_voucher_instruction(&wrong_prog, &authority, &msg).is_err());
-
-        // Non-empty accounts rejected
-        let mut with_accounts = valid_ix.clone();
-        with_accounts
-            .accounts
-            .push(AccountMeta::new_readonly(authority, false));
-        assert!(verify_ed25519_voucher_instruction(&with_accounts, &authority, &msg).is_err());
-
-        // Cross-instruction offset indirection rejected (any index != u16::MAX)
-        let cross_sig = make_ed25519_ix(&authority, &sig, &msg, 0, u16::MAX, u16::MAX);
-        assert!(verify_ed25519_voucher_instruction(&cross_sig, &authority, &msg).is_err());
-        let cross_pk = make_ed25519_ix(&authority, &sig, &msg, u16::MAX, 0, u16::MAX);
-        assert!(verify_ed25519_voucher_instruction(&cross_pk, &authority, &msg).is_err());
-        let cross_msg = make_ed25519_ix(&authority, &sig, &msg, u16::MAX, u16::MAX, 0);
-        assert!(verify_ed25519_voucher_instruction(&cross_msg, &authority, &msg).is_err());
-
-        // Wrong authority rejected
-        assert!(verify_ed25519_voucher_instruction(&valid_ix, &wrong_authority, &msg).is_err());
-
-        // Tampered message field (e.g. amount) rejected
-        let tampered_msg = build_settlement_voucher_message(
-            ROYALTY_VOUCHER_DOMAIN,
-            &crate::ID,
-            &record_hash,
-            &recipient,
-            amount + 1,
-            &settlement_id,
-            expiry_slot,
+        // Tampered record_hash rejected
+        let mut tampered_rec = rec_2;
+        tampered_rec[0] ^= 0xff;
+        assert!(
+            verify_settlement_inclusion_proof(&tampered_rec, &recipient_b, &proof_bytes).is_err()
         );
-        assert!(verify_ed25519_voucher_instruction(&valid_ix, &authority, &tampered_msg).is_err());
 
-        // Multiple signatures in one instruction rejected
-        let mut multi_sig = valid_ix.clone();
-        multi_sig.data[0] = 2;
-        assert!(verify_ed25519_voucher_instruction(&multi_sig, &authority, &msg).is_err());
+        // Empty proof rejected
+        assert!(verify_settlement_inclusion_proof(&rec_2, &recipient_b, &[]).is_err());
 
-        // Truncated data rejected
-        let mut truncated = valid_ix.clone();
-        truncated.data.truncate(10);
-        assert!(verify_ed25519_voucher_instruction(&truncated, &authority, &msg).is_err());
+        // Malformed 1-byte proof rejected
+        assert!(verify_settlement_inclusion_proof(&rec_2, &recipient_b, &[0u8]).is_err());
 
-        // Cross-domain voucher replay rejected (ARKHE-ROY-MMR-V1 vs ARKHE-ROYALTY-V1)
-        let mmr_msg = build_settlement_voucher_message(
-            ROYALTY_MMR_VOUCHER_DOMAIN,
-            &crate::ID,
-            &record_hash,
-            &recipient,
-            amount,
-            &settlement_id,
-            expiry_slot,
-        );
-        assert_eq!(mmr_msg.len(), ROYALTY_VOUCHER_MESSAGE_LEN);
-        assert_eq!(&mmr_msg[0..16], ROYALTY_MMR_VOUCHER_DOMAIN);
-        assert_ne!(ROYALTY_VOUCHER_DOMAIN, ROYALTY_MMR_VOUCHER_DOMAIN);
-
-        let mmr_ix = make_ed25519_ix(&authority, &sig, &mmr_msg, u16::MAX, u16::MAX, u16::MAX);
-        assert!(verify_ed25519_voucher_instruction(&mmr_ix, &authority, &mmr_msg).is_ok());
-        assert!(verify_ed25519_voucher_instruction(&mmr_ix, &authority, &msg).is_err());
-        assert!(verify_ed25519_voucher_instruction(&valid_ix, &authority, &mmr_msg).is_err());
+        // Trailing garbage bytes rejected
+        let mut with_trailing = proof_bytes.clone();
+        with_trailing.extend_from_slice(&[0xde, 0xad]);
+        assert!(verify_settlement_inclusion_proof(&rec_2, &recipient_b, &with_trailing).is_err());
     }
 
     #[test]
     fn instruction_data_encoding_matches_frontend_wire_format() {
-        let init_data = crate::instruction::InitializeCheckpoint {
-            authority: Pubkey::new_unique(),
-        }
-        .data();
-        // 8-byte discriminator + 32-byte authority
-        assert_eq!(init_data.len(), 40);
-
         let post_data = crate::instruction::PostMmrRoot {
             root: [0x11u8; 32],
             leaf_count: 9,
@@ -1607,44 +1068,20 @@ mod tests {
         // 8-byte discriminator + 32-byte root + 8-byte u64 leaf_count
         assert_eq!(post_data.len(), 48);
 
+        let proof = vec![0xaa; 64];
         let settle_data = crate::instruction::SettleRoyalty {
             record_hash: [0x22u8; 32],
             amount: 50_000_000,
             settlement_id: [0x33u8; 32],
-            expiry_slot: 123_456,
+            proof: proof.clone(),
         }
         .data();
-        // 8-byte discriminator + 32-byte record_hash + 8-byte u64 amount + 32-byte settlement_id + 8-byte u64 expiry_slot
-        assert_eq!(settle_data.len(), 88);
-
-        let verify_mmr_data = crate::instruction::VerifyMmrInclusion {
-            leaf: [0x11u8; 32],
-            proof: MmrInclusionProofArgs {
-                leaf_index: 2,
-                total_leaves: 5,
-                siblings: vec![[0x22u8; 32]],
-                left_peaks: vec![],
-                right_peaks: vec![[0x33u8; 32]],
-            },
-        }
-        .data();
-        assert!(verify_mmr_data.len() > 8 + 32 + 8);
-    }
-
-    fn decode_hex_32(s: &str) -> [u8; 32] {
-        assert_eq!(s.len(), 64);
-        let bytes = s.as_bytes();
-        let mut out = [0u8; 32];
-        for i in 0..32 {
-            let hi = (bytes[i * 2] as char).to_digit(16).unwrap() as u8;
-            let lo = (bytes[i * 2 + 1] as char).to_digit(16).unwrap() as u8;
-            out[i] = (hi << 4) | lo;
-        }
-        out
+        // 8 disc + 32 record_hash + 8 amount + 32 settlement_id + 4 vec len + 64 proof
+        assert_eq!(settle_data.len(), 8 + 32 + 8 + 32 + 4 + proof.len());
     }
 
     #[test]
-    fn verify_mmr_inclusion_v2_matches_federated_conformance_vector_and_fails_closed() {
+    fn on_chain_verifier_matches_federated_conformance_vector_and_fails_closed() {
         const FEDERATED_JSON: &str =
             include_str!("../../../tests/vectors/akg_federated_conformance_v1.json");
         let root_hex = "ee920177eec7fb7222df7ad4bfd2b7296ed9701d40d752a4353347ec723bee93";
@@ -1655,353 +1092,57 @@ mod tests {
         assert!(FEDERATED_JSON.contains(root_hex));
         assert!(FEDERATED_JSON.contains(leaf_hex));
 
-        let root = decode_hex_32(root_hex);
-        let leaf = decode_hex_32(leaf_hex);
-        let hashes = vec![
-            decode_hex_32(h0_hex),
-            decode_hex_32(h1_hex),
-            decode_hex_32(h2_hex),
-        ];
+        let root = hex_to_32(root_hex);
+        let leaf = hex_to_32(leaf_hex);
+        let hashes = vec![hex_to_32(h0_hex), hex_to_32(h1_hex), hex_to_32(h2_hex)];
         let directions = vec![
             "right".to_string(),
             "left".to_string(),
             "bag_peak_1".to_string(),
         ];
 
-        // Valid multi-peak AKG-MMR-v2 inclusion proof passes
-        assert!(verify_mmr_inclusion_v2(&leaf, 2, 5, &hashes, &directions, &root).is_ok());
+        let valid_proof = SerializedInclusionProof {
+            expected_root: root,
+            leaf_index: 2,
+            total_leaves: 5,
+            hashes: hashes.clone(),
+            directions: directions.clone(),
+        };
+        let valid_bytes = encode_proof(&valid_proof);
+        assert_eq!(
+            verify_mmr_inclusion_proof_bytes(&leaf, &valid_bytes).unwrap(),
+            root
+        );
 
         // Tampered leaf fails closed
         let mut bad_leaf = leaf;
         bad_leaf[0] ^= 0xff;
-        assert!(verify_mmr_inclusion_v2(&bad_leaf, 2, 5, &hashes, &directions, &root).is_err());
+        assert!(verify_mmr_inclusion_proof_bytes(&bad_leaf, &valid_bytes).is_err());
 
-        // Tampered root fails closed
-        let mut bad_root = root;
-        bad_root[0] ^= 0xff;
-        assert!(verify_mmr_inclusion_v2(&leaf, 2, 5, &hashes, &directions, &bad_root).is_err());
+        // Tampered expected root fails closed
+        let mut bad_root_proof = valid_proof.clone();
+        bad_root_proof.expected_root[0] ^= 0xff;
+        assert!(verify_mmr_inclusion_proof_bytes(&leaf, &encode_proof(&bad_root_proof)).is_err());
 
         // Out-of-bounds leaf index fails closed
-        assert!(verify_mmr_inclusion_v2(&leaf, 5, 5, &hashes, &directions, &root).is_err());
+        let mut oob_proof = valid_proof.clone();
+        oob_proof.leaf_index = 5;
+        assert!(verify_mmr_inclusion_proof_bytes(&leaf, &encode_proof(&oob_proof)).is_err());
 
         // Mismatched hashes/directions length fails closed
-        assert!(verify_mmr_inclusion_v2(&leaf, 2, 5, &hashes[..2], &directions, &root).is_err());
+        let mut mismatch_proof = valid_proof.clone();
+        mismatch_proof.hashes.pop();
+        assert!(verify_mmr_inclusion_proof_bytes(&leaf, &encode_proof(&mismatch_proof)).is_err());
 
         // Invalid direction fails closed
-        let bad_dirs = vec![
-            "right".to_string(),
-            "up".to_string(),
-            "bag_peak_1".to_string(),
-        ];
-        assert!(verify_mmr_inclusion_v2(&leaf, 2, 5, &hashes, &bad_dirs, &root).is_err());
+        let mut bad_dir_proof = valid_proof.clone();
+        bad_dir_proof.directions[1] = "up".to_string();
+        assert!(verify_mmr_inclusion_proof_bytes(&leaf, &encode_proof(&bad_dir_proof)).is_err());
 
         // Duplicate peak index fails closed
-        let dup_peak_dirs = vec![
-            "right".to_string(),
-            "left".to_string(),
-            "bag_peak_0".to_string(),
-        ];
-        assert!(verify_mmr_inclusion_v2(&leaf, 2, 5, &hashes, &dup_peak_dirs, &root).is_err());
-    }
-
-    /// Constrói uma árvore `AKG-MMR-v2` de referência em memória e gera `(root, MmrInclusionProofArgs)`
-    /// para qualquer `leaf_index` em `0..leaves.len()`.
-    fn build_reference_mmr_and_proof(
-        leaves: &[[u8; 32]],
-        leaf_index: usize,
-    ) -> ([u8; 32], MmrInclusionProofArgs) {
-        let total_leaves = leaves.len() as u64;
-        assert!(leaf_index < leaves.len());
-
-        // Decompõe em montanhas (potências de 2 da maior para a menor).
-        type MountainLevels = Vec<Vec<[u8; 32]>>;
-        let mut mountains: Vec<(usize, usize, MountainLevels)> = Vec::new();
-        let mut offset = 0usize;
-        let mut remaining = leaves.len();
-        while remaining > 0 {
-            let height = (usize::BITS - 1 - remaining.leading_zeros()) as usize;
-            let size = 1usize << height;
-            let mut levels = Vec::with_capacity(height + 1);
-            let base: Vec<[u8; 32]> = leaves[offset..offset + size]
-                .iter()
-                .map(mmr_leaf_hash)
-                .collect();
-            levels.push(base);
-            for lvl in 0..height {
-                let prev = &levels[lvl];
-                let mut next = Vec::with_capacity(prev.len() / 2);
-                #[allow(clippy::chunks_exact_to_as_chunks)]
-                for pair in prev.chunks_exact(2) {
-                    next.push(mmr_node_hash(&pair[0], &pair[1]));
-                }
-                levels.push(next);
-            }
-            mountains.push((offset, size, levels));
-            offset += size;
-            remaining -= size;
-        }
-
-        let peaks: Vec<[u8; 32]> = mountains
-            .iter()
-            .map(|(_, _, lvls)| lvls.last().unwrap()[0])
-            .collect();
-        let root = if peaks.len() == 1 {
-            peaks[0]
-        } else {
-            let mut acc = peaks[peaks.len() - 1];
-            for p in peaks[..peaks.len() - 1].iter().rev() {
-                acc = mmr_bag_hash(total_leaves, &acc, p);
-            }
-            acc
-        };
-
-        let target_m = mountains
-            .iter()
-            .position(|(start, size, _)| leaf_index >= *start && leaf_index < *start + *size)
-            .unwrap();
-        let (start, _, ref levels) = mountains[target_m];
-        let mut local_idx = leaf_index - start;
-        let mut siblings = Vec::with_capacity(levels.len() - 1);
-        for level in &levels[..levels.len() - 1] {
-            siblings.push(level[local_idx ^ 1]);
-            local_idx >>= 1;
-        }
-
-        let left_peaks = peaks[..target_m].to_vec();
-        let right_peaks = peaks[target_m + 1..].to_vec();
-
-        (
-            root,
-            MmrInclusionProofArgs {
-                leaf_index: leaf_index as u64,
-                total_leaves,
-                siblings,
-                left_peaks,
-                right_peaks,
-            },
-        )
-    }
-
-    #[test]
-    fn akg_mmr_v2_verifies_single_and_multi_mountain_proofs_and_rejects_tampering() {
-        for count in [1usize, 2, 3, 5, 7, 13] {
-            let leaves: Vec<[u8; 32]> = (0..count)
-                .map(|i| blake3::hash(&[i as u8; 4]).to_bytes())
-                .collect();
-
-            for idx in 0..count {
-                let (root, proof) = build_reference_mmr_and_proof(&leaves, idx);
-                assert!(
-                    verify_akg_mmr_v2_inclusion(
-                        &leaves[idx],
-                        &proof,
-                        &root,
-                        MAX_VERIFY_MMR_SINGLE_TX_HASHES
-                    )
-                    .is_ok(),
-                    "prova válida falhou para count={count}, idx={idx}"
-                );
-
-                // Folha adulterada deve falhar.
-                let mut bad_leaf = leaves[idx];
-                bad_leaf[0] ^= 0xff;
-                assert!(verify_akg_mmr_v2_inclusion(
-                    &bad_leaf,
-                    &proof,
-                    &root,
-                    MAX_VERIFY_MMR_SINGLE_TX_HASHES
-                )
-                .is_err());
-
-                // Raiz adulterada deve falhar.
-                let mut bad_root = root;
-                bad_root[31] ^= 0x01;
-                assert!(verify_akg_mmr_v2_inclusion(
-                    &leaves[idx],
-                    &proof,
-                    &bad_root,
-                    MAX_VERIFY_MMR_SINGLE_TX_HASHES
-                )
-                .is_err());
-
-                // Irmão adulterado deve falhar quando houver irmãos.
-                if !proof.siblings.is_empty() {
-                    let mut bad_proof = proof.clone();
-                    bad_proof.siblings[0][0] ^= 0x80;
-                    assert!(verify_akg_mmr_v2_inclusion(
-                        &leaves[idx],
-                        &bad_proof,
-                        &root,
-                        MAX_VERIFY_MMR_SINGLE_TX_HASHES
-                    )
-                    .is_err());
-                }
-            }
-        }
-    }
-
-    #[test]
-    fn akg_mmr_v2_enforces_max_proof_depth_and_bounds() {
-        let leaf = [0x42u8; 32];
-        let root = [0x99u8; 32];
-
-        // Profundidade acima de MAX_MMR_PROOF_DEPTH é rejeitada.
-        let deep_proof = MmrInclusionProofArgs {
-            leaf_index: 0,
-            total_leaves: 1u64 << 33,
-            siblings: vec![[0x11u8; 32]; MAX_MMR_PROOF_DEPTH + 1],
-            left_peaks: vec![],
-            right_peaks: vec![],
-        };
-        assert!(verify_akg_mmr_v2_inclusion(
-            &leaf,
-            &deep_proof,
-            &root,
-            MAX_VERIFY_MMR_SINGLE_TX_HASHES
-        )
-        .is_err());
-
-        // Soma combinada (siblings + left_peaks + right_peaks) acima de MAX_VERIFY_MMR_SINGLE_TX_HASHES
-        // é rejeitada mesmo quando irmãos e picos ficam isoladamente abaixo de 32.
-        let combined_overflow_proof = MmrInclusionProofArgs {
-            leaf_index: 0,
-            total_leaves: (1u64 << 16) + ((1u64 << 15) - 1),
-            siblings: vec![[0x11u8; 32]; 16],
-            left_peaks: vec![],
-            right_peaks: vec![[0x22u8; 32]; MAX_VERIFY_MMR_SINGLE_TX_HASHES - 15],
-        };
-        assert_eq!(
-            combined_overflow_proof.siblings.len()
-                + combined_overflow_proof.left_peaks.len()
-                + combined_overflow_proof.right_peaks.len(),
-            MAX_VERIFY_MMR_SINGLE_TX_HASHES + 1
-        );
-        let combined_err = verify_akg_mmr_v2_inclusion(
-            &leaf,
-            &combined_overflow_proof,
-            &root,
-            MAX_VERIFY_MMR_SINGLE_TX_HASHES,
-        )
-        .expect_err("prova acima de MAX_VERIFY_MMR_SINGLE_TX_HASHES deve falhar");
-        assert!(
-            combined_err.to_string().contains("MmrProofDepthExceeded"),
-            "erro inesperado: {combined_err}"
-        );
-
-        // Índice fora do intervalo é rejeitado.
-        let oob_proof = MmrInclusionProofArgs {
-            leaf_index: 5,
-            total_leaves: 5,
-            siblings: vec![],
-            left_peaks: vec![],
-            right_peaks: vec![],
-        };
-        assert!(verify_akg_mmr_v2_inclusion(
-            &leaf,
-            &oob_proof,
-            &root,
-            MAX_VERIFY_MMR_SINGLE_TX_HASHES
-        )
-        .is_err());
-
-        // Árvore vazia é rejeitada.
-        let empty_proof = MmrInclusionProofArgs {
-            leaf_index: 0,
-            total_leaves: 0,
-            siblings: vec![],
-            left_peaks: vec![],
-            right_peaks: vec![],
-        };
-        assert!(verify_akg_mmr_v2_inclusion(
-            &leaf,
-            &empty_proof,
-            &root,
-            MAX_VERIFY_MMR_SINGLE_TX_HASHES
-        )
-        .is_err());
-    }
-
-    #[test]
-    fn enforces_max_settle_mmr_single_tx_hashes_13_under_1232_byte_packet_limit() {
-        assert_eq!(MAX_VERIFY_MMR_SINGLE_TX_HASHES, 30);
-        assert_eq!(MAX_SETTLE_MMR_SINGLE_TX_HASHES, 13);
-
-        // Constrói prova criptograficamente válida de exatamente `height` irmãos para uma
-        // montanha perfeita de 2^height folhas (sem exigir alocar 2^30 folhas em memória).
-        let build_synthetic_single_mountain_proof =
-            |height: usize| -> ([u8; 32], [u8; 32], MmrInclusionProofArgs) {
-                let leaf = [0x42u8; 32];
-                let siblings: Vec<[u8; 32]> = (0..height)
-                    .map(|i| [(i as u8).wrapping_add(1); 32])
-                    .collect();
-                let mut root = mmr_leaf_hash(&leaf);
-                for sibling in &siblings {
-                    root = mmr_node_hash(&root, sibling);
-                }
-                let proof = MmrInclusionProofArgs {
-                    leaf_index: 0,
-                    total_leaves: 1u64 << height,
-                    siblings,
-                    left_peaks: vec![],
-                    right_peaks: vec![],
-                };
-                (leaf, root, proof)
-            };
-
-        // 13 hashes passa no teto de `settle_royalty_with_mmr_proof` (<= 1232 B).
-        let (leaf13, root13, proof13) = build_synthetic_single_mountain_proof(13);
-        assert!(verify_akg_mmr_v2_inclusion(
-            &leaf13,
-            &proof13,
-            &root13,
-            MAX_SETTLE_MMR_SINGLE_TX_HASHES
-        )
-        .is_ok());
-
-        // 14 hashes falha com MmrProofDepthExceeded em `settle_royalty_with_mmr_proof` (> 1232 B),
-        // mas continua aceito em `verify_mmr_inclusion` (teto de 30 hashes).
-        let (leaf14, root14, proof14) = build_synthetic_single_mountain_proof(14);
-        let settle_14_err = verify_akg_mmr_v2_inclusion(
-            &leaf14,
-            &proof14,
-            &root14,
-            MAX_SETTLE_MMR_SINGLE_TX_HASHES,
-        )
-        .expect_err("14 hashes deve ser rejeitado por MAX_SETTLE_MMR_SINGLE_TX_HASHES");
-        assert!(
-            settle_14_err.to_string().contains("MmrProofDepthExceeded"),
-            "erro inesperado: {settle_14_err}"
-        );
-        assert!(verify_akg_mmr_v2_inclusion(
-            &leaf14,
-            &proof14,
-            &root14,
-            MAX_VERIFY_MMR_SINGLE_TX_HASHES
-        )
-        .is_ok());
-
-        // 30 hashes continua aceito em `verify_mmr_inclusion`, enquanto 31 hashes é rejeitado.
-        let (leaf30, root30, proof30) = build_synthetic_single_mountain_proof(30);
-        assert!(verify_akg_mmr_v2_inclusion(
-            &leaf30,
-            &proof30,
-            &root30,
-            MAX_VERIFY_MMR_SINGLE_TX_HASHES
-        )
-        .is_ok());
-
-        let (leaf31, root31, proof31) = build_synthetic_single_mountain_proof(31);
-        let verify_31_err = verify_akg_mmr_v2_inclusion(
-            &leaf31,
-            &proof31,
-            &root31,
-            MAX_VERIFY_MMR_SINGLE_TX_HASHES,
-        )
-        .expect_err("31 hashes deve ser rejeitado por MAX_VERIFY_MMR_SINGLE_TX_HASHES");
-        assert!(
-            verify_31_err.to_string().contains("MmrProofDepthExceeded"),
-            "erro inesperado: {verify_31_err}"
-        );
+        let mut dup_peak_proof = valid_proof;
+        dup_peak_proof.directions[2] = "bag_peak_0".to_string();
+        assert!(verify_mmr_inclusion_proof_bytes(&leaf, &encode_proof(&dup_peak_proof)).is_err());
     }
 
     #[test]
@@ -2069,12 +1210,15 @@ mod tests {
         let (_, bump) = Pubkey::find_program_address(&[MMR_ROOT_SEED], &crate::ID);
         let mut checkpoint = MmrRootCheckpoint {
             authority,
+            pending_authority: Pubkey::default(),
             root: [0x11u8; 32],
             leaf_count: 1,
             updated_at_slot: 100,
-            bump,
-            pending_authority: Pubkey::default(),
+            root_history: [[0u8; 32]; MMR_ROOT_HISTORY_LEN],
+            root_history_index: 0,
+            root_history_len: 0,
             slh_dsa_root_commitment: [0u8; 32],
+            bump,
         };
         checkpoint.slh_dsa_root_commitment = commitment_v1;
         let mut buf = Vec::new();

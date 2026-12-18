@@ -510,22 +510,42 @@ describe('Component and page accessibility integration', () => {
     );
   });
 
-  it('RoyaltiesSolanaBlinks associates explicit labels and upgraded control borders and focus rings on Step 1 inputs', () => {
-    const html = renderToStaticMarkup(
+  it('RoyaltiesSolanaBlinks associates explicit labels and upgraded control borders and focus rings on all inputs including Ed25519 voucher fields', () => {
+    const step1Html = renderToStaticMarkup(
       <MemoryRouter>
         <RoyaltiesSolanaBlinks />
       </MemoryRouter>,
     );
 
-    const step1InputIds = ['royalty-record-hash', 'royalty-recipient', 'royalty-amount'];
-
-    for (const id of step1InputIds) {
-      expect(html).toContain(`for="${id}"`);
-      const inputMatch = html.match(new RegExp(`<input[^>]*id="${id}"[^>]*>`));
+    for (const id of ['royalty-record-hash', 'royalty-recipient', 'royalty-amount']) {
+      expect(step1Html).toContain(`for="${id}"`);
+      expect(step1Html).toContain(`id="${id}"`);
+      const inputMatch = step1Html.match(new RegExp(`<input[^>]*id="${id}"[^>]*>`));
       expect(inputMatch?.[0], `Expected input#${id} to render`).toBeTruthy();
-      expect(inputMatch![0]).toContain('focus:ring-2');
-      expect(inputMatch![0]).toContain('focus:ring-primary');
-      expect(inputMatch![0]).toContain('border-outline-interactive');
+      expect(inputMatch?.[0]).toContain('focus:ring-2');
+      expect(inputMatch?.[0]).toContain('focus:ring-primary');
+      expect(inputMatch?.[0]).toContain('border-outline-interactive');
+    }
+
+    const step2Html = renderToStaticMarkup(
+      <MemoryRouter>
+        <RoyaltiesSolanaBlinks initialStep={2} initialShowManualFields />
+      </MemoryRouter>,
+    );
+
+    for (const voucherId of [
+      'voucher-authority',
+      'voucher-expiry-slot',
+      'voucher-settlement-id',
+      'voucher-signature',
+    ]) {
+      expect(step2Html).toContain(`for="${voucherId}"`);
+      expect(step2Html).toContain(`id="${voucherId}"`);
+      const inputMatch = step2Html.match(new RegExp(`<input[^>]*id="${voucherId}"[^>]*>`));
+      expect(inputMatch?.[0], `missing input #${voucherId}`).toBeTruthy();
+      expect(inputMatch?.[0]).toContain('focus:ring-2');
+      expect(inputMatch?.[0]).toContain('focus:ring-primary');
+      expect(inputMatch?.[0]).toContain('border-outline-interactive');
     }
   });
 
