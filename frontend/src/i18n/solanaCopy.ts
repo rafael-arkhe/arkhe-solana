@@ -136,7 +136,7 @@ export const SOLANA_APP_CATALOG = {
   // Work registration page (/registration)
   'registration.title': 'Registrar Obra e Comprovar Autoria',
   'registration.subtitle':
-    'Calcule a impressão digital criptográfica BLAKE3 localmente no navegador e registre a autoria da sua obra na rede Solana sem custo de depósito por conta.',
+    'Calcule a impressão digital criptográfica BLAKE3 localmente no navegador e registre a autoria da sua obra na conta PDA Work via anchor_record com pré-autorização Ed25519 ARKHE-ANCHOR-V1.',
   'registration.walletActionLabel': 'assinar e registrar obras na Solana',
   'registration.step1Heading': '1. Cálculo Local da Impressão Digital (BLAKE3)',
   'registration.step2Heading': '2. Metadados da Obra e Assinatura',

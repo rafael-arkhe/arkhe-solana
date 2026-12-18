@@ -112,6 +112,7 @@ export default function RoyaltiesSolanaBlinks({
                 formattedSol={flow.formattedSol}
                 lamportsPreview={flow.lamportsPreview}
                 programId={flow.programId}
+                settlementInstruction={flow.settlementInstruction}
                 voucherAuthorityInput={flow.voucherAuthorityInput}
                 expirySlotInput={flow.expirySlotInput}
                 settlementIdInput={flow.settlementIdInput}

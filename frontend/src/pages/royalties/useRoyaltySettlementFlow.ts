@@ -1,7 +1,11 @@
 import { useWallet } from '@solana/wallet-adapter-react';
 import { LAMPORTS_PER_SOL, PublicKey } from '@solana/web3.js';
 import { type FormEvent, useEffect, useMemo, useState } from 'react';
-import { buildSettleRoyaltyTx } from '../../anchor/client';
+import {
+  buildSettleRoyaltyTx,
+  buildSettleRoyaltyWithMmrProofTx,
+  decodeMmrInclusionProofHex,
+} from '../../anchor/client';
 import { useSolanaCopy } from '../../i18n/solanaCopy';
 import { hexToBytes, truncateAddress } from '../../solana/config';
 import { useSolanaWorkspace, type WorkspaceWorkRecord } from '../../solana/SolanaWorkspaceContext';
@@ -198,6 +202,10 @@ export function useRoyaltySettlementFlow(initialStep: SettlementStep = 1) {
           'Anexe um voucher JSON válido antes de avançar para a revisão.',
       };
     }
+    const branchCheck = resolveRoyaltySettlementBranch(proofHexInput);
+    if (!branchCheck.ok) {
+      return { ok: false, error: branchCheck.error };
+    }
     return { ok: true };
   };
 
@@ -312,15 +320,35 @@ export function useRoyaltySettlementFlow(initialStep: SettlementStep = 1) {
       return;
     }
 
+    const branchResult = resolveRoyaltySettlementBranch(proofHexInput);
+    if (!branchResult.ok) {
+      setFormError(branchResult.error);
+      setCurrentStep(2);
+      return;
+    }
+
     const parsedVoucher = voucherValidation.parsedVoucher;
+    const settlementBranch = branchResult.branch;
 
     setIsSubmitting(true);
     try {
       const result = await executeAnchorTransaction({
-        instruction: 'settleRoyalty',
+        instruction: settlementBranch.instruction,
         summary: `Liquidação de ${formattedSol} SOL para ${truncateAddress(recipient.toBase58(), 6, 4)}`,
         amountLamports: lamportsPreview.toString(),
         buildTransaction: async () => {
+          if (settlementBranch.mode === 'mmr_proof') {
+            const proof = decodeMmrInclusionProofHex(settlementBranch.proofHex);
+            const { transaction } = await buildSettleRoyaltyWithMmrProofTx({
+              recordHash,
+              payer: publicKey,
+              recipient,
+              amountLamports: lamportsPreview,
+              voucher: parsedVoucher,
+              proof,
+            });
+            return transaction;
+          }
           const { transaction } = await buildSettleRoyaltyTx({
             recordHash,
             payer: publicKey,
@@ -361,6 +389,9 @@ export function useRoyaltySettlementFlow(initialStep: SettlementStep = 1) {
     voucherSignatureInput,
     proofHexInput,
     setProofHexInput,
+    settlementInstruction: (proofHexInput.trim() ? 'settleRoyaltyWithMmrProof' : 'settleRoyalty') as
+      | 'settleRoyalty'
+      | 'settleRoyaltyWithMmrProof',
     voucherFileName,
     voucherParseError,
     voucherValidation,
