@@ -1,4 +1,3 @@
-import { generateAkgMmrV2RootAndProof } from '../mmr/verifier';
 import { getSolanaExplorerUrl, type SolanaNetworkId } from './config';
 import {
   appendDemoRoyaltyActivity,
@@ -227,6 +226,7 @@ export class DemoWorkspaceAdapter implements WorkspaceExecutionAdapter {
     }
 
     const computePromise = (async (): Promise<DemoMmrProofBundle | null> => {
+      const { generateAkgMmrV2RootAndProof } = await import('../mmr/verifier');
       const generatedProofs = await Promise.all(
         orderedWorks.map((_, index) => generateAkgMmrV2RootAndProof(leavesHex, index)),
       );

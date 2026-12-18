@@ -1,5 +1,5 @@
 use arkhe_bridge_relayer::{
-    BridgeProtocol, BridgeRelayerError, CctpInstructionBuilder, CctpSolanaConfig,
+    BridgeHttpConfig, BridgeProtocol, BridgeRelayerError, CctpInstructionBuilder, CctpSolanaConfig,
     NttInstructionBuilder, NttSolanaConfig, PgBridgeReplayStore, SolanaAccountMeta,
     SolanaInstruction, SolanaPubkey, SolanaSubmitterConfig, SolanaTxSubmitter,
     UnifiedBridgeRelayerService, WormholeGuardianSyncProvider, SOLANA_TX_PACKET_LIMIT_BYTES,
@@ -12,22 +12,23 @@ use axum::{Json, Router};
 use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
 use base64::Engine;
 use circle_gateway::{
-    AttestationProvider, CctpBurnEvent, CctpDomain, CctpError, CircleAttestation,
+    AttestationProvider, CctpBurnEvent, CctpDomain, CctpError, CircleAttestation, CircleIrisClient,
+    SettlementNonceStore,
 };
 use k256::ecdsa::SigningKey;
 use postgresql_embedded::{PostgreSQL, SettingsBuilder, VersionReq};
 use serde_json::{json, Value};
-use sqlx::PgPool;
+use sqlx::{PgPool, Row};
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tokio::net::TcpListener;
 use tokio::sync::{Barrier, RwLock};
 use wormhole_ntt::{
     guardian_address_from_signing_key, parse_and_verify_vaa_async_at, sign_vaa, GuardianSet,
     GuardianSetProvider, NttMode, NttRoyaltyPayload, StaticGuardianSetProvider, VaaEnvelopeParams,
-    WormholeChainId, WormholeNttError,
+    VaaProvider, VaaReplayStore, WormholeChainId, WormholeNttError, WormholescanClient,
 };
 
 struct MockSolanaRpcState {
@@ -670,6 +671,379 @@ async fn guardian_rotation_dead_letter_requeue_and_protocol_isolation() -> anyho
     Ok(())
 }
 
+#[derive(Clone)]
+struct PassingPreflight {
+    content_hash: String,
+}
+
+#[async_trait]
+impl arkhe_provenance_mcp::preflight::PreflightPort for PassingPreflight {
+    async fn verify(
+        &self,
+        _request: arkhe_provenance_mcp::preflight::PreflightRequest,
+    ) -> Result<
+        arkhe_provenance_mcp::preflight::VerifiedPreflight,
+        arkhe_provenance_mcp::preflight::PreflightError,
+    > {
+        let evidence = arkhe_provenance_mcp::preflight::PreflightEvidence {
+            result: "PASS".into(),
+            mode: "release".into(),
+            verifier_version: "1.0.0".into(),
+            verifier_sha256: "b".repeat(64),
+            content_hash: self.content_hash.clone(),
+            envelope_hash: None,
+            hard_failures: 0,
+            checks: Vec::new(),
+        };
+        let raw_response = serde_json::to_vec(&evidence).unwrap();
+        Ok(arkhe_provenance_mcp::preflight::VerifiedPreflight {
+            evidence,
+            raw_response,
+        })
+    }
+}
+
+struct FailingAttestations;
+
+#[async_trait]
+impl AttestationProvider for FailingAttestations {
+    async fn fetch_attestation(
+        &self,
+        _source_domain: u32,
+        _source_tx_hash: &str,
+        _message_hash: &str,
+    ) -> Result<CircleAttestation, CctpError> {
+        Err(CctpError::AttestationFailed(
+            "simulated Circle Iris outage".into(),
+        ))
+    }
+}
+
+#[tokio::test]
+async fn provenance_verify_outbox_to_relayer_daemon_and_cross_chain_receipts_e2e(
+) -> anyhow::Result<()> {
+    use arkhe_bridge_relayer::{OutboxStepOutcome, OutboxWorkerConfig, PgBridgeOutboxWorker};
+    use arkhe_provenance_mcp::auth::{AuthSource, AuthenticatedTenant};
+    use arkhe_provenance_mcp::metering::UsageLedger;
+    use arkhe_provenance_mcp::settlement::DurableBridgeSettlementDispatcher;
+    use arkhe_provenance_mcp::tools::provenance::{ProvenanceService, VerifyProvenanceRequest};
+    use sqlx::Row;
+
+    let (pg, pool) = temporary_postgres().await?;
+    sqlx::raw_sql(include_str!(
+        "../../../database/migrations/003_phase_a_metering.sql"
+    ))
+    .execute(&pool)
+    .await?;
+    sqlx::raw_sql(include_str!(
+        "../../../database/migrations/005_durable_bridge_settlement.sql"
+    ))
+    .execute(&pool)
+    .await?;
+    sqlx::raw_sql(include_str!(
+        "../../../database/migrations/010_bridge_settlement_outbox.sql"
+    ))
+    .execute(&pool)
+    .await?;
+
+    let (rpc_url, _rpc_state) = start_mock_solana_validator(0).await;
+    let (guardian_keys, guardian_set) = deterministic_guardian_set(7, 0x30, 4);
+    let mut guardians = StaticGuardianSetProvider::default();
+    guardians.insert(guardian_set);
+    let guardians = Arc::new(guardians);
+
+    let store = Arc::new(PgBridgeReplayStore::new(pool.clone()));
+    let relayer = UnifiedBridgeRelayerService::new(
+        fast_submitter(rpc_url.clone(), 42),
+        store.clone(),
+        Arc::new(ReadyAttestations),
+        cctp_config(),
+        guardians.clone(),
+        ntt_config(),
+        trusted_emitters(),
+        3,
+    )?;
+    let worker = PgBridgeOutboxWorker::new(
+        pool.clone(),
+        relayer,
+        OutboxWorkerConfig {
+            poll_interval: Duration::from_millis(20),
+            retry_backoff: Duration::from_millis(10),
+        },
+    );
+
+    // Non-custodial MCP ProvenanceService wired to DurableBridgeSettlementDispatcher (zero signing keys).
+    let content_hash = "ab".repeat(32);
+    let dispatcher = Arc::new(DurableBridgeSettlementDispatcher::new_outbox(pool.clone()));
+    assert!(!dispatcher.cctp_enabled());
+    assert!(!dispatcher.wormhole_ntt_enabled());
+
+    let provenance_service = ProvenanceService::with_bridge_settlement(
+        Arc::new(UsageLedger::new(pool.clone())),
+        Arc::new(PassingPreflight {
+            content_hash: content_hash.clone(),
+        }),
+        dispatcher,
+        "phase-b-outbox-v1",
+        None,
+    );
+    let auth = AuthenticatedTenant {
+        tenant_id: "tenant-e2e".into(),
+        subject: "sub-e2e".into(),
+        scopes: std::collections::BTreeSet::from(["provenance:verify".to_string()]),
+        cert_thumbprint: None,
+        exp: 4_102_444_800,
+        auth_source: AuthSource::GatewayAssertion,
+    };
+
+    // 1. Enqueue a Circle CCTP job through ProvenanceService::verify.
+    let cctp_work_id = "arkhe:work:e2e-outbox-cctp";
+    let cctp_resp = provenance_service
+        .verify(
+            &auth,
+            VerifyProvenanceRequest {
+                tenant_id: "tenant-e2e".into(),
+                idempotency_key: "idem-e2e-cctp-1".into(),
+                report: serde_json::json!({
+                    "content_hash": content_hash,
+                    "bridge_settlement": {
+                        "protocol": "circle_cctp",
+                        "work_id": cctp_work_id,
+                        "amount_minor_units": 1_500_000,
+                        "currency": "USDC",
+                        "source_chain_id": CctpDomain::Ethereum.id(),
+                        "destination_chain_id": CctpDomain::Solana.id(),
+                        "recipient": SolanaPubkey([0x55; 32]).to_base58(),
+                        "source_tx_hash": "0xfeedface001",
+                        "bridge_nonce": 501,
+                        "message_hash": format!("0x{}", "12".repeat(32)),
+                        "message_bytes_hex": hex::encode(b"cctp-e2e-msg"),
+                        "provenance_hash": content_hash
+                    }
+                }),
+                mode: "release".into(),
+                online: true,
+                c2pa_a: Some("c2pa-a".into()),
+                c2pa_b: Some("c2pa-b".into()),
+                runtime_evidence_digest: None,
+                runtime_object_kind: None,
+                creator_wallet: None,
+                metadata_uri: None,
+            },
+        )
+        .await?;
+    assert_eq!(
+        cctp_resp
+            .bridge_settlement
+            .as_ref()
+            .and_then(|b| b.bridge_status.as_deref()),
+        Some("queued")
+    );
+
+    // 2. Enqueue a Wormhole NTT job through ProvenanceService::verify.
+    let ntt_work_id = "arkhe:work:e2e-outbox-ntt";
+    let (vaa_bytes, vaa_payload) = build_signed_vaa(7, &guardian_keys, 3, 502, ntt_work_id);
+    let ntt_resp = provenance_service
+        .verify(
+            &auth,
+            VerifyProvenanceRequest {
+                tenant_id: "tenant-e2e".into(),
+                idempotency_key: "idem-e2e-ntt-1".into(),
+                report: serde_json::json!({
+                    "content_hash": vaa_payload.provenance_hash,
+                    "bridge_settlement": {
+                        "protocol": "wormhole_ntt",
+                        "work_id": ntt_work_id,
+                        "amount_minor_units": vaa_payload.amount_minor_units,
+                        "currency": "ARKHE",
+                        "source_chain_id": WormholeChainId::Ethereum.id() as u32,
+                        "destination_chain_id": WormholeChainId::Solana.id() as u32,
+                        "recipient": vaa_payload.recipient,
+                        "bridge_nonce": 502,
+                        "raw_vaa_base64": BASE64_STANDARD.encode(&vaa_bytes),
+                        "provenance_hash": vaa_payload.provenance_hash
+                    }
+                }),
+                mode: "release".into(),
+                online: true,
+                c2pa_a: Some("c2pa-a".into()),
+                c2pa_b: Some("c2pa-b".into()),
+                runtime_evidence_digest: None,
+                runtime_object_kind: None,
+                creator_wallet: None,
+                metadata_uri: None,
+            },
+        )
+        .await?;
+    assert_eq!(
+        ntt_resp
+            .bridge_settlement
+            .as_ref()
+            .and_then(|b| b.bridge_status.as_deref()),
+        Some("queued")
+    );
+
+    // 3. Relayer daemon claims and settles both jobs via FOR UPDATE SKIP LOCKED.
+    let cctp_step = worker.process_one(BridgeProtocol::CircleCctp).await?;
+    assert!(matches!(
+        cctp_step,
+        OutboxStepOutcome::Settled {
+            protocol: BridgeProtocol::CircleCctp,
+            ..
+        }
+    ));
+
+    let ntt_step = worker.process_one(BridgeProtocol::WormholeNtt).await?;
+    assert!(
+        matches!(
+            ntt_step,
+            OutboxStepOutcome::Settled {
+                protocol: BridgeProtocol::WormholeNtt,
+                ..
+            }
+        ),
+        "expected Settled for Wormhole NTT, got {ntt_step:?}"
+    );
+
+    // 4. Verify both settled receipts are persisted in cross_chain_receipts and outbox is marked settled.
+    let cctp_receipts: i64 = sqlx::query(
+        "SELECT COUNT(*) AS count FROM cross_chain_receipts WHERE work_id = $1 AND protocol = 'circle_cctp' AND status = 'settled'",
+    )
+    .bind(cctp_work_id)
+    .fetch_one(&pool)
+    .await?
+    .get("count");
+    assert_eq!(cctp_receipts, 1);
+
+    let ntt_receipts: i64 = sqlx::query(
+        "SELECT COUNT(*) AS count FROM cross_chain_receipts WHERE work_id = $1 AND protocol = 'wormhole_ntt' AND status = 'settled'",
+    )
+    .bind(ntt_work_id)
+    .fetch_one(&pool)
+    .await?
+    .get("count");
+    assert_eq!(ntt_receipts, 1);
+
+    let settled_outbox: i64 = sqlx::query(
+        "SELECT COUNT(*) AS count FROM bridge_settlement_outbox WHERE status = 'settled'",
+    )
+    .fetch_one(&pool)
+    .await?
+    .get("count");
+    assert_eq!(settled_outbox, 2);
+
+    // 5. Protocol isolation & dead-letter: Circle Iris outage moves exhausted CCTP job to dead_letter
+    //    without blocking Wormhole NTT outbox processing.
+    let broken_cctp_relayer = UnifiedBridgeRelayerService::new(
+        fast_submitter(rpc_url, 43),
+        store,
+        Arc::new(FailingAttestations),
+        cctp_config(),
+        guardians,
+        ntt_config(),
+        trusted_emitters(),
+        3,
+    )?;
+    let isolated_worker = PgBridgeOutboxWorker::new(
+        pool.clone(),
+        broken_cctp_relayer,
+        OutboxWorkerConfig {
+            poll_interval: Duration::from_millis(20),
+            retry_backoff: Duration::from_millis(1),
+        },
+    );
+
+    let (ntt_iso_vaa, ntt_iso_payload) =
+        build_signed_vaa(7, &guardian_keys, 3, 503, "arkhe:work:e2e-iso-ntt");
+    let _ = provenance_service
+        .verify(
+            &auth,
+            VerifyProvenanceRequest {
+                tenant_id: "tenant-e2e".into(),
+                idempotency_key: "idem-e2e-cctp-dl".into(),
+                report: serde_json::json!({
+                    "content_hash": content_hash,
+                    "bridge_settlement": {
+                        "protocol": "circle_cctp",
+                        "work_id": "arkhe:work:e2e-cctp-dl",
+                        "amount_minor_units": 100_000,
+                        "currency": "USDC",
+                        "source_chain_id": CctpDomain::Ethereum.id(),
+                        "destination_chain_id": CctpDomain::Solana.id(),
+                        "recipient": SolanaPubkey([0x55; 32]).to_base58(),
+                        "source_tx_hash": "0xfeedface002",
+                        "bridge_nonce": 504,
+                        "message_hash": format!("0x{}", "34".repeat(32)),
+                        "provenance_hash": content_hash
+                    }
+                }),
+                mode: "release".into(),
+                online: true,
+                c2pa_a: Some("c2pa-a".into()),
+                c2pa_b: Some("c2pa-b".into()),
+                runtime_evidence_digest: None,
+                runtime_object_kind: None,
+                creator_wallet: None,
+                metadata_uri: None,
+            },
+        )
+        .await?;
+    // Cap max_attempts=1 so first failure transitions directly to dead_letter.
+    sqlx::query(
+        "UPDATE bridge_settlement_outbox SET max_attempts = 1 WHERE idempotency_key = 'idem-e2e-cctp-dl'",
+    )
+    .execute(&pool)
+    .await?;
+
+    let _ = provenance_service
+        .verify(
+            &auth,
+            VerifyProvenanceRequest {
+                tenant_id: "tenant-e2e".into(),
+                idempotency_key: "idem-e2e-ntt-iso".into(),
+                report: serde_json::json!({
+                    "content_hash": ntt_iso_payload.provenance_hash,
+                    "bridge_settlement": {
+                        "protocol": "wormhole_ntt",
+                        "work_id": "arkhe:work:e2e-iso-ntt",
+                        "amount_minor_units": ntt_iso_payload.amount_minor_units,
+                        "currency": "ARKHE",
+                        "source_chain_id": WormholeChainId::Ethereum.id() as u32,
+                        "destination_chain_id": WormholeChainId::Solana.id() as u32,
+                        "recipient": ntt_iso_payload.recipient,
+                        "bridge_nonce": 503,
+                        "raw_vaa_base64": BASE64_STANDARD.encode(&ntt_iso_vaa),
+                        "provenance_hash": ntt_iso_payload.provenance_hash
+                    }
+                }),
+                mode: "release".into(),
+                online: true,
+                c2pa_a: Some("c2pa-a".into()),
+                c2pa_b: Some("c2pa-b".into()),
+                runtime_evidence_digest: None,
+                runtime_object_kind: None,
+                creator_wallet: None,
+                metadata_uri: None,
+            },
+        )
+        .await?;
+
+    let dl_step = isolated_worker
+        .process_one(BridgeProtocol::CircleCctp)
+        .await?;
+    assert!(matches!(dl_step, OutboxStepOutcome::DeadLettered { .. }));
+
+    // Wormhole NTT worker settles unimpeded despite Circle Iris outage.
+    let iso_ntt_step = isolated_worker
+        .process_one(BridgeProtocol::WormholeNtt)
+        .await?;
+    assert!(matches!(iso_ntt_step, OutboxStepOutcome::Settled { .. }));
+
+    pool.close().await;
+    pg.stop().await?;
+    Ok(())
+}
+
 #[tokio::test]
 async fn canonical_cctp_and_ntt_instruction_builders_and_packet_size_guard() -> anyhow::Result<()> {
     let (rpc_url, rpc_state) = start_mock_solana_validator(0).await;
@@ -797,6 +1171,268 @@ async fn canonical_cctp_and_ntt_instruction_builders_and_packet_size_guard() -> 
 }
 
 #[tokio::test]
+async fn background_guardian_sync_serves_hot_path_without_duplicate_fetches() -> anyhow::Result<()>
+{
+    let (_keys_4, set_4) = deterministic_guardian_set(4, 41, 4);
+    let (_keys_5, set_5) = deterministic_guardian_set(5, 51, 4);
+
+    let keys_by_index: Arc<HashMap<u32, Vec<String>>> = Arc::new(HashMap::from([
+        (
+            4,
+            set_4
+                .keys
+                .iter()
+                .map(|k| format!("0x{}", hex::encode(k)))
+                .collect(),
+        ),
+        (
+            5,
+            set_5
+                .keys
+                .iter()
+                .map(|k| format!("0x{}", hex::encode(k)))
+                .collect(),
+        ),
+    ]));
+    let fetch_counts: Arc<RwLock<HashMap<u32, usize>>> = Arc::new(RwLock::new(HashMap::new()));
+
+    let app = Router::new().route(
+        "/v1/guardianset/{idx}",
+        get({
+            let keys_by_index = keys_by_index.clone();
+            let fetch_counts = fetch_counts.clone();
+            move |Path(idx): Path<u32>| {
+                let keys_by_index = keys_by_index.clone();
+                let fetch_counts = fetch_counts.clone();
+                async move {
+                    *fetch_counts.write().await.entry(idx).or_insert(0) += 1;
+                    if idx == 5 {
+                        // Hold the rotation fetch briefly so all 16 concurrent callers overlap.
+                        tokio::time::sleep(Duration::from_millis(50)).await;
+                    }
+                    let keys = keys_by_index.get(&idx).cloned().unwrap_or_default();
+                    Json(json!({
+                        "index": idx,
+                        "keys": keys,
+                        "expiration_time": null
+                    }))
+                }
+            }
+        }),
+    );
+
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let addr = listener.local_addr()?;
+    tokio::spawn(async move {
+        axum::serve(listener, app).await.unwrap();
+    });
+
+    let provider = Arc::new(WormholeGuardianSyncProvider::with_http_config(
+        format!("http://{addr}"),
+        BridgeHttpConfig {
+            connect_timeout: Duration::from_secs(2),
+            request_timeout: Duration::from_secs(2),
+            max_transient_retries: 1,
+        },
+    )?);
+
+    // Start background sync for active guardian set 4 and wait for initial snapshot publication.
+    let mut sync_handle = provider.start_background_sync(vec![4], Duration::from_secs(60))?;
+    sync_handle.wait_for_initial_sync().await?;
+
+    let initial_fetches_4 = fetch_counts.read().await.get(&4).copied().unwrap_or(0);
+    assert_eq!(
+        initial_fetches_4, 1,
+        "background sync must proactively populate guardian set 4 before hot-path traffic"
+    );
+
+    // Fire 16 concurrent hot-path reads for synced guardian set 4 -> zero additional HTTP fetches.
+    let barrier_hot = Arc::new(Barrier::new(16));
+    let mut hot_tasks = Vec::with_capacity(16);
+    for _ in 0..16 {
+        let provider = provider.clone();
+        let barrier = barrier_hot.clone();
+        hot_tasks.push(tokio::spawn(async move {
+            barrier.wait().await;
+            provider.get_guardian_set(4).await
+        }));
+    }
+    for task in hot_tasks {
+        let fetched = task.await??;
+        assert_eq!(fetched.index, 4);
+        assert_eq!(fetched.keys, set_4.keys);
+    }
+
+    let hot_path_fetches_4 = fetch_counts.read().await.get(&4).copied().unwrap_or(0);
+    assert_eq!(
+        hot_path_fetches_4, initial_fetches_4,
+        "hot-path get_guardian_set must serve synced sets from watch snapshot with zero HTTP fetches"
+    );
+
+    // Fire 16 concurrent reads for unseen rotation index 5 -> single coalesced HTTP fetch.
+    let barrier_rotation = Arc::new(Barrier::new(16));
+    let mut rotation_tasks = Vec::with_capacity(16);
+    for _ in 0..16 {
+        let provider = provider.clone();
+        let barrier = barrier_rotation.clone();
+        rotation_tasks.push(tokio::spawn(async move {
+            barrier.wait().await;
+            provider.get_guardian_set(5).await
+        }));
+    }
+    for task in rotation_tasks {
+        let fetched = task.await??;
+        assert_eq!(fetched.index, 5);
+        assert_eq!(fetched.keys, set_5.keys);
+    }
+
+    let fetches_5 = fetch_counts.read().await.get(&5).copied().unwrap_or(0);
+    assert_eq!(
+        fetches_5, 1,
+        "16 concurrent calls for unseen rotation index 5 must coalesce into exactly 1 HTTP fetch"
+    );
+
+    // Deterministic clean shutdown of the background sync task.
+    sync_handle.shutdown().await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn stalled_attestation_endpoints_fail_within_timeout_budget() -> anyhow::Result<()> {
+    let wormholescan_hits = Arc::new(AtomicUsize::new(0));
+    let circle_iris_hits = Arc::new(AtomicUsize::new(0));
+
+    let stalled_app = Router::new()
+        .route(
+            "/api/v1/vaas/{chain}/{emitter}/{sequence}",
+            get({
+                let hits = wormholescan_hits.clone();
+                move || {
+                    let hits = hits.clone();
+                    async move {
+                        hits.fetch_add(1, Ordering::SeqCst);
+                        std::future::pending::<()>().await;
+                        Json(json!({}))
+                    }
+                }
+            }),
+        )
+        .route(
+            "/v2/messages/{source_domain}",
+            get({
+                let hits = circle_iris_hits.clone();
+                move || {
+                    let hits = hits.clone();
+                    async move {
+                        hits.fetch_add(1, Ordering::SeqCst);
+                        std::future::pending::<()>().await;
+                        Json(json!({}))
+                    }
+                }
+            }),
+        );
+
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let addr = listener.local_addr()?;
+    tokio::spawn(async move {
+        axum::serve(listener, stalled_app).await.unwrap();
+    });
+
+    let base_url = format!("http://{addr}");
+
+    // Validate zero-timeout rejection on both clients.
+    assert!(WormholescanClient::with_http_config(
+        &base_url,
+        wormhole_ntt::BridgeHttpConfig {
+            connect_timeout: Duration::ZERO,
+            request_timeout: Duration::from_millis(150),
+            max_transient_retries: 0,
+        },
+    )
+    .is_err());
+    assert!(CircleIrisClient::with_http_config(
+        &base_url,
+        circle_gateway::BridgeHttpConfig {
+            connect_timeout: Duration::from_millis(100),
+            request_timeout: Duration::ZERO,
+            max_transient_retries: 0,
+        },
+    )
+    .is_err());
+
+    let request_timeout = Duration::from_millis(150);
+    let max_transient_retries = 1;
+    let budget = Duration::from_secs(2);
+
+    let wormholescan = WormholescanClient::with_http_config(
+        &base_url,
+        wormhole_ntt::BridgeHttpConfig {
+            connect_timeout: Duration::from_millis(100),
+            request_timeout,
+            max_transient_retries,
+        },
+    )?;
+    let circle_iris = CircleIrisClient::with_http_config(
+        &base_url,
+        circle_gateway::BridgeHttpConfig {
+            connect_timeout: Duration::from_millis(100),
+            request_timeout,
+            max_transient_retries,
+        },
+    )?;
+
+    let wh_start = Instant::now();
+    let wh_res = tokio::time::timeout(
+        Duration::from_secs(3),
+        wormholescan.fetch_vaa(WormholeChainId::Ethereum.id(), &"44".repeat(32), 1),
+    )
+    .await
+    .expect("WormholescanClient must abort stalled socket instead of hanging");
+    let wh_elapsed = wh_start.elapsed();
+    assert!(
+        matches!(wh_res, Err(WormholeNttError::Transport(_))),
+        "expected transport timeout error from WormholescanClient, got {wh_res:?}"
+    );
+    assert!(
+        wh_elapsed < budget,
+        "WormholescanClient exceeded timeout budget: {wh_elapsed:?} >= {budget:?}"
+    );
+    assert_eq!(
+        wormholescan_hits.load(Ordering::SeqCst),
+        usize::try_from(max_transient_retries + 1)?,
+        "WormholescanClient must perform initial attempt plus bounded transient retries"
+    );
+
+    let iris_start = Instant::now();
+    let iris_res = tokio::time::timeout(
+        Duration::from_secs(3),
+        circle_iris.fetch_attestation(
+            CctpDomain::Ethereum.id(),
+            &format!("0x{}", "11".repeat(32)),
+            &format!("0x{}", "aa".repeat(32)),
+        ),
+    )
+    .await
+    .expect("CircleIrisClient must abort stalled socket instead of hanging");
+    let iris_elapsed = iris_start.elapsed();
+    assert!(
+        matches!(iris_res, Err(CctpError::Transport(_))),
+        "expected transport timeout error from CircleIrisClient, got {iris_res:?}"
+    );
+    assert!(
+        iris_elapsed < budget,
+        "CircleIrisClient exceeded timeout budget: {iris_elapsed:?} >= {budget:?}"
+    );
+    assert_eq!(
+        circle_iris_hits.load(Ordering::SeqCst),
+        usize::try_from(max_transient_retries + 1)?,
+        "CircleIrisClient must perform initial attempt plus bounded transient retries"
+    );
+
+    Ok(())
+}
+
+#[tokio::test]
 async fn concurrent_guardian_set_misses_coalesce_to_single_http_fetch() -> anyhow::Result<()> {
     assert!(matches!(
         WormholeGuardianSyncProvider::with_timeouts(
@@ -902,7 +1538,29 @@ async fn concurrent_guardian_set_misses_coalesce_to_single_http_fetch() -> anyho
         "16 concurrent guardian set misses must coalesce to a single HTTP fetch"
     );
 
-    // 2. Failed single-flight fetch removes the in-flight slot cleanly so subsequent callers retry
+    // 2. Concurrent explicit refreshes on guardian set 9 also coalesce to 1 additional HTTP GET
+    let refresh_barrier = Arc::new(Barrier::new(8));
+    let mut refresh_handles = Vec::with_capacity(8);
+    for _ in 0..8 {
+        let p = provider.clone();
+        let b = refresh_barrier.clone();
+        refresh_handles.push(tokio::spawn(async move {
+            b.wait().await;
+            p.refresh_guardian_set(9).await
+        }));
+    }
+    for handle in refresh_handles {
+        let refreshed = handle.await??;
+        assert_eq!(refreshed.index, 9);
+        assert_eq!(refreshed.keys, expected_set.keys);
+    }
+    assert_eq!(
+        hit_counter.load(Ordering::SeqCst),
+        2,
+        "concurrent refresh_guardian_set calls for the same index must coalesce into 1 HTTP request"
+    );
+
+    // 3. Failed single-flight fetch removes the in-flight slot cleanly so subsequent callers retry
     let fail_barrier = Arc::new(Barrier::new(4));
     let mut fail_handles = Vec::with_capacity(4);
     for _ in 0..4 {
@@ -931,5 +1589,159 @@ async fn concurrent_guardian_set_misses_coalesce_to_single_http_fetch() -> anyho
     assert_eq!(retry_counter.load(Ordering::SeqCst), 2);
 
     server.abort();
+    Ok(())
+}
+
+#[tokio::test]
+async fn stale_in_flight_replay_row_is_reclaimed_after_lease_expiry() -> anyhow::Result<()> {
+    let (pg, pool) = temporary_postgres().await?;
+    let store =
+        PgBridgeReplayStore::new(pool.clone()).with_in_flight_lease_ttl(Duration::from_secs(30));
+
+    // 1. Insert an expired in_flight CCTP row simulating a crashed worker
+    let expired_cctp_nonce = "stale-cctp-nonce-001";
+    sqlx::query(
+        r#"
+        INSERT INTO bridge_settlement_replay (
+            protocol, deterministic_nonce, status, attempt_count, updated_at
+        )
+        VALUES ('circle_cctp', $1, 'in_flight', 1, NOW() - INTERVAL '60 seconds')
+        "#,
+    )
+    .bind(expired_cctp_nonce)
+    .execute(&pool)
+    .await?;
+
+    // Reclaiming the expired in_flight row succeeds and increments attempt_count
+    SettlementNonceStore::try_reserve(&store, expired_cctp_nonce)
+        .await
+        .expect("expired in_flight row must be atomically reclaimed");
+
+    let reclaimed_row = sqlx::query(
+        r#"
+        SELECT status, attempt_count, (updated_at > NOW() - INTERVAL '10 seconds') AS refreshed
+        FROM bridge_settlement_replay
+        WHERE protocol = 'circle_cctp' AND deterministic_nonce = $1
+        "#,
+    )
+    .bind(expired_cctp_nonce)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(reclaimed_row.try_get::<String, _>("status")?, "in_flight");
+    assert_eq!(reclaimed_row.try_get::<i32, _>("attempt_count")?, 2);
+    assert!(
+        reclaimed_row.try_get::<bool, _>("refreshed")?,
+        "updated_at must be refreshed to NOW() on lease takeover"
+    );
+
+    // While the refreshed lease is still active, a second attempt is rejected
+    let active_conflict = SettlementNonceStore::try_reserve(&store, expired_cctp_nonce)
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(active_conflict, CctpError::DuplicateNonce { .. }),
+        "active in_flight lease must not be reclaimed early, got {active_conflict:?}"
+    );
+
+    // 2. Expired in_flight Wormhole NTT row is also atomically reclaimed
+    let expired_ntt_hash = "stale-ntt-vaa-hash-001";
+    sqlx::query(
+        r#"
+        INSERT INTO bridge_settlement_replay (
+            protocol, deterministic_nonce, status, attempt_count, updated_at
+        )
+        VALUES ('wormhole_ntt', $1, 'in_flight', 1, NOW() - INTERVAL '60 seconds')
+        "#,
+    )
+    .bind(expired_ntt_hash)
+    .execute(&pool)
+    .await?;
+
+    VaaReplayStore::try_reserve(&store, expired_ntt_hash)
+        .await
+        .expect("expired wormhole_ntt in_flight row must be reclaimed");
+    let ntt_attempts: i32 = sqlx::query(
+        r#"
+        SELECT attempt_count
+        FROM bridge_settlement_replay
+        WHERE protocol = 'wormhole_ntt' AND deterministic_nonce = $1
+        "#,
+    )
+    .bind(expired_ntt_hash)
+    .fetch_one(&pool)
+    .await?
+    .try_get("attempt_count")?;
+    assert_eq!(ntt_attempts, 2);
+
+    // 3. Replay safety invariant: old settled rows are NEVER overwritten or reclaimed
+    let settled_nonce = "settled-cctp-nonce-001";
+    sqlx::query(
+        r#"
+        INSERT INTO bridge_settlement_replay (
+            protocol, deterministic_nonce, status, attempt_count, updated_at, settled_at
+        )
+        VALUES (
+            'circle_cctp', $1, 'settled', 1,
+            NOW() - INTERVAL '1 hour', NOW() - INTERVAL '1 hour'
+        )
+        "#,
+    )
+    .bind(settled_nonce)
+    .execute(&pool)
+    .await?;
+
+    let settled_err = SettlementNonceStore::try_reserve(&store, settled_nonce)
+        .await
+        .unwrap_err();
+    assert!(matches!(settled_err, CctpError::DuplicateNonce { .. }));
+    let settled_row = sqlx::query(
+        r#"
+        SELECT status, attempt_count
+        FROM bridge_settlement_replay
+        WHERE protocol = 'circle_cctp' AND deterministic_nonce = $1
+        "#,
+    )
+    .bind(settled_nonce)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(settled_row.try_get::<String, _>("status")?, "settled");
+    assert_eq!(settled_row.try_get::<i32, _>("attempt_count")?, 1);
+
+    // 4. Replay safety invariant: old dead_letter rows are NEVER overwritten or reclaimed
+    let dead_letter_nonce = "dead-letter-cctp-nonce-001";
+    sqlx::query(
+        r#"
+        INSERT INTO bridge_settlement_replay (
+            protocol, deterministic_nonce, status, attempt_count, updated_at, dead_lettered_at
+        )
+        VALUES (
+            'circle_cctp', $1, 'dead_letter', 1,
+            NOW() - INTERVAL '1 hour', NOW() - INTERVAL '1 hour'
+        )
+        "#,
+    )
+    .bind(dead_letter_nonce)
+    .execute(&pool)
+    .await?;
+
+    let dead_letter_err = SettlementNonceStore::try_reserve(&store, dead_letter_nonce)
+        .await
+        .unwrap_err();
+    assert!(matches!(dead_letter_err, CctpError::DuplicateNonce { .. }));
+    let dl_row = sqlx::query(
+        r#"
+        SELECT status, attempt_count
+        FROM bridge_settlement_replay
+        WHERE protocol = 'circle_cctp' AND deterministic_nonce = $1
+        "#,
+    )
+    .bind(dead_letter_nonce)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(dl_row.try_get::<String, _>("status")?, "dead_letter");
+    assert_eq!(dl_row.try_get::<i32, _>("attempt_count")?, 1);
+
+    pool.close().await;
+    pg.stop().await?;
     Ok(())
 }

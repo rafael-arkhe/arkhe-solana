@@ -1,8 +1,16 @@
+use arkhe_provenance_mcp::auth::{AuthSource, AuthenticatedTenant};
+use arkhe_provenance_mcp::metering::UsageLedger;
+use arkhe_provenance_mcp::preflight::{
+    PreflightEvidence, PreflightPort, PreflightRequest, VerifiedPreflight,
+};
 use arkhe_provenance_mcp::royalty::{ReconciliationState, RoyaltyStore};
 use arkhe_provenance_mcp::settlement::{
     AnchorSettlementInput, BridgeDispatchSpec, BridgeRelayerConfig,
     DurableBridgeSettlementDispatcher, PgCrossChainReceiptStore, PgSettlementNonceStore,
     PgVaaReplayStore, SettlementAnchorPort, SettlementError, SettlementProtocol,
+};
+use arkhe_provenance_mcp::tools::provenance::{
+    ProvenanceError, ProvenanceService, VerifyProvenanceRequest,
 };
 use async_trait::async_trait;
 use base64::Engine as _;
@@ -57,6 +65,12 @@ async fn temporary_postgres() -> anyhow::Result<(PostgreSQL, PgPool)> {
 
     sqlx::raw_sql(include_str!(
         "../../../database/migrations/009_usage_events_evidence_indexes.sql"
+    ))
+    .execute(&pool)
+    .await?;
+
+    sqlx::raw_sql(include_str!(
+        "../../../database/migrations/010_bridge_settlement_outbox.sql"
     ))
     .execute(&pool)
     .await?;
@@ -517,20 +531,32 @@ async fn durable_cctp_and_wormhole_receipts_prevent_replay_and_reconcile_after_r
         }),
     };
 
-    // Configured Circle CCTP relayer dispatches, reserves deterministic nonce, and persists receipt.
+    // In non-custodial outbox mode, DurableBridgeSettlementDispatcher enqueues validated CCTP
+    // specs into PostgreSQL without holding Solana signing keys and returns a queued outcome.
     let cctp_outcome = instance_1.anchor_and_dispatch(cctp_input.clone()).await?;
-    assert!(cctp_outcome.onchain_write);
-    assert_eq!(cctp_outcome.solana_tx_count, 1);
-    assert_eq!(
-        cctp_outcome.solana_tx_signatures,
-        vec!["5eykt4UsFv8P8NJdTREpY1vzqKqZKvdpKuc147dw2N9d".to_owned()]
-    );
+    assert_eq!(cctp_outcome.bridge_status.as_deref(), Some("queued"));
     assert_eq!(
         cctp_outcome.bridge_protocol,
         Some(SettlementProtocol::CircleCctp)
     );
-    assert_eq!(cctp_outcome.bridge_tx_count, 1);
-    assert!(cctp_outcome.bridge_receipt_id.is_some());
+    assert!(!cctp_outcome.onchain_write);
+    assert_eq!(cctp_outcome.solana_tx_count, 0);
+    assert_eq!(
+        cctp_outcome.bridge_receipt_id.as_deref(),
+        Some("outbox:circle_cctp:idem-cctp-1")
+    );
+
+    // Re-enqueuing the same (idempotency_key, protocol) is idempotent and leaves a single row.
+    let cctp_duplicate = instance_1.anchor_and_dispatch(cctp_input.clone()).await?;
+    assert_eq!(cctp_duplicate.bridge_status.as_deref(), Some("queued"));
+    let cctp_rows: i64 = sqlx::query(
+        "SELECT COUNT(*) AS count FROM bridge_settlement_outbox WHERE idempotency_key = $1 AND protocol = 'circle_cctp'",
+    )
+    .bind("idem-cctp-1")
+    .fetch_one(&pool)
+    .await?
+    .get("count");
+    assert_eq!(cctp_rows, 1);
 
     let guardian_signers: Vec<(u8, &GuardianSigningKey)> = guardian_keys
         .iter()
@@ -583,65 +609,111 @@ async fn durable_cctp_and_wormhole_receipts_prevent_replay_and_reconcile_after_r
         }),
     };
 
-    // Configured Wormhole NTT relayer verifies VAA, reserves VAA digest, and persists receipt.
     let ntt_outcome = instance_1.anchor_and_dispatch(ntt_input.clone()).await?;
-    assert!(ntt_outcome.onchain_write);
-    assert_eq!(ntt_outcome.solana_tx_count, 1);
-    assert_eq!(
-        ntt_outcome.solana_tx_signatures,
-        vec!["4vJ9JU1bJJE96FWSJKvHsmmFADCg4gpZQff4P3bkLKi".to_owned()]
-    );
+    assert_eq!(ntt_outcome.bridge_status.as_deref(), Some("queued"));
     assert_eq!(
         ntt_outcome.bridge_protocol,
         Some(SettlementProtocol::WormholeNtt)
     );
-    assert_eq!(ntt_outcome.bridge_tx_count, 1);
-    assert!(ntt_outcome.bridge_receipt_id.is_some());
+    assert_eq!(
+        ntt_outcome.bridge_receipt_id.as_deref(),
+        Some("outbox:wormhole_ntt:idem-ntt-1")
+    );
 
-    // Simulate full process restart: drop instance #1 and create fresh instance #2 + RoyaltyStore.
+    // Durable PgCrossChainReceiptStore records externally verified CCTP & Wormhole receipts
+    // and rejects duplicate replay across process restarts.
+    let receipt_store_1 = PgCrossChainReceiptStore::new(pool.clone());
+    let cctp_receipt = arkhe_provenance_mcp::settlement::CrossChainReceipt {
+        receipt_id: "cctp-durable-1".into(),
+        work_id: work_uuid.to_string(),
+        protocol: SettlementProtocol::CircleCctp,
+        status: "settled".into(),
+        amount_minor_units: 2_500_000,
+        currency: "USDC".into(),
+        solana_tx_signature: "5eykt4UsFv8P8NJdTREpY1vzqKqZKvdpKuc147dw2N9d".into(),
+        source_tx_hash: Some("0xaaaabbbb".into()),
+        recorded_at: chrono::Utc::now(),
+    };
+    let ntt_receipt = arkhe_provenance_mcp::settlement::CrossChainReceipt {
+        receipt_id: "ntt-durable-1".into(),
+        work_id: work_uuid.to_string(),
+        protocol: SettlementProtocol::WormholeNtt,
+        status: "settled".into(),
+        amount_minor_units: 750_000,
+        currency: "ARKHE".into(),
+        solana_tx_signature: "4vJ9JU1bJJE96FWSJKvHsmmFADCg4gpZQff4P3bkLKi".into(),
+        source_tx_hash: None,
+        recorded_at: chrono::Utc::now(),
+    };
+    receipt_store_1.insert_receipt(&cctp_receipt).await?;
+    receipt_store_1.insert_receipt(&ntt_receipt).await?;
+
+    // Simulate full process restart: drop instance #1 and create fresh stores + RoyaltyStore.
     drop(instance_1);
-    let instance_2 = build_durable_dispatcher(&pool, trusted_emitters, guardian_set);
+    drop(receipt_store_1);
     let receipt_store_2 = PgCrossChainReceiptStore::new(pool.clone());
 
-    // Replaying the same CCTP burn event on instance #2 must be rejected via cctp_settlement_nonces.
-    let cctp_replay = instance_2.anchor_and_dispatch(cctp_input).await;
+    // Replaying the same CCTP receipt on instance #2 must be rejected.
+    let cctp_replay = receipt_store_2.insert_receipt(&cctp_receipt).await;
     assert!(
         matches!(cctp_replay, Err(SettlementError::DuplicateReceipt(_))),
         "expected DuplicateReceipt on CCTP replay, got {cctp_replay:?}"
     );
 
-    // Replaying the same Wormhole VAA on instance #2 must be rejected via wormhole_consumed_vaas.
-    let ntt_replay = instance_2.anchor_and_dispatch(ntt_input).await;
+    // Replaying the same Wormhole receipt on instance #2 must be rejected.
+    let ntt_replay = receipt_store_2.insert_receipt(&ntt_receipt).await;
     assert!(
         matches!(ntt_replay, Err(SettlementError::DuplicateReceipt(_))),
         "expected DuplicateReceipt on Wormhole VAA replay, got {ntt_replay:?}"
     );
 
     // Fresh RoyaltyStore after restart loads persisted cross_chain_receipts from PostgreSQL.
+    // Also insert a receipt keyed by blake3_hash to verify batched ANY($1) lookup across aliases.
+    let hash_receipt = arkhe_provenance_mcp::settlement::CrossChainReceipt {
+        receipt_id: "sol-hash-durable-1".into(),
+        work_id: blake3_hash.clone(),
+        protocol: SettlementProtocol::SolanaNative,
+        status: "settled".into(),
+        amount_minor_units: 250_000,
+        currency: "USDC".into(),
+        solana_tx_signature: "3k9JU1bJJE96FWSJKvHsmmFADCg4gpZQff4P3bkLKi".into(),
+        source_tx_hash: None,
+        recorded_at: chrono::Utc::now(),
+    };
+    receipt_store_2.insert_receipt(&hash_receipt).await?;
+
+    assert!(receipt_store_2.list_for_work_keys(&[]).await?.is_empty());
+    let batched = receipt_store_2
+        .list_for_work_keys(&[work_uuid.to_string(), blake3_hash.clone()])
+        .await?;
+    assert_eq!(batched.len(), 3);
+
     let royalty_store = RoyaltyStore::with_receipt_source(pool.clone(), Arc::new(receipt_store_2));
     let status = royalty_store
         .get(&work_uuid.to_string(), "tenant-durable")
         .await?;
     assert!(status.found);
     assert_eq!(status.bridge_receipts.len(), 2);
-    assert_eq!(status.reconciled_total_minor_units, 3_250_000);
+    assert_eq!(status.solana_receipts.len(), 1);
+    assert_eq!(status.reconciled_total_minor_units, 3_500_000);
     assert!(status.discrepancy_detected);
     assert_eq!(status.reconciliation, ReconciliationState::Drifted);
 
-    // Unconfigured bridge dispatcher also fails closed.
-    let unconfigured = DurableBridgeSettlementDispatcher::from_config(
+    // Non-custodial outbox dispatcher works with zero Solana signing keys configured,
+    // enqueues valid specs, and rejects invalid bridge specs fail-closed.
+    let non_custodial = DurableBridgeSettlementDispatcher::from_config(
         pool.clone(),
         None,
         &BridgeRelayerConfig::default(),
     )?;
-    assert!(!unconfigured.cctp_enabled());
-    assert!(!unconfigured.wormhole_ntt_enabled());
-    let err = unconfigured
+    assert!(!non_custodial.cctp_enabled());
+    assert!(!non_custodial.wormhole_ntt_enabled());
+    let queued = non_custodial
         .anchor_and_dispatch(AnchorSettlementInput {
             work_id: work_uuid.to_string(),
-            content_hash: blake3_hash,
+            content_hash: blake3_hash.clone(),
             evidence_hash: "cd".repeat(32),
-            idempotency_key: "idem-fail-closed".into(),
+            idempotency_key: "idem-non-custodial-outbox".into(),
             bridge: Some(BridgeDispatchSpec {
                 protocol: SettlementProtocol::CircleCctp,
                 work_id: work_uuid.to_string(),
@@ -660,9 +732,262 @@ async fn durable_cctp_and_wormhole_receipts_prevent_replay_and_reconcile_after_r
                 provenance_hash: None,
             }),
         })
+        .await?;
+    assert_eq!(queued.bridge_status.as_deref(), Some("queued"));
+
+    // Invalid CCTP spec (missing message_hash) is rejected before writing any outbox row.
+    let invalid_err = non_custodial
+        .anchor_and_dispatch(AnchorSettlementInput {
+            work_id: work_uuid.to_string(),
+            content_hash: blake3_hash,
+            evidence_hash: "cd".repeat(32),
+            idempotency_key: "idem-invalid-spec".into(),
+            bridge: Some(BridgeDispatchSpec {
+                protocol: SettlementProtocol::CircleCctp,
+                work_id: work_uuid.to_string(),
+                amount_minor_units: 100,
+                currency: "USDC".into(),
+                source_chain_id: 0,
+                destination_chain_id: 5,
+                recipient: "So11111111111111111111111111111111111111112".into(),
+                source_tx_hash: Some("0x123".into()),
+                bridge_nonce: 1,
+                splits: Vec::new(),
+                ntt_mode: None,
+                message_hash: None,
+                message_bytes_hex: None,
+                raw_vaa_base64: None,
+                provenance_hash: None,
+            }),
+        })
         .await
         .unwrap_err();
-    assert!(matches!(err, SettlementError::BridgeDispatchUnsupported(_)));
+    assert!(matches!(invalid_err, SettlementError::InvalidBridgeSpec(_)));
+    let invalid_rows: i64 = sqlx::query(
+        "SELECT COUNT(*) AS count FROM bridge_settlement_outbox WHERE idempotency_key = $1",
+    )
+    .bind("idem-invalid-spec")
+    .fetch_one(&pool)
+    .await?
+    .get("count");
+    assert_eq!(invalid_rows, 0);
+
+    pool.close().await;
+    postgres.stop().await?;
+    Ok(())
+}
+
+#[derive(Clone)]
+struct SeamStubPreflight {
+    result: String,
+    content_hash: String,
+}
+
+#[async_trait]
+impl PreflightPort for SeamStubPreflight {
+    async fn verify(
+        &self,
+        _request: PreflightRequest,
+    ) -> Result<VerifiedPreflight, arkhe_provenance_mcp::preflight::PreflightError> {
+        let evidence = PreflightEvidence {
+            result: self.result.clone(),
+            mode: "release".into(),
+            verifier_version: "1.0.0".into(),
+            verifier_sha256: "b".repeat(64),
+            content_hash: self.content_hash.clone(),
+            envelope_hash: None,
+            hard_failures: 0,
+            checks: Vec::new(),
+        };
+        let raw_response = serde_json::to_vec(&evidence).unwrap();
+        Ok(VerifiedPreflight {
+            evidence,
+            raw_response,
+        })
+    }
+}
+
+#[tokio::test]
+async fn provenance_service_and_durable_outbox_dispatcher_seam() -> anyhow::Result<()> {
+    let (postgres, pool) = temporary_postgres().await?;
+
+    let ledger = Arc::new(UsageLedger::new(pool.clone()));
+    let preflight = Arc::new(SeamStubPreflight {
+        result: "PASS".into(),
+        content_hash: "a".repeat(64),
+    });
+    let dispatcher = Arc::new(DurableBridgeSettlementDispatcher::new_outbox(pool.clone()));
+    assert!(!dispatcher.cctp_enabled());
+    assert!(!dispatcher.wormhole_ntt_enabled());
+
+    let service = ProvenanceService::with_bridge_settlement(
+        ledger,
+        preflight,
+        dispatcher,
+        "phase-b-outbox-v1",
+        None,
+    );
+    let auth = AuthenticatedTenant {
+        tenant_id: "tenant-seam".into(),
+        subject: "sub-seam".into(),
+        scopes: std::collections::BTreeSet::from(["provenance:verify".to_string()]),
+        cert_thumbprint: None,
+        exp: 4_102_444_800,
+        auth_source: AuthSource::GatewayAssertion,
+    };
+
+    // Baseline verification without bridge_settlement passes cleanly and writes 0 outbox rows.
+    let resp = service
+        .verify(
+            &auth,
+            VerifyProvenanceRequest {
+                tenant_id: "tenant-seam".into(),
+                idempotency_key: "idem-seam-plain".into(),
+                report: serde_json::json!({ "content_hash": "a".repeat(64) }),
+                mode: "release".into(),
+                online: true,
+                c2pa_a: Some("c2pa-a".into()),
+                c2pa_b: Some("c2pa-b".into()),
+                runtime_evidence_digest: None,
+                runtime_object_kind: None,
+                creator_wallet: None,
+                metadata_uri: None,
+            },
+        )
+        .await?;
+    assert_eq!(resp.result, "PASS");
+
+    // Malformed bridge_settlement JSON fails closed at the seam before touching the outbox.
+    let bad_err = service
+        .verify(
+            &auth,
+            VerifyProvenanceRequest {
+                tenant_id: "tenant-seam".into(),
+                idempotency_key: "idem-seam-bad".into(),
+                report: serde_json::json!({
+                    "content_hash": "a".repeat(64),
+                    "bridge_settlement": { "protocol": "unknown_bridge" }
+                }),
+                mode: "release".into(),
+                online: true,
+                c2pa_a: Some("c2pa-a".into()),
+                c2pa_b: Some("c2pa-b".into()),
+                runtime_evidence_digest: None,
+                runtime_object_kind: None,
+                creator_wallet: None,
+                metadata_uri: None,
+            },
+        )
+        .await
+        .unwrap_err();
+    assert!(matches!(bad_err, ProvenanceError::InvalidRequest(_)));
+
+    // Valid bridge_settlement enqueues into bridge_settlement_outbox after preflight PASS.
+    let queued_resp = service
+        .verify(
+            &auth,
+            VerifyProvenanceRequest {
+                tenant_id: "tenant-seam".into(),
+                idempotency_key: "idem-seam-cctp-queued".into(),
+                report: serde_json::json!({
+                    "content_hash": "a".repeat(64),
+                    "bridge_settlement": {
+                        "protocol": "circle_cctp",
+                        "work_id": "work-seam-001",
+                        "amount_minor_units": 500_000,
+                        "currency": "USDC",
+                        "source_chain_id": 0,
+                        "destination_chain_id": 5,
+                        "recipient": "So11111111111111111111111111111111111111112",
+                        "source_tx_hash": "0xaaa111",
+                        "message_hash": "0x2222222222222222222222222222222222222222222222222222222222222222",
+                        "bridge_nonce": 7
+                    }
+                }),
+                mode: "release".into(),
+                online: true,
+                c2pa_a: Some("c2pa-a".into()),
+                c2pa_b: Some("c2pa-b".into()),
+                runtime_evidence_digest: None,
+                runtime_object_kind: None,
+                creator_wallet: None,
+                metadata_uri: None,
+            },
+        )
+        .await?;
+    assert_eq!(queued_resp.result, "PASS");
+    let handle = queued_resp
+        .bridge_settlement
+        .expect("bridge_settlement handle must be present after preflight PASS");
+    assert_eq!(handle.bridge_status.as_deref(), Some("queued"));
+    assert_eq!(
+        handle.bridge_receipt_id.as_deref(),
+        Some("outbox:circle_cctp:idem-seam-cctp-queued")
+    );
+
+    let outbox_count: i64 = sqlx::query(
+        "SELECT COUNT(*) AS count FROM bridge_settlement_outbox WHERE idempotency_key = $1 AND status = 'queued'",
+    )
+    .bind("idem-seam-cctp-queued")
+    .fetch_one(&pool)
+    .await?
+    .get("count");
+    assert_eq!(outbox_count, 1);
+
+    // Preflight FAIL must never enqueue into bridge_settlement_outbox.
+    let failing_service = ProvenanceService::with_bridge_settlement(
+        Arc::new(UsageLedger::new(pool.clone())),
+        Arc::new(SeamStubPreflight {
+            result: "FAIL".into(),
+            content_hash: "a".repeat(64),
+        }),
+        Arc::new(DurableBridgeSettlementDispatcher::new_outbox(pool.clone())),
+        "phase-b-outbox-v1",
+        None,
+    );
+    let fail_resp = failing_service
+        .verify(
+            &auth,
+            VerifyProvenanceRequest {
+                tenant_id: "tenant-seam".into(),
+                idempotency_key: "idem-seam-preflight-fail".into(),
+                report: serde_json::json!({
+                    "content_hash": "a".repeat(64),
+                    "bridge_settlement": {
+                        "protocol": "circle_cctp",
+                        "work_id": "work-seam-fail",
+                        "amount_minor_units": 500_000,
+                        "currency": "USDC",
+                        "source_chain_id": 0,
+                        "destination_chain_id": 5,
+                        "recipient": "So11111111111111111111111111111111111111112",
+                        "source_tx_hash": "0xaaa111",
+                        "message_hash": "0x3333333333333333333333333333333333333333333333333333333333333333",
+                        "bridge_nonce": 8
+                    }
+                }),
+                mode: "release".into(),
+                online: true,
+                c2pa_a: Some("c2pa-a".into()),
+                c2pa_b: Some("c2pa-b".into()),
+                runtime_evidence_digest: None,
+                runtime_object_kind: None,
+                creator_wallet: None,
+                metadata_uri: None,
+            },
+        )
+        .await?;
+    assert_eq!(fail_resp.result, "FAIL");
+    assert!(fail_resp.bridge_settlement.is_none());
+
+    let fail_outbox_count: i64 = sqlx::query(
+        "SELECT COUNT(*) AS count FROM bridge_settlement_outbox WHERE idempotency_key = $1",
+    )
+    .bind("idem-seam-preflight-fail")
+    .fetch_one(&pool)
+    .await?
+    .get("count");
+    assert_eq!(fail_outbox_count, 0);
 
     pool.close().await;
     postgres.stop().await?;

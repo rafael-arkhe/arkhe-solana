@@ -5,7 +5,6 @@ import {
   ARKHE_MEMO_VERSION,
   type MmrRootCheckpointAccount,
 } from '../anchor/client';
-import { generateAkgMmrV2RootAndProof } from '../mmr/verifier';
 import { hexToBytes } from './config';
 
 export type WorkspaceMode = 'live' | 'demo';
@@ -117,6 +116,7 @@ export async function computeDemoMmrRootHex(
 ): Promise<string | null> {
   const leavesHex = getOrderedDemoLeafHashes(works);
   if (leavesHex.length === 0) return null;
+  const { generateAkgMmrV2RootAndProof } = await import('../mmr/verifier');
   const generated = await generateAkgMmrV2RootAndProof(leavesHex, leavesHex.length - 1);
   return generated.root_hash_hex;
 }
@@ -142,6 +142,7 @@ export async function buildDemoWorkMmrProof(
   const leavesHex = orderedWorks.map((work) =>
     work.recordHashHex.replace(/^0x/i, '').toLowerCase(),
   );
+  const { generateAkgMmrV2RootAndProof } = await import('../mmr/verifier');
   const generated = await generateAkgMmrV2RootAndProof(leavesHex, targetIndex);
   const proofJson = JSON.stringify(
     {
@@ -354,6 +355,8 @@ export function toDemoMmrCheckpoint(state: PersistedDemoWorkspaceState): MmrRoot
     slhDsaRootCommitment: new Uint8Array(32),
     slhDsaRootCommitmentHex: '0'.repeat(64),
     bump: 255,
+    emergencyRotationEpoch: 0n,
+    starkEmergencyEnabled: false,
   };
 }
 

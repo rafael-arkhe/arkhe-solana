@@ -34,5 +34,30 @@ export default defineConfig({
   plugins: [stripRemoteFontImports(), react(), tailwindcss()],
   build: {
     assetsInlineLimit: 0,
+    rollupOptions: {
+      output: {
+        manualChunks(id) {
+          const normalizedId = id.replace(/\\/g, '/');
+          if (normalizedId.includes('vite/preload-helper')) {
+            return 'vite-preload';
+          }
+          if (
+            normalizedId.includes('/@arkhe/mmr-wasm/') ||
+            normalizedId.includes('/blake3-wasm-rs/') ||
+            normalizedId.includes('/src/mmr/verifier') ||
+            normalizedId.includes('/src/gpu/hash')
+          ) {
+            return 'wasm-crypto';
+          }
+          if (normalizedId.includes('/src/anchor/arkhe_verify')) {
+            return 'anchor-idl';
+          }
+          if (normalizedId.includes('/node_modules/@solana/')) {
+            return 'solana-vendor';
+          }
+          return undefined;
+        },
+      },
+    },
   },
 });

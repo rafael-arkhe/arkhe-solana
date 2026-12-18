@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   AKG_MMR_PROFILE_ID,
+  buildVerificationReceipt,
   computeAkgMmrV2Root,
   generateAkgMmrV2RootAndProof,
   verifyAkgMmrV2InclusionProof,
@@ -94,5 +95,29 @@ describe('arkhe-mmr WASM verifier', () => {
     });
     expect(result.valid).toBe(false);
     expect(result.reason).toContain(AKG_MMR_PROFILE_ID);
+  });
+
+  it('builds a structured VerificationReceipt with profile, leafHex, expectedRootHex, and verifiedAt', async () => {
+    const generated = await generateAkgMmrV2RootAndProof(LEAVES, 0);
+    const proofJson = JSON.stringify({
+      profile: generated.profile,
+      leaf_index: generated.leaf_index,
+      total_leaves: generated.total_leaves,
+      hashes: generated.inclusion_proof_hashes,
+      directions: generated.inclusion_proof_directions,
+    });
+    const result = await verifyAkgMmrV2InclusionProof({
+      leafHex: LEAVES[0],
+      proofJson,
+      expectedRootHex: generated.root_hash_hex,
+    });
+    const receipt = buildVerificationReceipt(result, '2026-12-16T00:00:00.000Z');
+    expect(receipt).toEqual({
+      profile: AKG_MMR_PROFILE_ID,
+      valid: true,
+      leafHex: LEAVES[0],
+      expectedRootHex: generated.root_hash_hex,
+      verifiedAt: '2026-12-16T00:00:00.000Z',
+    });
   });
 });
