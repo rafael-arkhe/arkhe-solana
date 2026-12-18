@@ -27,11 +27,36 @@ pub struct WormholeGuardianSyncProvider {
 }
 
 impl WormholeGuardianSyncProvider {
+    pub const DEFAULT_CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
+    pub const DEFAULT_REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
+
     pub fn new(base_url: impl Into<String>) -> Result<Self, BridgeRelayerError> {
+        Self::with_timeouts(
+            base_url,
+            Self::DEFAULT_CONNECT_TIMEOUT,
+            Self::DEFAULT_REQUEST_TIMEOUT,
+        )
+    }
+
+    pub fn with_timeouts(
+        base_url: impl Into<String>,
+        connect_timeout: Duration,
+        request_timeout: Duration,
+    ) -> Result<Self, BridgeRelayerError> {
         let base_url = base_url.into().trim_end_matches('/').to_owned();
         if base_url.is_empty() {
             return Err(BridgeRelayerError::InvalidConfig(
                 "wormhole guardian sync base_url must not be empty".into(),
+            ));
+        }
+        if connect_timeout.is_zero() {
+            return Err(BridgeRelayerError::InvalidConfig(
+                "wormhole guardian sync connect_timeout must be greater than zero".into(),
+            ));
+        }
+        if request_timeout.is_zero() {
+            return Err(BridgeRelayerError::InvalidConfig(
+                "wormhole guardian sync request_timeout must be greater than zero".into(),
             ));
         }
         let http = Client::builder()
