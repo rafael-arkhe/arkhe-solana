@@ -62,6 +62,14 @@ export const SOLANA_APP_CATALOG = {
   'royalties.reviewWorkLabel': 'Obra selecionada',
   'royalties.reviewRecipientLabel': 'Destinatário',
   'royalties.reviewAmountLabel': 'Valor da transferência',
+  'royalties.reviewFeeLabel': 'Taxa de rede estimada',
+  'royalties.reviewRentLabel': 'Depósito de rent (recibo PDA)',
+  'royalties.reviewTotalLabel': 'Total estimado',
+  'royalties.reviewBalanceLabel': 'Saldo da carteira',
+  'royalties.reviewPreviewLoading': 'Calculando taxas e simulando...',
+  'royalties.reviewInsufficientBalance':
+    'Saldo insuficiente em SOL ({balance} SOL disponível; total estimado de {total} SOL incluindo taxa de rede e depósito de rent).',
+  'royalties.reviewSimulationFailed': 'A simulação pré-assinatura falhou: {reason}',
   'royalties.reviewVoucherLabel': 'Status do voucher',
   'royalties.reviewVoucherDemo': 'Simulação local (Demo Offline)',
   'royalties.technicalDetailsToggle': 'Detalhes técnicos',
@@ -77,6 +85,13 @@ export const SOLANA_APP_CATALOG = {
   'royalties.submitting': 'Aguardando assinatura...',
   'royalties.successDemo': 'Royalty simulado localmente em Modo Demo! Referência: ',
   'royalties.successLive': 'Royalty liquidado com sucesso! Assinatura: ',
+  'royalties.viewOnExplorer': 'Ver no Solana Explorer',
+  'royalties.copySignatureButton': 'Copiar assinatura',
+  'royalties.signatureCopied': 'Assinatura copiada!',
+  'royalties.signatureCopiedAnnouncement':
+    'Assinatura da transação copiada para a área de transferência.',
+  'royalties.copySignatureError':
+    'Não foi possível copiar a assinatura para a área de transferência.',
   'royalties.errorWalletRequired': 'Conecte sua carteira Solana antes de assinar a transferência.',
   'royalties.errorRecordHashLength':
     'O resumo BLAKE3 da obra deve conter exatamente 32 bytes (64 caracteres hexadecimais).',
@@ -105,7 +120,7 @@ export const SOLANA_APP_CATALOG = {
 
   // Activity feed panel
   'activity.title': 'Atividade da Carteira',
-  'activity.ariaLabel': 'Registro de atividades da carteira',
+  'activity.ariaLabel': 'Histórico de atividade da carteira',
   'activity.emptyLive':
     'Nenhuma operação enviada nesta sessão. Suas confirmações de registro e royalties aparecerão aqui.',
   'activity.emptyDemo':
@@ -136,7 +151,11 @@ export const SOLANA_APP_CATALOG = {
   // Work registration page (/registration)
   'registration.title': 'Registrar Obra e Comprovar Autoria',
   'registration.subtitle':
-    'Calcule a impressão digital criptográfica BLAKE3 localmente no navegador e registre a autoria da sua obra na rede Solana sem custo de depósito por conta.',
+    'Calcule a impressão digital criptográfica BLAKE3 localmente no navegador e prepare o registro de autoria via anchor_record na rede Solana ou simule localmente no Modo Demo Offline.',
+  'registration.liveIssuerMissingTitle': 'Emissor ARKHE-ANCHOR-V1 não configurado neste ambiente',
+  'registration.liveIssuerMissingDescription':
+    'A ancoragem on-chain (anchor_record) exige uma pré-autorização Ed25519 ARKHE-ANCHOR-V1 assinada por checkpoint.authority (configure VITE_ARKHE_ANCHOR_ISSUER_URL). Enquanto o emissor não estiver disponível, o envio Live permanece desabilitado — alterne para o Modo Demo Offline para testar o fluxo localmente.',
+  'registration.switchToDemoCta': 'Alternar para Demo Offline',
   'registration.walletActionLabel': 'assinar e registrar obras na Solana',
   'registration.step1Heading': '1. Cálculo Local da Impressão Digital (BLAKE3)',
   'registration.step2Heading': '2. Metadados da Obra e Assinatura',
@@ -150,6 +169,7 @@ export const SOLANA_APP_CATALOG = {
   'registration.hashingButton': 'Calculando...',
   'registration.hashComputed': 'BLAKE3 calculado ({backend})',
   'registration.submitLive': 'Assinar e Registrar Obra',
+  'registration.submitLiveUnavailable': 'Ancoragem Live indisponível (sem emissor)',
   'registration.submitDemo': 'Registrar Obra Localmente (Demo)',
   'registration.submitting': 'Aguardando assinatura...',
   'registration.recentHeading': 'Obras Registradas Recentemente ({count})',

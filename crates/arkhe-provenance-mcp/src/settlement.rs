@@ -48,16 +48,17 @@ pub const MMR_ROOT_SEED: &[u8] = b"mmr_root";
 /// Number of recent authorized MMR roots retained in `MmrRootCheckpoint.root_history`.
 pub const MMR_ROOT_HISTORY_LEN: usize = 16;
 
-/// Serialized Borsh body size (`INIT_SPACE`) of `MmrRootCheckpoint` in `arkhe-verify` (Phase 1, fail-closed).
+/// Serialized Borsh body size (`INIT_SPACE`) of `MmrRootCheckpoint` in `arkhe-verify` (fail-closed CPI verifier layout).
 /// 32 (authority) + 32 (pending_authority) + 32 (root) + 8 (leaf_count) + 8 (updated_at_slot)
 /// + 16*32 (root_history) + 1 (root_history_index) + 1 (root_history_len)
-/// + 32 (slh_dsa_root_commitment) + 1 (bump) = 659 bytes.
-pub const MMR_ROOT_CHECKPOINT_INIT_SPACE: usize = 659;
+/// + 32 (slh_dsa_root_commitment) + 1 (bump) + 8 (emergency_rotation_epoch)
+/// + 32 (emergency_verifier_program) + 32 (pending_verifier_program) + 8 (verifier_activation_slot) = 739 bytes.
+pub const MMR_ROOT_CHECKPOINT_INIT_SPACE: usize = 739;
 
 /// Total on-chain byte length of `MmrRootCheckpoint` including the 8-byte Anchor discriminator.
 pub const MMR_ROOT_CHECKPOINT_ACCOUNT_LEN: usize = 8 + MMR_ROOT_CHECKPOINT_INIT_SPACE;
 
-/// Borsh layout mirror of `arkhe_verify::MmrRootCheckpoint` (Phase 1 fail-closed contract).
+/// Borsh layout mirror of `arkhe_verify::MmrRootCheckpoint` (fail-closed CPI verifier contract).
 #[derive(Debug, Clone, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
 pub struct MmrRootCheckpointAccountLayout {
     pub authority: Pubkey,
@@ -70,6 +71,10 @@ pub struct MmrRootCheckpointAccountLayout {
     pub root_history_len: u8,
     pub slh_dsa_root_commitment: [u8; 32],
     pub bump: u8,
+    pub emergency_rotation_epoch: u64,
+    pub emergency_verifier_program: Pubkey,
+    pub pending_verifier_program: Pubkey,
+    pub verifier_activation_slot: u64,
 }
 
 /// PDA seed prefix for deterministic `Work` provenance accounts (`[b"work", record_hash]`).
@@ -1790,6 +1795,16 @@ pub trait SettlementAnchorPort: Send + Sync {
 #[async_trait]
 pub trait RoyaltyReceiptSource: Send + Sync {
     async fn receipts_for_work(&self, work_id: &str) -> Vec<CrossChainReceipt>;
+
+    /// Batched receipt lookup for all candidate work keys (e.g., requested `work_id`,
+    /// canonical `work_uuid`, and `blake3_hash`) in a single round-trip.
+    async fn receipts_for_work_keys(&self, work_keys: &[String]) -> Vec<CrossChainReceipt> {
+        let mut receipts = Vec::new();
+        for key in work_keys {
+            receipts.extend(self.receipts_for_work(key).await);
+        }
+        receipts
+    }
 }
 
 /// No-op anchor port used when cross-chain bridge anchoring is disabled.
@@ -1890,16 +1905,27 @@ impl PgCrossChainReceiptStore {
         &self,
         work_id: &str,
     ) -> Result<Vec<CrossChainReceipt>, SettlementError> {
+        self.list_for_work_keys(&[work_id.to_owned()]).await
+    }
+
+    pub async fn list_for_work_keys(
+        &self,
+        work_keys: &[String],
+    ) -> Result<Vec<CrossChainReceipt>, SettlementError> {
+        if work_keys.is_empty() {
+            return Ok(Vec::new());
+        }
+
         let rows = sqlx::query(
             r#"
             SELECT receipt_id, work_id, protocol, status, amount_minor_units,
                    currency, solana_tx_signature, source_tx_hash, recorded_at
             FROM cross_chain_receipts
-            WHERE work_id = $1
+            WHERE work_id = ANY($1)
             ORDER BY recorded_at ASC
             "#,
         )
-        .bind(work_id)
+        .bind(work_keys)
         .fetch_all(&self.pool)
         .await
         .map_err(|e| {
@@ -1937,6 +1963,20 @@ impl RoyaltyReceiptSource for PgCrossChainReceiptStore {
             Ok(receipts) => receipts,
             Err(err) => {
                 tracing::error!(work_id, error = %err, "Failed to query cross_chain_receipts");
+                Vec::new()
+            }
+        }
+    }
+
+    async fn receipts_for_work_keys(&self, work_keys: &[String]) -> Vec<CrossChainReceipt> {
+        match self.list_for_work_keys(work_keys).await {
+            Ok(receipts) => receipts,
+            Err(err) => {
+                tracing::error!(
+                    work_keys = ?work_keys,
+                    error = %err,
+                    "Failed to batch query cross_chain_receipts"
+                );
                 Vec::new()
             }
         }
@@ -2659,12 +2699,20 @@ impl RoyaltyReceiptSource for DurableBridgeSettlementDispatcher {
     async fn receipts_for_work(&self, work_id: &str) -> Vec<CrossChainReceipt> {
         self.receipt_store.receipts_for_work(work_id).await
     }
+
+    async fn receipts_for_work_keys(&self, work_keys: &[String]) -> Vec<CrossChainReceipt> {
+        self.receipt_store.receipts_for_work_keys(work_keys).await
+    }
 }
 
 #[cfg(test)]
 #[async_trait]
 impl RoyaltyReceiptSource for BridgeSettlementDispatcher {
     async fn receipts_for_work(&self, _work_id: &str) -> Vec<CrossChainReceipt> {
+        Vec::new()
+    }
+
+    async fn receipts_for_work_keys(&self, _work_keys: &[String]) -> Vec<CrossChainReceipt> {
         Vec::new()
     }
 }
@@ -3743,12 +3791,16 @@ mod tests {
             root_history_len: 1,
             slh_dsa_root_commitment,
             bump: 254,
+            emergency_rotation_epoch: 0,
+            emergency_verifier_program: Pubkey::default(),
+            pending_verifier_program: Pubkey::default(),
+            verifier_activation_slot: 0,
         };
 
         let encoded = borsh::to_vec(&layout).expect("serialize MmrRootCheckpointAccountLayout");
         assert_eq!(encoded.len(), MMR_ROOT_CHECKPOINT_INIT_SPACE);
         assert_eq!(8 + encoded.len(), MMR_ROOT_CHECKPOINT_ACCOUNT_LEN);
-        assert_eq!(MMR_ROOT_CHECKPOINT_ACCOUNT_LEN, 667);
+        assert_eq!(MMR_ROOT_CHECKPOINT_ACCOUNT_LEN, 747);
 
         let decoded: MmrRootCheckpointAccountLayout =
             borsh::from_slice(&encoded).expect("deserialize MmrRootCheckpointAccountLayout");
@@ -3760,17 +3812,21 @@ mod tests {
         let program_src = std::fs::read_to_string(&program_src_path)
             .expect("read programs/arkhe-verify/src/lib.rs");
         assert!(
-            program_src.contains("assert_eq!(MmrRootCheckpoint::INIT_SPACE, 659);"),
-            "arkhe-verify MmrRootCheckpoint::INIT_SPACE diverged from settlement.rs (659 bytes)"
+            program_src.contains("assert_eq!(MmrRootCheckpoint::INIT_SPACE, 739);"),
+            "arkhe-verify MmrRootCheckpoint::INIT_SPACE diverged from settlement.rs (739 bytes)"
         );
         assert!(
             program_src.contains("pub slh_dsa_root_commitment: [u8; 32],"),
             "arkhe-verify MmrRootCheckpoint must retain Phase 1 slh_dsa_root_commitment"
         );
+        assert!(
+            program_src.contains("pub emergency_verifier_program: Pubkey,"),
+            "arkhe-verify MmrRootCheckpoint must retain fail-closed emergency_verifier_program"
+        );
         for forbidden in [
             "compute_compact_stark_binding_tag",
-            "validate_emergency_stark_rotation",
-            "emergency_rotate_authority_with_stark",
+            "SLH_DSA_STARK_FRI_BIND_DOMAIN",
+            "configure_slh_dsa_emergency_root",
             "stark_emergency_enabled",
         ] {
             assert!(

@@ -1,4 +1,5 @@
 import { useConnection, useWallet } from '@solana/wallet-adapter-react';
+import type { Transaction } from '@solana/web3.js';
 import { createContext, type ReactNode, useCallback, useContext, useMemo, useRef } from 'react';
 import {
   type Location,
@@ -19,6 +20,9 @@ import type { ExplorerRecordRef } from './demoWorkspaceAdapter';
 import {
   type ActivityItem,
   type ExecuteAnchorTransactionParams,
+  type ExecuteAnchorTransactionResult,
+  type TransactionPreviewOptions,
+  type TransactionPreviewResult,
   useAnchorExecutor,
 } from './useAnchorExecutor';
 import { useDemoWorkspaceState } from './useDemoWorkspaceState';
@@ -30,7 +34,13 @@ import {
 import { useWorkspaceModeSync } from './useWorkspaceModeSync';
 
 export type { WorkspaceMode, WorkspaceWorkRecord } from './demoWorkspace';
-export type { ActivityItem, ActivityStatus } from './useAnchorExecutor';
+export type {
+  ActivityItem,
+  ActivityStatus,
+  ExecuteAnchorTransactionResult,
+  TransactionPreviewOptions,
+  TransactionPreviewResult,
+} from './useAnchorExecutor';
 export type { RpcTelemetry } from './useLiveSolanaTelemetry';
 
 export interface SolanaWorkspaceContextValue {
@@ -67,7 +77,11 @@ export interface SolanaWorkspaceContextValue {
   activities: ActivityItem[];
   executeAnchorTransaction: (
     params: ExecuteAnchorTransactionParams,
-  ) => Promise<{ signature: string; slot?: number } | null>;
+  ) => Promise<ExecuteAnchorTransactionResult>;
+  previewTransaction?: (
+    tx: Transaction,
+    options?: TransactionPreviewOptions,
+  ) => Promise<TransactionPreviewResult>;
   clearActivities: () => void;
 }
 
@@ -121,14 +135,15 @@ function SolanaWorkspaceProviderInner({
     void live.refreshTelemetry();
   }, [live.refreshBalance, live.refreshWorks, live.refreshMmrCheckpoint, live.refreshTelemetry]);
 
-  const { liveActivities, executeAnchorTransaction, clearLiveActivities } = useAnchorExecutor({
-    mode,
-    connection,
-    publicKey,
-    sendTransaction,
-    settleDemoRoyalty: demo.settleDemoRoyalty,
-    onTransactionConfirmedRefresh,
-  });
+  const { liveActivities, executeAnchorTransaction, previewTransaction, clearLiveActivities } =
+    useAnchorExecutor({
+      mode,
+      connection,
+      publicKey,
+      sendTransaction,
+      settleDemoRoyalty: demo.settleDemoRoyalty,
+      onTransactionConfirmedRefresh,
+    });
 
   const clearActivities = useCallback(() => {
     if (mode === 'demo') {
@@ -163,6 +178,7 @@ function SolanaWorkspaceProviderInner({
       refreshMmrCheckpoint: live.refreshMmrCheckpoint,
       activities: mode === 'demo' ? demo.demoActivities : liveActivities,
       executeAnchorTransaction,
+      previewTransaction,
       clearActivities,
     }),
     [
@@ -192,6 +208,7 @@ function SolanaWorkspaceProviderInner({
       live.refreshMmrCheckpoint,
       liveActivities,
       executeAnchorTransaction,
+      previewTransaction,
       clearActivities,
     ],
   );
