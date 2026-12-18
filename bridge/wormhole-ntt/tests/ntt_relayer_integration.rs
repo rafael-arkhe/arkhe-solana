@@ -276,6 +276,67 @@ async fn relayer_verifies_vaa_and_prevents_replay_and_tampering() {
     assert_eq!(solana.calls.load(Ordering::SeqCst), 0);
 }
 
+#[tokio::test]
+async fn relayer_preserves_verified_urn_work_id_on_settled_receipt() {
+    let (keys, guardian_set) = deterministic_guardian_keys(4);
+    let provider = Arc::new(StaticGuardianSetProvider::new([guardian_set]));
+
+    let mut trusted = HashMap::new();
+    trusted.insert(WormholeChainId::Ethereum.id(), hex::encode(emitter_bytes()));
+
+    let solana = Arc::new(MockSolanaNtt::default());
+    let store = Arc::new(InMemoryVaaStore::default());
+    let relayer = WormholeNttRelayer::new(solana.clone(), store, provider, trusted, 3)
+        .with_settlement_enabled(true);
+
+    let payload = sample_payload();
+    let expected_urn = "arkhe:work:ntt-001";
+    assert_eq!(payload.work_id, expected_urn);
+
+    let params = VaaEnvelopeParams {
+        guardian_set_index: 4,
+        signature_count: 3,
+        timestamp: 1_700_000_000,
+        nonce: 2,
+        emitter_chain: WormholeChainId::Ethereum.id(),
+        emitter_address_32: emitter_bytes(),
+        sequence: 88,
+        consistency_level: 15,
+    };
+    let signers: Vec<(u8, &SigningKey)> = keys
+        .iter()
+        .take(3)
+        .enumerate()
+        .map(|(idx, sk)| (idx as u8, sk))
+        .collect();
+    let vaa = sign_vaa(&params, &payload, &signers).unwrap();
+
+    // Mismatched URN must still fail closed with ProvenanceMismatch
+    let mismatch = relayer
+        .relay_vaa(&vaa, "arkhe:work:wrong-urn", &payload.provenance_hash)
+        .await;
+    assert!(matches!(
+        mismatch,
+        Err(WormholeNttError::ProvenanceMismatch { .. })
+    ));
+    assert_eq!(solana.calls.load(Ordering::SeqCst), 0);
+
+    // Verified URN must be preserved verbatim on the settled receipt (not overwritten by 64-char hex digest)
+    let receipt = relayer
+        .relay_vaa(&vaa, expected_urn, &payload.provenance_hash)
+        .await
+        .expect("verified URN settlement must succeed");
+    assert_eq!(receipt.work_id, expected_urn);
+    assert_eq!(receipt.provenance_hash, payload.provenance_hash);
+    assert_eq!(solana.calls.load(Ordering::SeqCst), 1);
+
+    let stored = relayer
+        .get_receipt(&receipt.vaa_hash)
+        .await
+        .expect("settled receipt must be stored");
+    assert_eq!(stored.work_id, expected_urn);
+}
+
 async fn temporary_postgres() -> (PostgreSQL, PgPool) {
     let settings = SettingsBuilder::new()
         .version(VersionReq::parse("=16.4.0").unwrap())

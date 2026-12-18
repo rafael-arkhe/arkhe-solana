@@ -768,7 +768,7 @@ impl WormholeNttRelayer {
                     deterministic_nonce,
                     vaa_hash: verified.vaa_hash,
                     work_id: expected_work_id.to_owned(),
-                    provenance_hash: expected_provenance_hash.to_owned(),
+                    provenance_hash: verified.payload.provenance_hash,
                     emitter_chain: verified.emitter_chain,
                     emitter_address: verified.emitter_address,
                     sequence: verified.sequence,
