@@ -23,7 +23,7 @@ export interface RoyaltyVoucherStepProps {
   settlementIdInput: string;
   expirySlotInput: string;
   voucherSignatureInput: string;
-  proofHexInput: string;
+  proofHexInput?: string;
   voucherFileName: string | null;
   voucherParseError: string | null;
   formError: string | null;
@@ -33,7 +33,7 @@ export interface RoyaltyVoucherStepProps {
   onSettlementIdChange: (value: string) => void;
   onExpirySlotChange: (value: string) => void;
   onSignatureChange: (value: string) => void;
-  onProofHexChange: (value: string) => void;
+  onProofHexChange?: (value: string) => void;
   onClearFormError: () => void;
   onBack: () => void;
   onContinue: () => void;
@@ -47,7 +47,7 @@ export function RoyaltyVoucherStep({
   settlementIdInput,
   expirySlotInput,
   voucherSignatureInput,
-  proofHexInput,
+  proofHexInput = '',
   voucherFileName,
   voucherParseError,
   formError,
@@ -57,7 +57,7 @@ export function RoyaltyVoucherStep({
   onSettlementIdChange,
   onExpirySlotChange,
   onSignatureChange,
-  onProofHexChange,
+  onProofHexChange = () => {},
   onClearFormError,
   onBack,
   onContinue,

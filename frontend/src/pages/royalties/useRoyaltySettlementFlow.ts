@@ -36,7 +36,6 @@ export function useRoyaltySettlementFlow(initialStep: SettlementStep = 1) {
   const [settlementIdInput, setSettlementIdInput] = useState('');
   const [expirySlotInput, setExpirySlotInput] = useState('');
   const [voucherSignatureInput, setVoucherSignatureInput] = useState('');
-  const [proofHexInput, setProofHexInput] = useState('');
   const [voucherFileName, setVoucherFileName] = useState<string | null>(null);
   const [voucherParseError, setVoucherParseError] = useState<string | null>(null);
 
@@ -50,7 +49,6 @@ export function useRoyaltySettlementFlow(initialStep: SettlementStep = 1) {
     settlementIdInput,
     expirySlotInput,
     voucherSignatureInput,
-    proofHexInput,
   ]);
   const [lastSig, setLastSig] = useInputBoundResult<string>(settlementInputKey);
 
@@ -156,15 +154,6 @@ export function useRoyaltySettlementFlow(initialStep: SettlementStep = 1) {
     setSettlementIdInput(parsed.fields.settlementId);
     setExpirySlotInput(parsed.fields.expirySlot);
     setVoucherSignatureInput(parsed.fields.signature);
-    try {
-      const rawObj = JSON.parse(rawJson) as Record<string, unknown>;
-      const maybeProof = rawObj.inclusionProof ?? rawObj.inclusion_proof ?? rawObj.proof;
-      if (typeof maybeProof === 'string' && maybeProof.trim().length > 0) {
-        setProofHexInput(maybeProof.trim());
-      }
-    } catch {
-      // Optional inclusionProof field; already validated JSON above
-    }
     setVoucherFileName(sourceFileName ?? null);
   };
 
@@ -300,8 +289,6 @@ export function useRoyaltySettlementFlow(initialStep: SettlementStep = 1) {
     settlementIdInput,
     expirySlotInput,
     voucherSignatureInput,
-    proofHexInput,
-    setProofHexInput,
     voucherFileName,
     voucherParseError,
     voucherValidation,
