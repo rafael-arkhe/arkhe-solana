@@ -113,7 +113,8 @@ pub struct CctpBurnEvent {
     pub provenance_hash: String,
     pub source_domain: u32,
     pub destination_domain: u32,
-    pub cctp_nonce: u64,
+    /// Full 256-bit Circle CCTP V2 `bytes32` nonce encoded as hex (64 hex chars, optional `0x` prefix).
+    pub cctp_nonce: String,
     pub source_tx_hash: String,
     pub amount_minor_units: u64,
     pub mint_recipient: String,
@@ -136,7 +137,8 @@ pub struct CctpSettlementReceipt {
     pub provenance_hash: String,
     pub source_domain: u32,
     pub destination_domain: u32,
-    pub cctp_nonce: u64,
+    /// Full 256-bit Circle CCTP V2 `bytes32` nonce encoded as hex.
+    pub cctp_nonce: String,
     pub source_tx_hash: String,
     pub message_hash: String,
     pub attestation_hex: String,
@@ -165,20 +167,49 @@ impl Default for CctpGatewayConfig {
     }
 }
 
-/// Computes a deterministic domain-separated idempotency nonce for a Circle CCTP message.
+/// Parses and validates a 256-bit Circle CCTP V2 `bytes32` nonce encoded as hex (with optional `0x` prefix).
+pub fn parse_cctp_nonce_bytes32(nonce: &str) -> Result<[u8; 32], CctpError> {
+    let trimmed = nonce.trim();
+    let stripped = trimmed
+        .strip_prefix("0x")
+        .or_else(|| trimmed.strip_prefix("0X"))
+        .unwrap_or(trimmed);
+    let decoded = hex::decode(stripped).map_err(|e| {
+        CctpError::InvalidRequest(format!("invalid bytes32 cctp_nonce hex '{nonce}': {e}"))
+    })?;
+    decoded.try_into().map_err(|v: Vec<u8>| {
+        CctpError::InvalidRequest(format!(
+            "cctp_nonce must be 32 bytes (64 hex chars), got {} bytes",
+            v.len()
+        ))
+    })
+}
+
+/// Computes a deterministic domain-separated idempotency nonce for a Circle CCTP V2 message.
 /// Duplicate attestations for the same `(source_domain, destination_domain, cctp_nonce, message_hash)`
 /// always map to the exact same nonce so the relayer cannot double-settle royalties.
 pub fn deterministic_settlement_nonce(
     source_domain: u32,
     destination_domain: u32,
-    cctp_nonce: u64,
+    cctp_nonce: &str,
     message_hash: &str,
 ) -> String {
     let mut hasher = Sha256::new();
-    hasher.update(b"ARKHE_CCTP_RELAYER_NONCE_V1");
+    hasher.update(b"ARKHE_CCTP_RELAYER_NONCE_V2");
     hasher.update(source_domain.to_be_bytes());
     hasher.update(destination_domain.to_be_bytes());
-    hasher.update(cctp_nonce.to_be_bytes());
+    if let Ok(nonce_bytes) = parse_cctp_nonce_bytes32(cctp_nonce) {
+        hasher.update(nonce_bytes);
+    } else {
+        hasher.update(
+            cctp_nonce
+                .trim()
+                .trim_start_matches("0x")
+                .trim_start_matches("0X")
+                .to_ascii_lowercase()
+                .as_bytes(),
+        );
+    }
     hasher.update(message_hash.trim().to_ascii_lowercase().as_bytes());
     hex::encode(hasher.finalize())
 }

@@ -12,7 +12,7 @@ use crate::{
     },
     settlement::{
         parse_signer_keypair, BridgeRelayerConfig, DurableBridgeSettlementDispatcher,
-        NoopSolanaSettlement, RpcSolanaSettlement, SolanaSettlementPort,
+        NoopSolanaSettlement, RpcSolanaSettlement, SolanaSettlementPort, DEFAULT_SOLANA_PROGRAM_ID,
     },
     tools::provenance::{ProvenanceService, VerifyProvenanceRequest},
 };
@@ -37,8 +37,6 @@ use std::sync::Arc;
 use std::time::Instant;
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
-
-const DEFAULT_SOLANA_PROGRAM_ID: &str = "ArkheVerify11111111111111111111111111111111";
 
 #[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct RuntimeEvidenceLookupArgs {
@@ -351,6 +349,10 @@ impl ArkheMcp {
 
     pub fn config(&self) -> &ArkheMcpConfig {
         &self.config
+    }
+
+    pub fn solana_settlement(&self) -> &Arc<dyn SolanaSettlementPort> {
+        &self.solana_settlement
     }
 
     /// Indica se o cliente HTTP de evidências do `arkhe-runtime` está configurado.

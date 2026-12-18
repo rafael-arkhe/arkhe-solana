@@ -2,10 +2,11 @@ use async_trait::async_trait;
 use axum::{routing::post, Json, Router};
 use base64::Engine as _;
 use circle_gateway::{
-    deterministic_settlement_nonce, parse_gateway_abi, AttestationProvider, CctpBurnEvent,
-    CctpBurnRequest, CctpDomain, CctpError, CctpRelayer, CircleAttestation, InMemoryNonceStore,
-    PostgresNonceStore, RoyaltySplit, SettlementNonceStore, SolanaCctpRpcConfig,
-    SolanaRpcSettlementPort, SolanaSettlementPort,
+    deterministic_settlement_nonce, encode_receive_message_instruction, parse_gateway_abi,
+    receive_message_discriminator, AttestationProvider, CctpBurnEvent, CctpBurnRequest, CctpDomain,
+    CctpError, CctpRelayer, CircleAttestation, InMemoryNonceStore, PostgresNonceStore,
+    RoyaltySplit, SettlementNonceStore, SolanaAccountMeta, SolanaRpcSettlementConfig,
+    SolanaRpcSettlementPort, SolanaSettlementPort, SOLANA_TX_PACKET_LIMIT_BYTES,
 };
 use ed25519_dalek::{
     Signature as Ed25519Signature, Verifier as _, VerifyingKey as Ed25519VerifyingKey,
@@ -55,13 +56,16 @@ impl SolanaSettlementPort for MockSolanaPort {
     }
 }
 
+const HIGH_CCTP_NONCE_HEX: &str =
+    "0x000000000000000000000000000000000000000100000000000000000000002a";
+
 fn sample_event() -> CctpBurnEvent {
     CctpBurnEvent {
         work_id: "arkhe:work:001".into(),
         provenance_hash: "a".repeat(64),
         source_domain: CctpDomain::Ethereum.id(),
         destination_domain: CctpDomain::Solana.id(),
-        cctp_nonce: 42,
+        cctp_nonce: HIGH_CCTP_NONCE_HEX.into(),
         source_tx_hash: format!("0x{}", "1".repeat(64)),
         amount_minor_units: 2_500_000,
         mint_recipient: "So11111111111111111111111111111111111111112".into(),
@@ -126,7 +130,7 @@ async fn relayer_settles_once_and_rejects_duplicate_attestations() {
         deterministic_settlement_nonce(
             event.source_domain,
             event.destination_domain,
-            event.cctp_nonce,
+            &event.cctp_nonce,
             &event.message_hash
         )
     );
@@ -220,7 +224,7 @@ async fn postgres_nonce_store_prevents_replay_across_instances_and_recovers_stal
         .await
         .expect("persisted receipt must survive across store instances");
     assert_eq!(persisted.solana_tx_signature, receipt.solana_tx_signature);
-    assert_eq!(persisted.cctp_nonce, 42);
+    assert_eq!(persisted.cctp_nonce, HIGH_CCTP_NONCE_HEX);
 
     // Stale in-flight lease recovery
     let short_lease_store =
@@ -291,6 +295,15 @@ async fn solana_rpc_settlement_port_submits_signed_tx_and_confirms() {
                         vk.verify(msg_bytes, &sig).expect(
                             "submitted Solana CCTP transaction must carry valid Ed25519 signature",
                         );
+                        assert!(
+                            raw.len() <= SOLANA_TX_PACKET_LIMIT_BYTES,
+                            "submitted CCTP transaction must fit within 1232-byte packet limit"
+                        );
+                        let disc = receive_message_discriminator();
+                        assert!(
+                            msg_bytes.windows(disc.len()).any(|w| w == disc),
+                            "transaction must carry canonical global:receive_message discriminator"
+                        );
                         submitted_srv.fetch_add(1, Ordering::SeqCst);
                         let sig_b58 = bs58::encode(sig_bytes).into_string();
                         Json(json!({
@@ -332,26 +345,68 @@ async fn solana_rpc_settlement_port_submits_signed_tx_and_confirms() {
         axum::serve(listener, app).await.unwrap();
     });
 
-    let mut cfg = SolanaCctpRpcConfig::new(
-        format!("http://{addr}"),
-        bs58::encode([0x77u8; 32]).into_string(),
-        bs58::encode([0x88u8; 32]).into_string(),
-        bs58::encode([0x99u8; 32]).into_string(),
-        signer_secret,
-    );
-    cfg.poll_interval = Duration::from_millis(10);
-    cfg.confirmation_timeout = Duration::from_secs(5);
+    let cfg = SolanaRpcSettlementConfig {
+        rpc_url: format!("http://{addr}"),
+        message_transmitter_program_id: [0x77u8; 32],
+        payer_secret_key: signer_secret,
+        receive_message_accounts: vec![
+            SolanaAccountMeta {
+                pubkey: signer_vk.to_bytes(),
+                is_signer: true,
+                is_writable: true,
+            },
+            SolanaAccountMeta {
+                pubkey: [0x81u8; 32],
+                is_signer: false,
+                is_writable: false,
+            },
+            SolanaAccountMeta {
+                pubkey: [0x82u8; 32],
+                is_signer: false,
+                is_writable: false,
+            },
+            SolanaAccountMeta {
+                pubkey: [0x83u8; 32],
+                is_signer: false,
+                is_writable: true,
+            },
+            SolanaAccountMeta {
+                pubkey: [0x84u8; 32],
+                is_signer: false,
+                is_writable: true,
+            },
+            SolanaAccountMeta {
+                pubkey: [0x85u8; 32],
+                is_signer: false,
+                is_writable: false,
+            },
+        ],
+        commitment: "confirmed".into(),
+        request_timeout: Duration::from_secs(5),
+        confirm_timeout: Duration::from_secs(5),
+        poll_interval: Duration::from_millis(10),
+    };
 
     let port = SolanaRpcSettlementPort::new(cfg).expect("valid SolanaRpcSettlementPort config");
     let event = sample_event();
+    let attestation_hex = format!("0x{}", "c".repeat(130));
+    let attestation_bytes = hex::decode("c".repeat(130)).unwrap();
+    let expected_ix = encode_receive_message_instruction(&event.message_bytes, &attestation_bytes)
+        .expect("canonical receive_message encoding must succeed");
+    // Exact Borsh layout: 8-byte discriminator + 4-byte msg len + msg + 4-byte att len + att (no nonce_32 suffix).
+    assert_eq!(
+        expected_ix.len(),
+        8 + 4 + event.message_bytes.len() + 4 + attestation_bytes.len()
+    );
+
     let nonce = deterministic_settlement_nonce(
         event.source_domain,
         event.destination_domain,
-        event.cctp_nonce,
+        &event.cctp_nonce,
         &event.message_hash,
     );
     let sig = port
-        .mint_and_settle(&event, &format!("0x{}", "c".repeat(130)), &nonce)
+        .mint_and_settle(&event, &attestation_hex, &nonce)
         .await
         .expect("SolanaRpcSettlementPort must submit and confirm transaction");
 
@@ -359,6 +414,24 @@ async fn solana_rpc_settlement_port_submits_signed_tx_and_confirms() {
     assert_eq!(bs58::decode(&sig).into_vec().unwrap().len(), 64);
     assert_eq!(submitted_tx_count.load(Ordering::SeqCst), 1);
     assert!(poll_count.load(Ordering::SeqCst) >= 2);
+
+    // Oversized CCTP message (>1232 bytes serialized legacy tx) MUST be rejected locally
+    // without dispatching sendTransaction.
+    let mut oversized_event = event.clone();
+    oversized_event.message_bytes = vec![0xABu8; 1100];
+    let oversized_err = port
+        .mint_and_settle(&oversized_event, &attestation_hex, &nonce)
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(oversized_err, CctpError::SolanaDispatch(ref msg) if msg.contains("1232")),
+        "oversized tx must fail locally with 1232-byte limit error, got {oversized_err:?}"
+    );
+    assert_eq!(
+        submitted_tx_count.load(Ordering::SeqCst),
+        1,
+        "oversized tx must never reach sendTransaction"
+    );
 
     server.abort();
 }
