@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 
+import { LAMPORTS_PER_SOL, PublicKey } from '@solana/web3.js';
 import { cleanup, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { useState } from 'react';
@@ -7,35 +8,54 @@ import { MemoryRouter, Route, Routes, useNavigate } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { AppRoutes, RouteLoadingFallback } from '../App';
 import {
+  DEFAULT_DEVNET_RPC,
   getNetworkOptions,
+  type RpcPoolState,
   SOLANA_CUSTOM_RPC_STORAGE_KEY,
   SOLANA_FAUCET_URL,
   SOLANA_NETWORK_STORAGE_KEY,
   type SolanaNetworkId,
   validateCustomRpcUrl,
 } from '../solana/config';
+import {
+  createInitialRpcPoolState,
+  markEndpointFailure,
+  selectNextHealthyEndpoint,
+} from '../solana/rpcPool';
 import type { AirdropStatus, WorkspaceMode } from '../solana/SolanaWorkspaceContext';
 import { AppShell } from './AppShell';
 
 const mockSetNetwork = vi.fn();
 const mockSetMode = vi.fn();
 const mockResetDemoWorkspace = vi.fn();
+const mockRequestAirdrop = vi.fn();
+const mockRefreshBalance = vi.fn();
+const mockFailoverToNextHealthyRpc = vi.fn();
 const mockSetCustomRpcUrl = vi.fn();
+const mockSelectRpcEndpoint = vi.fn();
+const mockWalletModalSetVisible = vi.fn();
 const mockRequestDevnetAirdrop = vi.fn();
+
+const TEST_PUBKEY = new PublicKey('85bCURXZaXqGuFG6iwAUVnjexm5FwNZwUj9odzUAJwaY');
 let currentNetwork: SolanaNetworkId = 'devnet';
 let currentMode: WorkspaceMode = 'live';
 let currentCustomRpcUrl = '';
 let currentBalanceSol: number | null = 1.234;
+let currentPublicKey: PublicKey | null = null;
+let currentRpcPool: RpcPoolState | undefined;
 let currentAirdropStatus: AirdropStatus = { state: 'idle', message: null, signature: null };
 let currentCustomRpcEditorOpen = false;
 
 vi.mock('@solana/wallet-adapter-react', () => ({
-  useConnection: () => ({
-    connection: {},
-  }),
   useWallet: () => ({
     connected: true,
-    publicKey: null,
+    publicKey: currentPublicKey,
+  }),
+  useConnection: () => ({
+    connection: {
+      requestAirdrop: mockRequestAirdrop,
+      getSlot: vi.fn(),
+    },
   }),
 }));
 
@@ -45,11 +65,15 @@ vi.mock('@solana/wallet-adapter-react-ui', () => ({
       Conectar Carteira
     </button>
   ),
+  useWalletModal: () => ({
+    setVisible: mockWalletModalSetVisible,
+  }),
 }));
 
 vi.mock('../solana/SolanaWorkspaceContext', () => ({
   useSolanaWorkspace: () => {
     const options = getNetworkOptions(currentCustomRpcUrl);
+    const activeEndpoint = currentRpcPool?.activeEndpoint ?? options[currentNetwork].endpoint;
     return {
       mode: currentMode,
       setMode: (next: WorkspaceMode) => {
@@ -58,14 +82,27 @@ vi.mock('../solana/SolanaWorkspaceContext', () => ({
       },
       resetDemoWorkspace: mockResetDemoWorkspace,
       network: currentNetwork,
-      networkOption: options[currentNetwork],
+      networkOption: {
+        ...options[currentNetwork],
+        endpoint: activeEndpoint,
+      },
       setNetwork: (next: SolanaNetworkId) => {
         currentNetwork = next;
         window.localStorage.setItem(SOLANA_NETWORK_STORAGE_KEY, next);
         mockSetNetwork(next);
       },
+      rpcPool: currentRpcPool,
+      failoverToNextHealthyRpc: mockFailoverToNextHealthyRpc,
+      selectRpcEndpoint: mockSelectRpcEndpoint,
+      refreshBalance: mockRefreshBalance,
       customRpcUrl: currentCustomRpcUrl,
-      setCustomRpcUrl: (url: string) => {
+      setCustomRpcUrl: (url: string | null) => {
+        if (url === null || url.trim() === '') {
+          currentCustomRpcUrl = '';
+          window.localStorage.removeItem(SOLANA_CUSTOM_RPC_STORAGE_KEY);
+          mockSetCustomRpcUrl(url, { valid: true, ok: true });
+          return { valid: true, ok: true };
+        }
         const result = validateCustomRpcUrl(url);
         if (result.valid && result.normalizedUrl) {
           currentCustomRpcUrl = result.normalizedUrl;
@@ -74,7 +111,7 @@ vi.mock('../solana/SolanaWorkspaceContext', () => ({
           window.localStorage.setItem(SOLANA_NETWORK_STORAGE_KEY, 'custom');
         }
         mockSetCustomRpcUrl(url, result);
-        return result;
+        return { ...result, ok: result.valid };
       },
       isCustomRpcEditorOpen: currentMode === 'demo' ? false : currentCustomRpcEditorOpen,
       openCustomRpcEditor: () => {
@@ -156,12 +193,19 @@ describe('AppShell accessibility', () => {
     currentMode = 'live';
     currentCustomRpcUrl = '';
     currentBalanceSol = 1.234;
+    currentPublicKey = null;
+    currentRpcPool = undefined;
     currentAirdropStatus = { state: 'idle', message: null, signature: null };
     currentCustomRpcEditorOpen = false;
     mockSetNetwork.mockReset();
     mockSetMode.mockReset();
     mockResetDemoWorkspace.mockReset();
+    mockRequestAirdrop.mockReset();
+    mockRefreshBalance.mockReset();
+    mockFailoverToNextHealthyRpc.mockReset();
     mockSetCustomRpcUrl.mockReset();
+    mockSelectRpcEndpoint.mockReset();
+    mockWalletModalSetVisible.mockReset();
     mockRequestDevnetAirdrop.mockReset();
     if (typeof globalThis.ResizeObserver === 'undefined') {
       globalThis.ResizeObserver = class ResizeObserver {
@@ -379,6 +423,127 @@ describe('AppShell accessibility', () => {
       globalThis.ResizeObserver = originalResizeObserver;
       document.documentElement.style.removeProperty('--arkhe-header-height');
     }
+  });
+
+  it('fails over to the next healthy RPC endpoint on HTTP 429 and opens the Devnet onboarding wizard for 0 SOL wallets', async () => {
+    const user = userEvent.setup();
+    const fallbackUrl = 'https://rpc-fallback.arkhe.example';
+    const initialPool = createInitialRpcPoolState('devnet', {
+      envFallbacks: fallbackUrl,
+      customRpcUrl: null,
+    });
+    // Ensure default Devnet is active first
+    const poolWithDefaultActive: RpcPoolState = {
+      ...initialPool,
+      activeEndpoint: DEFAULT_DEVNET_RPC,
+    };
+
+    const degradedPool = markEndpointFailure(
+      poolWithDefaultActive,
+      DEFAULT_DEVNET_RPC,
+      new Error('429 Too Many Requests'),
+    );
+    const probeFn = vi.fn(async (url: string) => {
+      if (url === fallbackUrl) return 312_999_001;
+      throw new Error('429 Too Many Requests');
+    });
+
+    const { nextState, selectedEndpoint } = await selectNextHealthyEndpoint(degradedPool, {
+      probeFn,
+    });
+    expect(selectedEndpoint).toBe(fallbackUrl);
+    expect(nextState.activeEndpoint).toBe(fallbackUrl);
+    expect(nextState.endpoints.find((ep) => ep.url === DEFAULT_DEVNET_RPC)?.status).toBe(
+      'degraded',
+    );
+    expect(nextState.endpoints.find((ep) => ep.url === fallbackUrl)?.status).toBe('healthy');
+
+    // Render AppShell with 0.000 SOL balance and the failed-over RPC pool
+    currentRpcPool = nextState;
+    currentBalanceSol = 0;
+    currentPublicKey = TEST_PUBKEY;
+    mockRequestAirdrop.mockResolvedValue('5xAirdropSignature111111111111111111111111111111111');
+    mockRefreshBalance.mockResolvedValue(undefined);
+
+    render(<StatefulAppShellHarness />);
+
+    const zeroBalancePill = screen.getByTestId('sol-balance-pill');
+    expect(zeroBalancePill.textContent).toContain('0.000 SOL');
+    expect(zeroBalancePill.textContent).toContain('Obter SOL');
+
+    await user.click(zeroBalancePill);
+
+    const modal = await screen.findByTestId('devnet-onboarding-modal');
+    expect(modal.getAttribute('role')).toBe('dialog');
+    expect(modal.getAttribute('aria-modal')).toBe('true');
+
+    // Step 3 is active directly for 0 SOL wallets
+    const airdropButton = screen.getByTestId('request-airdrop-btn');
+    await user.click(airdropButton);
+
+    await waitFor(() => {
+      expect(mockRequestAirdrop).toHaveBeenCalledWith(TEST_PUBKEY, LAMPORTS_PER_SOL);
+    });
+    expect(mockRefreshBalance).toHaveBeenCalled();
+
+    const faucetLink = screen.getByRole('link', { name: /Abrir Faucet Oficial/i });
+    expect(faucetLink.getAttribute('href')).toBe('https://faucet.solana.com/');
+  });
+
+  it('traps focus inside DevnetOnboardingModal while open and restores focus to its trigger on Escape', async () => {
+    const user = userEvent.setup();
+    currentRpcPool = createInitialRpcPoolState('devnet', {
+      envFallbacks: 'https://rpc-fallback.arkhe.example',
+      customRpcUrl: null,
+    });
+    render(<StatefulAppShellHarness />);
+
+    const trigger = screen.getByTestId('devnet-onboarding-trigger');
+    trigger.focus();
+    await user.click(trigger);
+
+    const dialog = await screen.findByRole('dialog');
+    expect(dialog.contains(document.activeElement)).toBe(true);
+
+    // Tab forward multiple times — focus must never leave the dialog
+    for (let i = 0; i < 15; i++) {
+      await user.tab();
+      expect(dialog.contains(document.activeElement)).toBe(true);
+    }
+
+    // Shift+Tab backward — focus must stay trapped inside the dialog
+    for (let i = 0; i < 5; i++) {
+      await user.tab({ shift: true });
+      expect(dialog.contains(document.activeElement)).toBe(true);
+    }
+
+    // Escape closes modal and restores focus to the trigger
+    await user.keyboard('{Escape}');
+    await waitFor(() => {
+      expect(screen.queryByRole('dialog')).toBeNull();
+    });
+    expect(document.activeElement).toBe(trigger);
+  });
+
+  it('blocks automatic failover while a transaction signature is in flight and hides RPC wizard in Demo mode', async () => {
+    const probeFn = vi.fn(async () => 312_555_000);
+    const pool = createInitialRpcPoolState('devnet', {
+      envFallbacks: 'https://rpc-fallback.arkhe.example',
+      customRpcUrl: null,
+    });
+    const blockedPool: RpcPoolState = {
+      ...pool,
+      isFailoverBlocked: true,
+    };
+
+    const { selectedEndpoint } = await selectNextHealthyEndpoint(blockedPool, { probeFn });
+    expect(selectedEndpoint).toBeNull();
+    expect(probeFn).not.toHaveBeenCalled();
+
+    currentMode = 'demo';
+    render(<StatefulAppShellHarness />);
+    expect(screen.queryByTestId('devnet-onboarding-trigger')).toBeNull();
+    expect(screen.queryByTestId('sol-balance-pill')).toBeNull();
   });
 
   it('persists a validated custom RPC URL and renders Devnet airdrop recovery for 0.000 SOL wallets', async () => {

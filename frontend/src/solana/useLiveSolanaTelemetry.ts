@@ -29,6 +29,13 @@ export interface UseLiveSolanaTelemetryOptions {
   connection: Connection;
   publicKey: PublicKey | null;
   programIdObj: PublicKey;
+  endpoint?: string;
+  reportRpcSuccess?: (endpoint: string, slot: number, latencyMs: number) => void;
+  reportRpcFailure?: (
+    endpoint: string,
+    error: unknown,
+    autoFailover: boolean,
+  ) => Promise<string | null>;
 }
 
 export interface UseLiveSolanaTelemetryResult {
@@ -51,6 +58,9 @@ export function useLiveSolanaTelemetry({
   connection,
   publicKey,
   programIdObj,
+  endpoint,
+  reportRpcSuccess,
+  reportRpcFailure,
 }: UseLiveSolanaTelemetryOptions): UseLiveSolanaTelemetryResult {
   const [liveTelemetry, setLiveTelemetry] = useState<RpcTelemetry>({
     slot: null,
@@ -80,6 +90,9 @@ export function useLiveSolanaTelemetry({
     try {
       const slot = await connection.getSlot('confirmed');
       const latencyMs = Math.max(1, Math.round(performance.now() - start));
+      if (endpoint) {
+        reportRpcSuccess?.(endpoint, slot, latencyMs);
+      }
       setLiveTelemetry({
         slot,
         latencyMs,
@@ -93,8 +106,11 @@ export function useLiveSolanaTelemetry({
         status: 'error',
         error: formatSolanaError(err),
       }));
+      if (endpoint) {
+        await reportRpcFailure?.(endpoint, err, true);
+      }
     }
-  }, [connection, mode]);
+  }, [connection, mode, endpoint, reportRpcSuccess, reportRpcFailure]);
 
   const refreshBalance = useCallback(async () => {
     if (mode === 'demo') return;
@@ -126,10 +142,13 @@ export function useLiveSolanaTelemetry({
     } catch (err) {
       setLiveWorks([]);
       setLiveWorksError(formatSolanaError(err));
+      if (endpoint) {
+        void reportRpcFailure?.(endpoint, err, true);
+      }
     } finally {
       setIsLoadingLiveWorks(false);
     }
-  }, [connection, publicKey, mode]);
+  }, [connection, publicKey, mode, endpoint, reportRpcFailure]);
 
   const refreshMmrCheckpoint = useCallback(async () => {
     if (mode === 'demo') return;

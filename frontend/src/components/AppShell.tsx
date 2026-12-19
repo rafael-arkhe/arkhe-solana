@@ -5,6 +5,7 @@ import {
   Box,
   Check,
   ChevronDown,
+  Coins,
   Droplets,
   ExternalLink,
   Loader2,
@@ -18,6 +19,7 @@ import {
 import { type FormEvent, useEffect, useMemo, useRef, useState } from 'react';
 import { NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom';
 import {
+  type DevnetOnboardingStep,
   getNetworkOptions,
   SOLANA_FAUCET_URL,
   type SolanaNetworkId,
@@ -32,6 +34,7 @@ import {
   useSolanaWorkspace,
   type WorkspaceMode,
 } from '../solana/SolanaWorkspaceContext';
+import { DevnetOnboardingModal } from './DevnetOnboardingModal';
 import { ErrorBoundary } from './ErrorBoundary';
 import { ShellListbox, type ShellListboxOption } from './ShellListbox';
 
@@ -72,6 +75,11 @@ export function AppShell({ defaultMobileNavOpen = false }: AppShellProps = {}) {
     isCustomRpcEditorOpen: contextCustomRpcOpen,
     openCustomRpcEditor: contextOpenCustomRpcEditor,
     closeCustomRpcEditor: contextCloseCustomRpcEditor,
+    rpcPool,
+    onboardingOpen: contextOnboardingOpen,
+    onboardingStep: contextOnboardingStep,
+    openDevnetOnboarding: contextOpenDevnetOnboarding,
+    closeDevnetOnboarding: contextCloseDevnetOnboarding,
     telemetry,
     balanceSol,
     airdropStatus = IDLE_AIRDROP_STATUS,
@@ -81,6 +89,8 @@ export function AppShell({ defaultMobileNavOpen = false }: AppShellProps = {}) {
   const location = useLocation();
   const navigate = useNavigate();
   const [mobileNavOpen, setMobileNavOpen] = useState(defaultMobileNavOpen);
+  const [localOnboardingOpen, setLocalOnboardingOpen] = useState(false);
+  const [localOnboardingStep, setLocalOnboardingStep] = useState<DevnetOnboardingStep>(1);
   const [prevPathname, setPrevPathname] = useState(location.pathname);
   const [localCustomRpcOpen, setLocalCustomRpcOpen] = useState(false);
   const [draftCustomRpcUrl, setDraftCustomRpcUrl] = useState(customRpcUrl);
@@ -88,7 +98,30 @@ export function AppShell({ defaultMobileNavOpen = false }: AppShellProps = {}) {
   const headerRef = useRef<HTMLElement>(null);
   const mainRef = useRef<HTMLElement>(null);
   const mobileToggleRef = useRef<HTMLButtonElement>(null);
+  const onboardingTriggerRef = useRef<HTMLElement | null>(null);
   const customRpcInputRef = useRef<HTMLInputElement>(null);
+
+  const isOnboardingOpen = contextOnboardingOpen ?? localOnboardingOpen;
+  const activeOnboardingStep = contextOnboardingStep ?? localOnboardingStep;
+
+  const handleOpenOnboarding = (step: DevnetOnboardingStep, trigger?: HTMLElement | null) => {
+    onboardingTriggerRef.current =
+      trigger ?? (document.activeElement instanceof HTMLElement ? document.activeElement : null);
+    if (contextOpenDevnetOnboarding) {
+      contextOpenDevnetOnboarding(step, onboardingTriggerRef.current);
+    } else {
+      setLocalOnboardingStep(step);
+      setLocalOnboardingOpen(true);
+    }
+  };
+
+  const handleCloseOnboarding = () => {
+    if (contextCloseDevnetOnboarding) {
+      contextCloseDevnetOnboarding();
+    } else {
+      setLocalOnboardingOpen(false);
+    }
+  };
 
   const isCustomRpcEditorOpen =
     contextOpenCustomRpcEditor !== undefined ? Boolean(contextCustomRpcOpen) : localCustomRpcOpen;
@@ -127,11 +160,15 @@ export function AppShell({ defaultMobileNavOpen = false }: AppShellProps = {}) {
       description:
         id === 'custom' && !customRpcUrl
           ? 'Configurar endpoint HTTPS ou localhost'
-          : options[id].endpoint,
+          : id === network
+            ? networkOption.endpoint
+            : options[id].endpoint,
     }));
-  }, [customRpcUrl]);
+  }, [customRpcUrl, network, networkOption.endpoint]);
   const isDemo = mode === 'demo';
-  const showZeroBalanceAirdrop = !isDemo && connected && balanceSol === 0;
+  const activeRpcHealth = rpcPool?.endpoints.find((ep) => ep.url === rpcPool.activeEndpoint);
+  const isZeroBalance = !isDemo && connected && balanceSol !== null && balanceSol <= 0;
+  const showZeroBalanceAirdrop = isZeroBalance;
 
   useEffect(() => {
     setDraftCustomRpcUrl(customRpcUrl);
@@ -283,7 +320,7 @@ export function AppShell({ defaultMobileNavOpen = false }: AppShellProps = {}) {
       >
         <div className="max-w-[1440px] mx-auto px-4 sm:px-5 py-2 sm:py-0 sm:h-16 flex flex-wrap sm:flex-nowrap items-center justify-between gap-2 sm:gap-2.5">
           {/* Left: Brand & Horizontal Route Links */}
-          <div className="flex items-center gap-3 xl:gap-4 min-w-0 order-1 sm:order-none">
+          <div className="flex items-center gap-2 xl:gap-3 min-w-0 order-1 sm:order-none">
             <NavLink
               to={routeTarget('/creator')}
               className="flex items-center gap-2 shrink-0 group"
@@ -296,14 +333,14 @@ export function AppShell({ defaultMobileNavOpen = false }: AppShellProps = {}) {
               </span>
             </NavLink>
 
-            <nav aria-label="Navegação Principal" className="hidden xl:flex items-center gap-1">
+            <nav aria-label="Navegação Principal" className="hidden xl:flex items-center gap-0.5">
               {NAV_ROUTES.map((route) => (
                 <NavLink
                   key={route.to}
                   to={routeTarget(route.to)}
                   className={({ isActive }) =>
                     [
-                      'px-3 py-2 rounded-lg text-sm font-medium transition-colors',
+                      'px-1.5 py-1.5 rounded-lg text-xs font-medium whitespace-nowrap transition-colors',
                       isActive
                         ? 'text-tertiary bg-surface-container-high'
                         : 'text-on-surface-variant hover:text-on-surface hover:bg-surface-container-low',
@@ -385,7 +422,7 @@ export function AppShell({ defaultMobileNavOpen = false }: AppShellProps = {}) {
                   )}
                   <span className="font-code-sm text-xs tabular-nums text-on-surface hidden sm:inline whitespace-nowrap">
                     {networkOption.label}
-                    {!isDemo && ` · ${slotLabel}`}
+                    {!isDemo && <span className="hidden 2xl:inline">{` · ${slotLabel}`}</span>}
                     {!isDemo && telemetry.latencyMs !== null ? ` · ${telemetry.latencyMs}ms` : ''}
                   </span>
                   <span className="font-code-sm text-xs text-on-surface sm:hidden">
@@ -403,6 +440,23 @@ export function AppShell({ defaultMobileNavOpen = false }: AppShellProps = {}) {
                     <div className="flex items-center gap-1.5 text-sm font-medium text-on-surface">
                       <Radio className="w-3.5 h-3.5 text-tertiary shrink-0" aria-hidden="true" />
                       <span>{opt.label}</span>
+                      {selected && activeRpcHealth && !isDemo && (
+                        <span
+                          className={`px-1.5 py-0.5 rounded-full text-[10px] font-medium ${
+                            activeRpcHealth.status === 'healthy'
+                              ? 'bg-secondary-fixed/15 text-secondary-fixed'
+                              : activeRpcHealth.status === 'degraded'
+                                ? 'bg-solana-warning-soft text-solana-warning'
+                                : 'bg-surface-container text-on-surface-variant'
+                          }`}
+                        >
+                          {activeRpcHealth.status === 'healthy'
+                            ? 'Saudável'
+                            : activeRpcHealth.status === 'degraded'
+                              ? 'Degradado'
+                              : 'RPC'}
+                        </span>
+                      )}
                     </div>
                     {opt.description && (
                       <p className="font-code-sm text-[11px] text-on-surface-variant truncate mt-0.5">
@@ -419,6 +473,20 @@ export function AppShell({ defaultMobileNavOpen = false }: AppShellProps = {}) {
                 </>
               )}
             />
+
+            {/* RPC & Devnet Onboarding Trigger (Live mode only) */}
+            {!isDemo && (
+              <button
+                type="button"
+                data-testid="devnet-onboarding-trigger"
+                onClick={(event) => handleOpenOnboarding(1, event.currentTarget)}
+                aria-label="Configurar RPC e assistente Devnet"
+                title="Configurar RPC e assistente Devnet"
+                className="p-2 h-9 rounded-lg bg-surface-container-low border border-outline-variant hover:border-outline text-on-surface-variant hover:text-on-surface transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-tertiary"
+              >
+                <SlidersHorizontal className="w-4 h-4" aria-hidden="true" />
+              </button>
+            )}
 
             {/* Quick edit trigger when Custom RPC is active in live mode */}
             {!isDemo && network === 'custom' && (
@@ -438,21 +506,35 @@ export function AppShell({ defaultMobileNavOpen = false }: AppShellProps = {}) {
             {/* Connected SOL balance pill & zero-balance Devnet airdrop recovery (Live mode only) */}
             {!isDemo && connected && balanceSol !== null && (
               <div className="flex items-center gap-1.5">
-                <div
+                <button
+                  type="button"
                   data-testid="sol-balance-pill"
-                  className={`flex items-center px-2.5 h-9 rounded-lg bg-surface-container-low border font-code-sm text-xs tabular-nums ${
-                    balanceSol === 0
-                      ? 'border-solana-warning-border text-solana-warning'
-                      : 'border-outline-variant text-secondary'
+                  onClick={(event) =>
+                    handleOpenOnboarding(isZeroBalance ? 3 : 2, event.currentTarget)
+                  }
+                  aria-label={
+                    isZeroBalance
+                      ? 'Saldo zerado: abrir assistente Devnet para obter SOL'
+                      : `Saldo conectado: ${balanceSol.toFixed(3)} SOL. Abrir assistente Devnet.`
+                  }
+                  className={`inline-flex items-center gap-1.5 px-2.5 h-9 rounded-lg border font-code-sm text-xs tabular-nums transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-tertiary ${
+                    isZeroBalance
+                      ? 'bg-solana-warning-soft border-solana-warning-border text-solana-warning hover:bg-solana-warning/15'
+                      : 'bg-surface-container-low border-outline-variant hover:border-outline text-secondary'
                   }`}
                 >
-                  {balanceSol.toFixed(3)} SOL
-                </div>
+                  {isZeroBalance && <Coins className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />}
+                  <span>
+                    {balanceSol.toFixed(3)} SOL{isZeroBalance ? ' · Obter SOL' : ''}
+                  </span>
+                </button>
                 {showZeroBalanceAirdrop && (
                   <>
                     <button
                       type="button"
-                      data-testid="request-airdrop-btn"
+                      data-testid={
+                        isOnboardingOpen ? 'header-request-airdrop-btn' : 'request-airdrop-btn'
+                      }
                       disabled={airdropStatus.state === 'requesting'}
                       onClick={() => void requestDevnetAirdrop?.()}
                       className="inline-flex items-center gap-1.5 px-2.5 h-9 rounded-lg bg-[#7c3aed] hover:bg-[#6d28d9] disabled:opacity-60 disabled:cursor-not-allowed text-white text-xs font-medium transition-colors whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-tertiary"
@@ -680,6 +762,15 @@ export function AppShell({ defaultMobileNavOpen = false }: AppShellProps = {}) {
           <Outlet />
         </ErrorBoundary>
       </main>
+
+      {isOnboardingOpen && (
+        <DevnetOnboardingModal
+          isOpen={isOnboardingOpen}
+          onClose={handleCloseOnboarding}
+          initialStep={activeOnboardingStep}
+          triggerRef={onboardingTriggerRef}
+        />
+      )}
     </div>
   );
 }

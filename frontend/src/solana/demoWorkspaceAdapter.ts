@@ -52,7 +52,7 @@ export interface WorkspaceExecutionAdapter {
   getExplorerUrl(
     record: ExplorerRecordRef,
     network: SolanaNetworkId,
-    customRpcUrl?: string,
+    activeEndpoint?: string,
   ): string | null;
   getProofForWork(recordHashHexOrSignature: string): string | null;
   ensureMmrProofs(): Promise<DemoMmrProofBundle | null>;
@@ -168,7 +168,7 @@ export class DemoWorkspaceAdapter implements WorkspaceExecutionAdapter {
   getExplorerUrl(
     record: ExplorerRecordRef,
     network: SolanaNetworkId,
-    customRpcUrl?: string,
+    activeEndpoint?: string,
   ): string | null {
     const trimmedSignature = record.signature.trim();
     if (!trimmedSignature || record.isDemo) {
@@ -180,7 +180,7 @@ export class DemoWorkspaceAdapter implements WorkspaceExecutionAdapter {
     ) {
       return null;
     }
-    return getSolanaExplorerUrl('tx', trimmedSignature, network, customRpcUrl);
+    return getSolanaExplorerUrl('tx', trimmedSignature, network, activeEndpoint);
   }
 
   getProofForWork(recordHashHexOrSignature: string): string | null {

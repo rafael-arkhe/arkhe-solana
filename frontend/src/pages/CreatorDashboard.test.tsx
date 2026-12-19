@@ -28,6 +28,8 @@ const DEFAULT_WORKS: WorkspaceWorkRecord[] = [
 ];
 
 const mockRefreshWorks = vi.fn();
+const mockFailoverToNextHealthyRpc = vi.fn();
+const mockOpenDevnetOnboarding = vi.fn();
 const mockSetMode = vi.fn();
 const mockSetNetwork = vi.fn();
 const mockOpenCustomRpcEditor = vi.fn();
@@ -39,7 +41,16 @@ const mockDashboardState = {
   isLoadingWorks: false,
   worksError: null as string | null,
   refreshWorks: mockRefreshWorks,
+  failoverToNextHealthyRpc: mockFailoverToNextHealthyRpc,
+  openDevnetOnboarding: mockOpenDevnetOnboarding,
   network: 'devnet' as SolanaNetworkId,
+  networkOption: {
+    id: 'devnet' as const,
+    label: 'Solana Devnet',
+    shortLabel: 'Devnet',
+    endpoint: 'https://api.devnet.solana.com',
+    explorerClusterParam: '?cluster=devnet',
+  },
   customRpcUrl: '',
   setNetwork: mockSetNetwork,
   openCustomRpcEditor: mockOpenCustomRpcEditor,
@@ -87,6 +98,10 @@ describe('CreatorDashboard IconAction accessibility', () => {
   });
 
   afterEach(() => {
+    mockRefreshWorks.mockReset();
+    mockFailoverToNextHealthyRpc.mockReset();
+    mockOpenDevnetOnboarding.mockReset();
+    mockSetMode.mockReset();
     cleanup();
     vi.restoreAllMocks();
   });
@@ -144,6 +159,36 @@ describe('CreatorDashboard IconAction accessibility', () => {
         'Assinatura da transação de Sinfonia C2PA #1 copiada',
       );
     });
+  });
+
+  it('recovers from RPC errors via failover or Demo Offline from RpcErrorBanner', async () => {
+    const user = userEvent.setup();
+    mockDashboardState.worksError = 'HTTP 429 Too Many Requests no RPC Solana';
+    mockFailoverToNextHealthyRpc.mockResolvedValue('https://rpc-fallback.arkhe.example');
+
+    render(
+      <MemoryRouter>
+        <CreatorDashboard />
+      </MemoryRouter>,
+    );
+
+    const alert = screen.getByRole('alert');
+    expect(alert.textContent).toContain('HTTP 429');
+
+    const failoverBtn = screen.getByTestId('rpc-error-failover-btn');
+    await user.click(failoverBtn);
+    await waitFor(() => {
+      expect(mockFailoverToNextHealthyRpc).toHaveBeenCalledTimes(1);
+      expect(mockRefreshWorks).toHaveBeenCalledTimes(1);
+    });
+
+    const onboardingBtn = screen.getByTestId('rpc-error-onboarding-btn');
+    await user.click(onboardingBtn);
+    expect(mockOpenDevnetOnboarding).toHaveBeenCalledWith(1, onboardingBtn);
+
+    const demoBtn = screen.getByTestId('rpc-error-demo-btn');
+    await user.click(demoBtn);
+    expect(mockSetMode).toHaveBeenCalledWith('demo');
   });
 
   it('offers custom RPC and Demo Offline recovery actions inside RpcErrorBanner on RPC failure', async () => {

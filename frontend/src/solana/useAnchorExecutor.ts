@@ -39,6 +39,7 @@ export interface UseAnchorExecutorOptions {
     amountLamports?: string;
   }) => { signature: string; slot: number };
   onTransactionConfirmedRefresh: () => void;
+  setTransactionInFlight?: (inFlight: boolean) => void;
 }
 
 export interface ExecuteAnchorTransactionResult {
@@ -76,6 +77,7 @@ export function useAnchorExecutor({
   sendTransaction,
   settleDemoRoyalty,
   onTransactionConfirmedRefresh,
+  setTransactionInFlight,
 }: UseAnchorExecutorOptions): UseAnchorExecutorResult {
   const [liveActivities, setLiveActivities] = useState<ActivityItem[]>([]);
 
@@ -172,6 +174,7 @@ export function useAnchorExecutor({
           ...prev.filter((item) => item.id !== id),
         ]);
 
+        setTransactionInFlight?.(true);
         try {
           if (!publicKey) {
             throw new Error('Conecte uma carteira Solana para assinar esta transação.');
@@ -231,6 +234,8 @@ export function useAnchorExecutor({
             ),
           );
           return { signature: null, error: errorMessage };
+        } finally {
+          setTransactionInFlight?.(false);
         }
       };
 
@@ -243,6 +248,7 @@ export function useAnchorExecutor({
       publicKey,
       sendTransaction,
       onTransactionConfirmedRefresh,
+      setTransactionInFlight,
     ],
   );
 

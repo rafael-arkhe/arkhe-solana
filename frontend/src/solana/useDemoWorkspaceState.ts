@@ -11,7 +11,7 @@ import { DemoWorkspaceAdapter, type ExplorerRecordRef } from './demoWorkspaceAda
 export function useDemoWorkspaceState(
   mode: WorkspaceMode,
   network: SolanaNetworkId,
-  customRpcUrl?: string,
+  activeEndpoint?: string,
 ) {
   const demoAdapterRef = useRef<DemoWorkspaceAdapter | null>(null);
   if (!demoAdapterRef.current) {
@@ -80,9 +80,9 @@ export function useDemoWorkspaceState(
       if (mode === 'demo' || record.isDemo) {
         return null;
       }
-      return demoAdapter.getExplorerUrl(record, network, customRpcUrl);
+      return demoAdapter.getExplorerUrl(record, network, activeEndpoint);
     },
-    [demoAdapter, mode, network, customRpcUrl],
+    [demoAdapter, mode, network, activeEndpoint],
   );
 
   const demoWorks = useMemo(() => toWorkspaceWorkRecords(demoState.works), [demoState.works]);

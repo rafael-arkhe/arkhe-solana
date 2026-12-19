@@ -53,6 +53,23 @@ function LocationProbe({ pageName }: { pageName: string }) {
   );
 }
 
+function DemoProbeTrigger() {
+  const { refreshTelemetry, probeRpcEndpoint, failoverToNextHealthyRpc } = useSolanaWorkspace();
+  return (
+    <button
+      type="button"
+      data-testid="trigger-demo-probes"
+      onClick={() => {
+        void refreshTelemetry();
+        void probeRpcEndpoint?.();
+        void failoverToNextHealthyRpc?.();
+      }}
+    >
+      Testar probes
+    </button>
+  );
+}
+
 function Harness({ initialEntries }: { initialEntries: string[] }) {
   return (
     <MemoryRouter initialEntries={initialEntries}>
@@ -150,5 +167,31 @@ describe('Demo Offline session persistence and URL synchronization', () => {
 
     expect(screen.getByTestId('probe-mode').textContent).toBe('live');
     expect(window.sessionStorage.getItem(WORKSPACE_MODE_SESSION_KEY)).toBe('live');
+  });
+
+  it('executes zero RPC health probes when mode === "demo"', async () => {
+    mockConnection.getSlot.mockClear();
+    const probeSpy = vi.fn().mockResolvedValue(null);
+    const failoverSpy = vi.fn().mockResolvedValue(null);
+
+    const user = userEvent.setup();
+    render(
+      <MemoryRouter initialEntries={['/creator?mode=demo']}>
+        <SolanaWorkspaceProvider
+          network="devnet"
+          setNetwork={vi.fn()}
+          probeRpcEndpoint={probeSpy}
+          failoverToNextHealthyRpc={failoverSpy}
+        >
+          <DemoProbeTrigger />
+        </SolanaWorkspaceProvider>
+      </MemoryRouter>,
+    );
+
+    await user.click(screen.getByTestId('trigger-demo-probes'));
+
+    expect(mockConnection.getSlot).not.toHaveBeenCalled();
+    expect(probeSpy).not.toHaveBeenCalled();
+    expect(failoverSpy).not.toHaveBeenCalled();
   });
 });
