@@ -124,6 +124,7 @@ export default function WorkRegistrationC2Pa() {
     setIsHashing(true);
     setHashError(null);
     setSubmitError(null);
+    setLastSignature(null);
     try {
       const result = await computeHash(bytes);
       setHashBytes(result.hash);
@@ -146,6 +147,7 @@ export default function WorkRegistrationC2Pa() {
       const buffer = await file.arrayBuffer();
       await runHash(new Uint8Array(buffer), file.name);
     } catch (err) {
+      setLastSignature(null);
       setHashError(
         err instanceof Error ? err.message : 'Falha ao ler o arquivo selecionado no navegador.',
       );
@@ -428,7 +430,10 @@ export default function WorkRegistrationC2Pa() {
               id="metadata-uri"
               type="text"
               value={metadataUri}
-              onChange={(e) => setMetadataUri(e.target.value)}
+              onChange={(e) => {
+                setMetadataUri(e.target.value);
+                setLastSignature(null);
+              }}
               placeholder="ipfs://bafybeigdyrzt5sfp7udm7hu76uh7y26nf3efuylqabf3oclgtqy55fbzdi"
               className={getFormControlClassName('primary', 'w-full px-3.5 py-2.5 font-code-sm')}
             />

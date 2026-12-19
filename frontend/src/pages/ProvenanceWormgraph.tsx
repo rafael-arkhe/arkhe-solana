@@ -70,8 +70,14 @@ export default function ProvenanceWormgraph() {
   const [receiptCopied, setReceiptCopied] = useState(false);
   const [receiptError, setReceiptError] = useState<string | null>(null);
 
+  const queryParam = searchParams.get('sig') ?? searchParams.get('pda') ?? '';
   const expectedRootHex = expectedRootOverride ?? mmrCheckpoint?.rootHex ?? '';
-  const verificationInputKey = JSON.stringify([recordHashHex, expectedRootHex, proofInput]);
+  const verificationInputKey = JSON.stringify([
+    queryParam,
+    recordHashHex,
+    expectedRootHex,
+    proofInput,
+  ]);
   const [verificationResult, setVerificationResult] =
     useInputBoundResult<MmrVerificationResult>(verificationInputKey);
 
@@ -85,6 +91,14 @@ export default function ProvenanceWormgraph() {
     }
     setProofInput(activeDemoProof);
   }, [isDemo, activeDemoProof, hasManualProofEdit]);
+
+  const clearVerificationState = () => {
+    setVerificationResult(null);
+    setVerifyError(null);
+    setVerificationReceipt(null);
+    setReceiptCopied(false);
+    setReceiptError(null);
+  };
 
   const lookupWork = async (query: string) => {
     const trimmed = query.trim();
@@ -102,9 +116,8 @@ export default function ProvenanceWormgraph() {
         setSelectedWork(localMatch);
         setRecordHashHex(localMatch.recordHashHex);
         setHasManualProofEdit(false);
+        clearVerificationState();
         setProofLoadStatus(null);
-        setVerifyError(null);
-        setVerificationResult(null);
         if (isDemo) {
           const demoProof =
             getDemoProofForWork(localMatch.signature) ??
@@ -136,6 +149,7 @@ export default function ProvenanceWormgraph() {
 
       setSelectedWork(record);
       setRecordHashHex(record.recordHashHex);
+      clearVerificationState();
       setProofLoadStatus(null);
     } catch (err) {
       setSelectedWork(null);
@@ -149,10 +163,15 @@ export default function ProvenanceWormgraph() {
     const param = searchParams.get('sig') ?? searchParams.get('pda');
     if (!param) return;
 
-    let cancelled = false;
     const trimmed = param.trim();
     setLookupInput(param);
+    setVerifyError(null);
+    setVerificationReceipt(null);
+    setReceiptCopied(false);
+    setReceiptError(null);
     if (!trimmed) return;
+
+    let cancelled = false;
 
     const run = async () => {
       try {
@@ -488,12 +507,8 @@ export default function ProvenanceWormgraph() {
                     setRecordHashHex(w.recordHashHex);
                     setSearchError(null);
                     setHasManualProofEdit(false);
+                    clearVerificationState();
                     setProofLoadStatus(null);
-                    setVerifyError(null);
-                    setVerificationResult(null);
-                    setVerificationReceipt(null);
-                    setReceiptCopied(false);
-                    setReceiptError(null);
                     setProofFileName(null);
                     if (isDemo) {
                       const demoProof =
@@ -615,7 +630,10 @@ export default function ProvenanceWormgraph() {
               id="verify-hash"
               type="text"
               value={recordHashHex}
-              onChange={(e) => setRecordHashHex(e.target.value)}
+              onChange={(e) => {
+                setRecordHashHex(e.target.value);
+                clearVerificationState();
+              }}
               placeholder="e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
               className={getFormControlClassName('primary', 'w-full px-3.5 py-2 font-code-sm')}
             />
@@ -628,7 +646,10 @@ export default function ProvenanceWormgraph() {
               mmrCheckpoint ? (
                 <button
                   type="button"
-                  onClick={() => setExpectedRootOverride(null)}
+                  onClick={() => {
+                    setExpectedRootOverride(null);
+                    clearVerificationState();
+                  }}
                   className="text-[11px] text-tertiary hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-tertiary rounded"
                 >
                   {t('wormgraph.verifyUseCheckpointRoot')}
@@ -640,7 +661,10 @@ export default function ProvenanceWormgraph() {
               id="verify-root"
               type="text"
               value={expectedRootHex}
-              onChange={(e) => setExpectedRootOverride(e.target.value)}
+              onChange={(e) => {
+                setExpectedRootOverride(e.target.value);
+                clearVerificationState();
+              }}
               placeholder="Raiz MMR BLAKE3 de 64 caracteres hexadecimais..."
               className={getFormControlClassName('primary', 'w-full px-3.5 py-2 font-code-sm')}
             />
@@ -669,8 +693,8 @@ export default function ProvenanceWormgraph() {
                     setProofInput(activeDemoProof);
                     setProofFileName(null);
                     setHasManualProofEdit(false);
+                    clearVerificationState();
                     setProofLoadStatus(null);
-                    setVerifyError(null);
                   }}
                   className="text-[11px] text-tertiary hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-tertiary rounded"
                 >
@@ -685,6 +709,7 @@ export default function ProvenanceWormgraph() {
               value={proofInput}
               onChange={(e) => {
                 setProofInput(e.target.value);
+                clearVerificationState();
                 setHasManualProofEdit(true);
                 setProofLoadStatus(null);
               }}

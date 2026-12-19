@@ -9,13 +9,16 @@ import {
   FileCheck2,
   FolderOpen,
   Layers,
+  Link2,
   PlusCircle,
   RotateCcw,
   Search,
 } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { useLocation } from 'react-router-dom';
 import { ActivityFeedPanel } from '../components/ActivityFeedPanel';
 import { IconActionButton, IconActionLink } from '../components/IconAction';
+import { StatusBanner } from '../components/StatusBanner';
 import { ConnectWalletBanner, RpcErrorBanner } from '../components/WalletPromptBanner';
 import { WorkspaceLink } from '../components/WorkspaceLink';
 import { useSolanaCopy } from '../i18n/solanaCopy';
@@ -27,7 +30,14 @@ import {
   type WorkSortOrder,
 } from '../solana/catalogExport';
 import { truncateAddress } from '../solana/config';
-import { useSolanaWorkspace } from '../solana/SolanaWorkspaceContext';
+import { useSolanaWorkspace, type WorkspaceWorkRecord } from '../solana/SolanaWorkspaceContext';
+import {
+  buildRoyaltyDeepLink,
+  buildSolanaBlinkUrl,
+  DEFAULT_ROYALTY_AMOUNT_SOL,
+  parseRoyaltyDeepLink,
+  validateRoyaltyDeepLinkParams,
+} from './royalties/royaltyDeepLink';
 
 function WorkRowSkeleton() {
   return (
@@ -47,16 +57,31 @@ function WorkRowSkeleton() {
 }
 
 export default function CreatorDashboard() {
+  const location = useLocation();
   const { connected, publicKey } = useWallet();
-  const { mode, works, isLoadingWorks, worksError, refreshWorks, programId, getRecordExplorerUrl } =
-    useSolanaWorkspace();
+  const {
+    mode,
+    network,
+    works,
+    isLoadingWorks,
+    worksError,
+    refreshWorks,
+    programId,
+    getRecordExplorerUrl,
+  } = useSolanaWorkspace();
   const { t } = useSolanaCopy();
   const [copiedValue, setCopiedValue] = useState<string | null>(null);
   const [statusAnnouncement, setStatusAnnouncement] = useState('');
+  const [deepLinkActionError, setDeepLinkActionError] = useState<string | null>(null);
   const [searchQuery, setSearchQuery] = useState('');
   const [sortOrder, setSortOrder] = useState<WorkSortOrder>('slot-desc');
   const announcementTimerRef = useRef<number | null>(null);
   const isDemo = mode === 'demo';
+
+  const urlDeepLinkResult = useMemo(() => parseRoyaltyDeepLink(location.search), [location.search]);
+  const activeDeepLinkError =
+    deepLinkActionError ??
+    (urlDeepLinkResult.status === 'invalid' ? urlDeepLinkResult.error : null);
 
   const filteredWorks = useMemo(
     () => filterAndSortWorks(works, { query: searchQuery, sortOrder }),
@@ -92,6 +117,37 @@ export default function CreatorDashboard() {
       announceStatus(announcement, value);
     } catch {
       // Ignore clipboard failures in restricted contexts
+    }
+  };
+
+  const handleCopyRoyaltyBlink = async (work: WorkspaceWorkRecord, displayTitle: string) => {
+    setDeepLinkActionError(null);
+    let blinkUrl: string;
+    try {
+      blinkUrl = buildSolanaBlinkUrl({
+        recipient: work.authority,
+        amount: DEFAULT_ROYALTY_AMOUNT_SOL,
+        memo: displayTitle,
+        cluster: network,
+        recordHash: work.recordHashHex,
+      });
+    } catch (err) {
+      setDeepLinkActionError(
+        err instanceof Error
+          ? err.message
+          : 'Parâmetros inválidos ao gerar o link de liquidação / Blink.',
+      );
+      return;
+    }
+
+    try {
+      await navigator.clipboard.writeText(blinkUrl);
+      announceStatus(
+        t('dashboard.copyBlinkAnnouncement', { title: displayTitle }),
+        `blink:${work.signature}`,
+      );
+    } catch {
+      setDeepLinkActionError(t('dashboard.copyBlinkClipboardError'));
     }
   };
 
@@ -175,6 +231,17 @@ export default function CreatorDashboard() {
         {/* Inline RPC Error Banner with Retry in live mode */}
         {!isDemo && worksError && (
           <RpcErrorBanner message={worksError} onRetry={() => void refreshWorks()} />
+        )}
+
+        {/* Explicit fail-closed alert for invalid royalty deep-link query or Blink generation */}
+        {activeDeepLinkError && (
+          <StatusBanner
+            variant="error"
+            title={t('dashboard.invalidDeepLinkTitle')}
+            dataTestId="dashboard-deeplink-error"
+          >
+            <span>{activeDeepLinkError}</span>
+          </StatusBanner>
         )}
 
         {/* On-Chain SPL Memo Rows or Seeded Demo Work Cards */}
@@ -403,13 +470,66 @@ export default function CreatorDashboard() {
                         </div>
                       </div>
 
-                      <WorkspaceLink
-                        to={`/wormgraph?sig=${encodeURIComponent(work.signature)}`}
-                        className="shrink-0 px-3 py-1.5 rounded-lg bg-surface-container border border-outline-interactive hover:border-tertiary text-on-surface hover:text-tertiary text-xs font-medium transition-colors duration-150 inline-flex items-center gap-1.5 self-start whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-tertiary focus-visible:ring-offset-2 focus-visible:ring-offset-surface-container-low"
-                      >
-                        <FileCheck2 className="w-4 h-4" />
-                        <span>Verificar Inclusão</span>
-                      </WorkspaceLink>
+                      <div className="shrink-0 flex flex-wrap sm:flex-col items-start sm:items-end gap-2 self-start">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <button
+                            type="button"
+                            onClick={() => void handleCopyRoyaltyBlink(work, displayTitle)}
+                            className="min-w-6 min-h-6 px-3 py-1.5 rounded-lg bg-surface-container border border-outline-interactive hover:border-primary text-on-surface hover:text-primary text-xs font-medium transition-colors duration-150 inline-flex items-center gap-1.5 whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-tertiary focus-visible:ring-offset-2 focus-visible:ring-offset-surface-container-low"
+                          >
+                            {copiedValue === `blink:${work.signature}` ? (
+                              <Check
+                                className="w-3.5 h-3.5 text-secondary-fixed"
+                                aria-hidden="true"
+                              />
+                            ) : (
+                              <Link2 className="w-3.5 h-3.5 text-primary" aria-hidden="true" />
+                            )}
+                            <span>
+                              {copiedValue === `blink:${work.signature}`
+                                ? t('dashboard.blinkCopiedButton')
+                                : t('dashboard.copyBlinkButton')}
+                            </span>
+                          </button>
+
+                          {(() => {
+                            const deepLinkParams = {
+                              recipient: work.authority,
+                              amount: DEFAULT_ROYALTY_AMOUNT_SOL,
+                              memo: displayTitle,
+                              cluster: network,
+                              recordHash: work.recordHashHex,
+                            };
+                            const validation = validateRoyaltyDeepLinkParams(deepLinkParams);
+                            if (!validation.ok) {
+                              return null;
+                            }
+                            const settleHref = buildRoyaltyDeepLink(deepLinkParams, {
+                              relative: true,
+                            });
+                            return (
+                              <WorkspaceLink
+                                to={settleHref}
+                                className="min-w-6 min-h-6 px-3 py-1.5 rounded-lg bg-surface-container border border-outline-interactive hover:border-secondary-fixed text-on-surface hover:text-secondary-fixed text-xs font-medium transition-colors duration-150 inline-flex items-center gap-1.5 whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-tertiary focus-visible:ring-offset-2 focus-visible:ring-offset-surface-container-low"
+                              >
+                                <Banknote
+                                  className="w-3.5 h-3.5 text-secondary-fixed"
+                                  aria-hidden="true"
+                                />
+                                <span>{t('dashboard.settleRoyaltyAction')}</span>
+                              </WorkspaceLink>
+                            );
+                          })()}
+                        </div>
+
+                        <WorkspaceLink
+                          to={`/wormgraph?sig=${encodeURIComponent(work.signature)}`}
+                          className="min-w-6 min-h-6 px-3 py-1.5 rounded-lg bg-surface-container border border-outline-interactive hover:border-tertiary text-on-surface hover:text-tertiary text-xs font-medium transition-colors duration-150 inline-flex items-center gap-1.5 whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-tertiary focus-visible:ring-offset-2 focus-visible:ring-offset-surface-container-low"
+                        >
+                          <FileCheck2 className="w-4 h-4" />
+                          <span>Verificar Inclusão</span>
+                        </WorkspaceLink>
+                      </div>
                     </div>
                   </article>
                 );

@@ -49,7 +49,11 @@ export interface WorkspaceExecutionAdapter {
   settleRoyalty(params: SettleRoyaltyParams): DemoExecutionResult;
   clearActivities(): PersistedDemoWorkspaceState;
   reset(): PersistedDemoWorkspaceState;
-  getExplorerUrl(record: ExplorerRecordRef, network: SolanaNetworkId): string | null;
+  getExplorerUrl(
+    record: ExplorerRecordRef,
+    network: SolanaNetworkId,
+    customRpcUrl?: string,
+  ): string | null;
   getProofForWork(recordHashHexOrSignature: string): string | null;
   ensureMmrProofs(): Promise<DemoMmrProofBundle | null>;
 }
@@ -161,7 +165,11 @@ export class DemoWorkspaceAdapter implements WorkspaceExecutionAdapter {
     return this.state;
   }
 
-  getExplorerUrl(record: ExplorerRecordRef, network: SolanaNetworkId): string | null {
+  getExplorerUrl(
+    record: ExplorerRecordRef,
+    network: SolanaNetworkId,
+    customRpcUrl?: string,
+  ): string | null {
     const trimmedSignature = record.signature.trim();
     if (!trimmedSignature || record.isDemo) {
       return null;
@@ -172,7 +180,7 @@ export class DemoWorkspaceAdapter implements WorkspaceExecutionAdapter {
     ) {
       return null;
     }
-    return getSolanaExplorerUrl('tx', trimmedSignature, network);
+    return getSolanaExplorerUrl('tx', trimmedSignature, network, customRpcUrl);
   }
 
   getProofForWork(recordHashHexOrSignature: string): string | null {

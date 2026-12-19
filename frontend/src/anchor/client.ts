@@ -1561,11 +1561,19 @@ export function formatSolanaError(error: unknown): string {
   if (lower.includes('user rejected') || lower.includes('rejected the request')) {
     return 'Assinatura cancelada pelo usuário na carteira. Nenhuma transação foi enviada.';
   }
+  if (
+    lower.includes('429') ||
+    lower.includes('too many requests') ||
+    lower.includes('rate limit') ||
+    lower.includes('airdrop limit')
+  ) {
+    return 'Limite de requisições (HTTP 429) atingido no RPC público da Solana. Aguarde alguns instantes, configure um RPC Personalizado no topo ou utilize o faucet oficial em https://faucet.solana.com/.';
+  }
   if (lower.includes('timeout') || lower.includes('failed to fetch') || lower.includes('network')) {
     return 'Falha de comunicação ou tempo limite no RPC Solana. Verifique a rede e tente novamente.';
   }
   if (lower.includes('insufficient funds') || lower.includes('attempt to debit an account')) {
-    return 'Saldo insuficiente em SOL para pagar as taxas de transação na rede selecionada.';
+    return 'Saldo insuficiente em SOL para pagar as taxas de transação. Use "Solicitar 1 SOL" na barra superior ou acesse https://faucet.solana.com/ para financiar sua carteira Devnet.';
   }
   if (lower.includes('program that does not exist') || lower.includes('executable')) {
     return 'Programa arkhe_verify não implantado neste cluster/Program ID. Configure VITE_ARKHE_PROGRAM_ID ou utilize o Localnet.';

@@ -4,6 +4,7 @@ import { cleanup, render, screen, waitFor, within } from '@testing-library/react
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { getSolanaExplorerUrl, type SolanaNetworkId } from '../solana/config';
 import type { WorkspaceWorkRecord } from '../solana/demoWorkspace';
 import CreatorDashboard from './CreatorDashboard';
 
@@ -26,16 +27,32 @@ const DEFAULT_WORKS: WorkspaceWorkRecord[] = [
   },
 ];
 
+const mockRefreshWorks = vi.fn();
+const mockSetMode = vi.fn();
+const mockSetNetwork = vi.fn();
+const mockOpenCustomRpcEditor = vi.fn();
+
 const mockDashboardState = {
   mode: 'live' as 'live' | 'demo',
+  setMode: mockSetMode,
   works: [...DEFAULT_WORKS],
   isLoadingWorks: false,
   worksError: null as string | null,
-  refreshWorks: vi.fn(),
-  network: 'devnet' as const,
+  refreshWorks: mockRefreshWorks,
+  network: 'devnet' as SolanaNetworkId,
+  customRpcUrl: '',
+  setNetwork: mockSetNetwork,
+  openCustomRpcEditor: mockOpenCustomRpcEditor,
   programId: AUTHORITY_ADDR,
   getRecordExplorerUrl: ({ signature, isDemo }: { signature: string; isDemo?: boolean }) =>
-    isDemo ? null : `https://explorer.solana.com/tx/${signature}?cluster=devnet`,
+    isDemo
+      ? null
+      : getSolanaExplorerUrl(
+          'tx',
+          signature,
+          mockDashboardState.network,
+          mockDashboardState.customRpcUrl,
+        ),
 };
 
 vi.mock('@solana/wallet-adapter-react', () => ({
@@ -61,6 +78,12 @@ describe('CreatorDashboard IconAction accessibility', () => {
     mockDashboardState.works = [...DEFAULT_WORKS];
     mockDashboardState.isLoadingWorks = false;
     mockDashboardState.worksError = null;
+    mockDashboardState.network = 'devnet';
+    mockDashboardState.customRpcUrl = '';
+    mockRefreshWorks.mockReset();
+    mockSetMode.mockReset();
+    mockSetNetwork.mockReset();
+    mockOpenCustomRpcEditor.mockReset();
   });
 
   afterEach(() => {
@@ -121,6 +144,40 @@ describe('CreatorDashboard IconAction accessibility', () => {
         'Assinatura da transação de Sinfonia C2PA #1 copiada',
       );
     });
+  });
+
+  it('offers custom RPC and Demo Offline recovery actions inside RpcErrorBanner on RPC failure', async () => {
+    mockDashboardState.worksError =
+      'Limite de requisições (HTTP 429) atingido no RPC público da Solana. Configure um RPC Personalizado.';
+    mockDashboardState.network = 'custom';
+    mockDashboardState.customRpcUrl = 'https://devnet-custom.arkhe.example';
+
+    const user = userEvent.setup();
+    render(
+      <MemoryRouter>
+        <CreatorDashboard />
+      </MemoryRouter>,
+    );
+
+    const alert = screen.getByRole('alert');
+    expect(alert.textContent).toContain('Erro de conexão com o RPC Solana');
+    expect(alert.textContent).toContain('HTTP 429');
+
+    await user.click(screen.getByRole('button', { name: 'Tentar novamente' }));
+    expect(mockRefreshWorks).toHaveBeenCalledTimes(1);
+
+    await user.click(screen.getByRole('button', { name: 'Usar RPC Personalizado' }));
+    expect(mockOpenCustomRpcEditor).toHaveBeenCalledTimes(1);
+
+    await user.click(screen.getByRole('button', { name: 'Explorar Demo Offline' }));
+    expect(mockSetMode).toHaveBeenCalledWith('demo');
+
+    const explorerLink = screen.getByRole('link', {
+      name: 'Abrir transação no Solana Explorer',
+    });
+    expect(explorerLink.getAttribute('href')).toBe(
+      `https://explorer.solana.com/tx/${SAMPLE_SIG}?cluster=custom&customUrl=https%3A%2F%2Fdevnet-custom.arkhe.example`,
+    );
   });
 
   it('filters works by title, BLAKE3 hash, and signature, sorts by slot, and exports escaped CSV and JSON', async () => {
@@ -291,5 +348,91 @@ describe('CreatorDashboard IconAction accessibility', () => {
         value: originalRevokeObjectURL,
       });
     }
+  });
+
+  it('rejects malformed recipient pubkey in royalty deep-link query', async () => {
+    const user = userEvent.setup();
+    const writeTextMock = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, 'clipboard', {
+      configurable: true,
+      value: { writeText: writeTextMock },
+    });
+
+    // 1. Valid work card copies a valid Solana Blink URL in 1 click and exposes direct settle link
+    render(
+      <MemoryRouter initialEntries={['/creator']}>
+        <CreatorDashboard />
+      </MemoryRouter>,
+    );
+
+    const copyBlinkBtn = screen.getByRole('button', {
+      name: 'Copiar link de liquidação / Blink',
+    });
+    expect(copyBlinkBtn.className).toContain('min-w-6');
+    expect(copyBlinkBtn.className).toContain('min-h-6');
+
+    await user.click(copyBlinkBtn);
+    await waitFor(() => {
+      expect(writeTextMock).toHaveBeenCalledTimes(1);
+    });
+    const copiedBlink = writeTextMock.mock.calls[0][0] as string;
+    expect(copiedBlink.startsWith('solana-action:')).toBe(true);
+    expect(copiedBlink).toContain(`recipient=${AUTHORITY_ADDR}`);
+    expect(copiedBlink).toContain('amount=0.05');
+    expect(copiedBlink).toContain('cluster=devnet');
+    expect(copiedBlink).toContain(`recordHash=${SAMPLE_HASH}`);
+
+    const liveRegion = screen.getByRole('status');
+    await waitFor(() => {
+      expect(liveRegion.textContent).toContain(
+        'Link de liquidação / Blink de Sinfonia C2PA #1 copiado para a área de transferência.',
+      );
+    });
+
+    const settleWorkLink = screen.getByRole('link', { name: 'Liquidar Obra' });
+    expect(settleWorkLink.getAttribute('href')).toContain(
+      `/royalties?recipient=${AUTHORITY_ADDR}&amount=0.05&cluster=devnet`,
+    );
+
+    // 2. Malformed recipient pubkey in URL query triggers explicit fail-closed alert
+    cleanup();
+    render(
+      <MemoryRouter
+        initialEntries={['/creator?recipient=not-a-valid-base58-pubkey&amount=0.05&cluster=devnet']}
+      >
+        <CreatorDashboard />
+      </MemoryRouter>,
+    );
+
+    const queryErrorBanner = screen.getByTestId('dashboard-deeplink-error');
+    expect(queryErrorBanner.getAttribute('role')).toBe('alert');
+    expect(queryErrorBanner.textContent).toMatch(/Endereço Solana do destinatário inválido/i);
+
+    // 3. Work card with malformed authority rejects Blink generation fail-closed without clipboard write
+    cleanup();
+    writeTextMock.mockClear();
+    mockDashboardState.works = [
+      {
+        ...DEFAULT_WORKS[0],
+        authority: 'invalid-pubkey-0OIl',
+      },
+    ];
+    render(
+      <MemoryRouter initialEntries={['/creator']}>
+        <CreatorDashboard />
+      </MemoryRouter>,
+    );
+
+    expect(screen.queryByRole('link', { name: 'Liquidar Obra' })).toBeNull();
+    await user.click(
+      screen.getByRole('button', {
+        name: 'Copiar link de liquidação / Blink',
+      }),
+    );
+
+    const actionErrorBanner = screen.getByTestId('dashboard-deeplink-error');
+    expect(actionErrorBanner.getAttribute('role')).toBe('alert');
+    expect(actionErrorBanner.textContent).toMatch(/Endereço Solana do destinatário inválido/i);
+    expect(writeTextMock).not.toHaveBeenCalled();
   });
 });

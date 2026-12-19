@@ -8,7 +8,11 @@ import {
 } from './demoWorkspace';
 import { DemoWorkspaceAdapter, type ExplorerRecordRef } from './demoWorkspaceAdapter';
 
-export function useDemoWorkspaceState(mode: WorkspaceMode, network: SolanaNetworkId) {
+export function useDemoWorkspaceState(
+  mode: WorkspaceMode,
+  network: SolanaNetworkId,
+  customRpcUrl?: string,
+) {
   const demoAdapterRef = useRef<DemoWorkspaceAdapter | null>(null);
   if (!demoAdapterRef.current) {
     demoAdapterRef.current = new DemoWorkspaceAdapter();
@@ -76,9 +80,9 @@ export function useDemoWorkspaceState(mode: WorkspaceMode, network: SolanaNetwor
       if (mode === 'demo' || record.isDemo) {
         return null;
       }
-      return demoAdapter.getExplorerUrl(record, network);
+      return demoAdapter.getExplorerUrl(record, network, customRpcUrl);
     },
-    [demoAdapter, mode, network],
+    [demoAdapter, mode, network, customRpcUrl],
   );
 
   const demoWorks = useMemo(() => toWorkspaceWorkRecords(demoState.works), [demoState.works]);
