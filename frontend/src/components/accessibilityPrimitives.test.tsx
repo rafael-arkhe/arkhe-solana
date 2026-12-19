@@ -1,8 +1,19 @@
+// @vitest-environment jsdom
+
+import { cleanup, render } from '@testing-library/react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { MemoryRouter } from 'react-router-dom';
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { AppRoutes } from '../App';
 import { getNetworkOptions } from '../solana/config';
-import { IconActionButton, IconActionLink } from './IconAction';
+import { DevnetOnboardingModal } from './DevnetOnboardingModal';
+import {
+  assertReflowAndTargetSize,
+  IconActionButton,
+  IconActionLink,
+  WCAG_MIN_TARGET_SIZE_PX,
+  WCAG_REFLOW_VIEWPORT_WIDTH_PX,
+} from './IconAction';
 import { NetworkListbox } from './NetworkListbox';
 import { resolveListboxKeyAction, resolveTriggerKeyAction } from './networkListboxKeyboard';
 
@@ -11,6 +22,12 @@ const mockUseSolanaWorkspace = vi.fn();
 
 vi.mock('@solana/wallet-adapter-react', () => ({
   useWallet: () => mockUseWallet(),
+  useConnection: () => ({
+    connection: {
+      requestAirdrop: vi.fn(),
+      getSlot: vi.fn(),
+    },
+  }),
 }));
 
 vi.mock('@solana/wallet-adapter-react-ui', () => ({
@@ -211,5 +228,117 @@ describe('IconAction primitives and CreatorDashboard integration', () => {
     expect(html).toContain('aria-label="Abrir transação no Solana Explorer"');
     expect(html).toContain('min-w-6 min-h-6 p-1.5');
     expect(html).toMatch(/role="status"[^>]*aria-live="polite"/);
+  });
+});
+
+describe('WCAG 2.2 SC 1.4.10 Reflow (320px) and SC 2.5.8 Target Size (24x24px)', () => {
+  beforeEach(() => {
+    if (typeof globalThis.ResizeObserver === 'undefined') {
+      globalThis.ResizeObserver = class ResizeObserver {
+        observe() {}
+        unobserve() {}
+        disconnect() {}
+      };
+    }
+    Object.defineProperty(window, 'innerWidth', {
+      configurable: true,
+      writable: true,
+      value: WCAG_REFLOW_VIEWPORT_WIDTH_PX,
+    });
+  });
+
+  afterEach(() => {
+    cleanup();
+  });
+
+  it('enforces_320px_reflow_and_24px_targets_in_app_and_onboarding_modal', () => {
+    setupMockWorkspace({
+      setMode: vi.fn(),
+      resetDemoWorkspace: vi.fn(),
+      refreshBalance: vi.fn(),
+      probeRpcEndpoint: vi.fn(),
+      failoverToNextHealthyRpc: vi.fn(),
+      setCustomRpcUrl: vi.fn(() => ({ ok: true, valid: true })),
+      selectRpcEndpoint: vi.fn(),
+    });
+
+    // 1. Validate App.tsx (AppRoutes -> AppShell + CreatorDashboard) at 320px viewport
+    const appRender = render(
+      <MemoryRouter initialEntries={['/creator']}>
+        <AppRoutes />
+      </MemoryRouter>,
+    );
+    const appResult = assertReflowAndTargetSize(appRender.container, {
+      viewportWidth: WCAG_REFLOW_VIEWPORT_WIDTH_PX,
+      minTargetSize: WCAG_MIN_TARGET_SIZE_PX,
+    });
+    expect(appResult.checkedContainers).toBeGreaterThan(0);
+    expect(appResult.checkedTargets).toBeGreaterThan(0);
+    appRender.unmount();
+
+    // 2. Validate DevnetOnboardingModal across all 3 onboarding steps at 320px viewport
+    for (const step of [1, 2, 3] as const) {
+      const modalRender = render(
+        <DevnetOnboardingModal isOpen={true} onClose={vi.fn()} initialStep={step} />,
+      );
+      const modalResult = assertReflowAndTargetSize(modalRender.container, {
+        viewportWidth: WCAG_REFLOW_VIEWPORT_WIDTH_PX,
+        minTargetSize: WCAG_MIN_TARGET_SIZE_PX,
+      });
+      expect(modalResult.checkedContainers).toBeGreaterThan(0);
+      expect(modalResult.checkedTargets).toBeGreaterThan(0);
+      modalRender.unmount();
+    }
+
+    // 3. Fail-closed verification: horizontal overflow (scrollWidth > clientWidth) MUST fail
+    const overflowRoot = document.createElement('div');
+    const overflowingSection = document.createElement('section');
+    Object.defineProperty(overflowingSection, 'clientWidth', { value: 320 });
+    Object.defineProperty(overflowingSection, 'scrollWidth', { value: 420 });
+    overflowRoot.appendChild(overflowingSection);
+    expect(() =>
+      assertReflowAndTargetSize(overflowRoot, {
+        viewportWidth: WCAG_REFLOW_VIEWPORT_WIDTH_PX,
+        minTargetSize: WCAG_MIN_TARGET_SIZE_PX,
+      }),
+    ).toThrow(/WCAG 2\.2 SC 1\.4\.10/);
+
+    // 4. 2D layout exception (e.g. data table / overflow-x-auto) is permitted
+    const tableExceptionRoot = document.createElement('div');
+    const scrollableTable = document.createElement('table');
+    Object.defineProperty(scrollableTable, 'clientWidth', { value: 320 });
+    Object.defineProperty(scrollableTable, 'scrollWidth', { value: 640 });
+    tableExceptionRoot.appendChild(scrollableTable);
+    expect(() =>
+      assertReflowAndTargetSize(tableExceptionRoot, {
+        viewportWidth: WCAG_REFLOW_VIEWPORT_WIDTH_PX,
+        minTargetSize: WCAG_MIN_TARGET_SIZE_PX,
+      }),
+    ).not.toThrow();
+
+    // 5. Fail-closed verification: interactive target < 24x24px MUST fail
+    const tinyTargetRoot = document.createElement('div');
+    const tinyButton = document.createElement('button');
+    tinyButton.type = 'button';
+    tinyButton.textContent = 'X';
+    tinyButton.getBoundingClientRect = () =>
+      ({
+        width: 20,
+        height: 20,
+        top: 0,
+        left: 0,
+        right: 20,
+        bottom: 20,
+        x: 0,
+        y: 0,
+        toJSON: () => ({}),
+      }) as DOMRect;
+    tinyTargetRoot.appendChild(tinyButton);
+    expect(() =>
+      assertReflowAndTargetSize(tinyTargetRoot, {
+        viewportWidth: WCAG_REFLOW_VIEWPORT_WIDTH_PX,
+        minTargetSize: WCAG_MIN_TARGET_SIZE_PX,
+      }),
+    ).toThrow(/WCAG 2\.2 SC 2\.5\.8/);
   });
 });

@@ -450,7 +450,7 @@ export function ActivityFeedPanel() {
             role="switch"
             aria-checked={showTechnicalDetails}
             onClick={() => setShowTechnicalDetails((prev) => !prev)}
-            className={`relative inline-flex h-5 w-9 shrink-0 cursor-pointer items-center rounded-full border transition-colors duration-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-tertiary focus-visible:ring-offset-2 focus-visible:ring-offset-surface-container ${
+            className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer items-center rounded-full border transition-colors duration-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-tertiary focus-visible:ring-offset-2 focus-visible:ring-offset-surface-container ${
               showTechnicalDetails
                 ? 'bg-[#7c3aed] border-[#7c3aed]'
                 : 'bg-surface-container-low border-outline-interactive'
@@ -458,8 +458,8 @@ export function ActivityFeedPanel() {
           >
             <span
               aria-hidden="true"
-              className={`pointer-events-none inline-block h-3.5 w-3.5 rounded-full bg-on-surface shadow transition-transform duration-200 ${
-                showTechnicalDetails ? 'translate-x-4 bg-white' : 'translate-x-0.5'
+              className={`pointer-events-none inline-block h-4 w-4 rounded-full bg-on-surface shadow transition-transform duration-200 ${
+                showTechnicalDetails ? 'translate-x-5 bg-white' : 'translate-x-1'
               }`}
             />
           </button>
