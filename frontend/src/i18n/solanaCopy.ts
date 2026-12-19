@@ -101,6 +101,12 @@ export const SOLANA_APP_CATALOG = {
   'royalties.errorAmountInvalid': 'Informe um valor em SOL maior que zero.',
   'royalties.errorTxUnconfirmed':
     'A transferência não foi confirmada. Consulte o painel Atividade da Carteira ao lado.',
+  'royalties.deepLinkHydratedTitle': 'Dados pré-preenchidos via link compartilhado (Blink)',
+  'royalties.deepLinkHydratedDescription':
+    'Confira atentamente o destinatário, o valor em SOL e a rede antes de confirmar manualmente na carteira. Nenhuma transação é assinada automaticamente.',
+  'royalties.deepLinkMemoLabel': 'Referência:',
+  'royalties.deepLinkClusterLabel': 'Rede informada:',
+  'royalties.deepLinkInvalidTitle': 'Parâmetros inválidos no link de liquidação',
 
   // Creator dashboard toolbar (/dashboard)
   'dashboard.searchLabel': 'Buscar obras',
@@ -118,6 +124,14 @@ export const SOLANA_APP_CATALOG = {
   'dashboard.filteredEmptyDescription':
     'Ajuste o termo de busca ou limpe os filtros para visualizar todas as obras ancoradas.',
   'dashboard.resetFilters': 'Limpar filtros',
+  'dashboard.copyBlinkButton': 'Copiar link de liquidação / Blink',
+  'dashboard.blinkCopiedButton': 'Link Blink copiado',
+  'dashboard.copyBlinkAnnouncement':
+    'Link de liquidação / Blink de {title} copiado para a área de transferência.',
+  'dashboard.copyBlinkClipboardError':
+    'Não foi possível copiar o link de liquidação / Blink para a área de transferência.',
+  'dashboard.settleRoyaltyAction': 'Liquidar Obra',
+  'dashboard.invalidDeepLinkTitle': 'Parâmetros inválidos na URL de liquidação',
 
   // Activity feed panel
   'activity.title': 'Atividade da Carteira',

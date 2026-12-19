@@ -349,4 +349,90 @@ describe('CreatorDashboard IconAction accessibility', () => {
       });
     }
   });
+
+  it('rejects malformed recipient pubkey in royalty deep-link query', async () => {
+    const user = userEvent.setup();
+    const writeTextMock = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, 'clipboard', {
+      configurable: true,
+      value: { writeText: writeTextMock },
+    });
+
+    // 1. Valid work card copies a valid Solana Blink URL in 1 click and exposes direct settle link
+    render(
+      <MemoryRouter initialEntries={['/creator']}>
+        <CreatorDashboard />
+      </MemoryRouter>,
+    );
+
+    const copyBlinkBtn = screen.getByRole('button', {
+      name: 'Copiar link de liquidação / Blink',
+    });
+    expect(copyBlinkBtn.className).toContain('min-w-6');
+    expect(copyBlinkBtn.className).toContain('min-h-6');
+
+    await user.click(copyBlinkBtn);
+    await waitFor(() => {
+      expect(writeTextMock).toHaveBeenCalledTimes(1);
+    });
+    const copiedBlink = writeTextMock.mock.calls[0][0] as string;
+    expect(copiedBlink.startsWith('solana-action:')).toBe(true);
+    expect(copiedBlink).toContain(`recipient=${AUTHORITY_ADDR}`);
+    expect(copiedBlink).toContain('amount=0.05');
+    expect(copiedBlink).toContain('cluster=devnet');
+    expect(copiedBlink).toContain(`recordHash=${SAMPLE_HASH}`);
+
+    const liveRegion = screen.getByRole('status');
+    await waitFor(() => {
+      expect(liveRegion.textContent).toContain(
+        'Link de liquidação / Blink de Sinfonia C2PA #1 copiado para a área de transferência.',
+      );
+    });
+
+    const settleWorkLink = screen.getByRole('link', { name: 'Liquidar Obra' });
+    expect(settleWorkLink.getAttribute('href')).toContain(
+      `/royalties?recipient=${AUTHORITY_ADDR}&amount=0.05&cluster=devnet`,
+    );
+
+    // 2. Malformed recipient pubkey in URL query triggers explicit fail-closed alert
+    cleanup();
+    render(
+      <MemoryRouter
+        initialEntries={['/creator?recipient=not-a-valid-base58-pubkey&amount=0.05&cluster=devnet']}
+      >
+        <CreatorDashboard />
+      </MemoryRouter>,
+    );
+
+    const queryErrorBanner = screen.getByTestId('dashboard-deeplink-error');
+    expect(queryErrorBanner.getAttribute('role')).toBe('alert');
+    expect(queryErrorBanner.textContent).toMatch(/Endereço Solana do destinatário inválido/i);
+
+    // 3. Work card with malformed authority rejects Blink generation fail-closed without clipboard write
+    cleanup();
+    writeTextMock.mockClear();
+    mockDashboardState.works = [
+      {
+        ...DEFAULT_WORKS[0],
+        authority: 'invalid-pubkey-0OIl',
+      },
+    ];
+    render(
+      <MemoryRouter initialEntries={['/creator']}>
+        <CreatorDashboard />
+      </MemoryRouter>,
+    );
+
+    expect(screen.queryByRole('link', { name: 'Liquidar Obra' })).toBeNull();
+    await user.click(
+      screen.getByRole('button', {
+        name: 'Copiar link de liquidação / Blink',
+      }),
+    );
+
+    const actionErrorBanner = screen.getByTestId('dashboard-deeplink-error');
+    expect(actionErrorBanner.getAttribute('role')).toBe('alert');
+    expect(actionErrorBanner.textContent).toMatch(/Endereço Solana do destinatário inválido/i);
+    expect(writeTextMock).not.toHaveBeenCalled();
+  });
 });
