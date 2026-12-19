@@ -3,6 +3,7 @@ import type { Connection, PublicKey, Transaction } from '@solana/web3.js';
 import { useCallback, useState } from 'react';
 import { type AnchorInstructionName, formatSolanaError } from '../anchor/client';
 import type { WorkspaceMode } from './demoWorkspace';
+import { formatTransactionFailedOnChain, SOLANA_STATUS_MESSAGES } from './statusMessages';
 
 export type ActivityStatus = 'pending' | 'confirmed' | 'error';
 
@@ -94,7 +95,7 @@ export function useAnchorExecutor({
         return {
           feeLamports: 0,
           rentLamports: 0,
-          simulationError: 'Conecte uma carteira Solana para simular esta transação.',
+          simulationError: SOLANA_STATUS_MESSAGES.executor.walletRequiredForSimulation,
         };
       }
 
@@ -177,7 +178,7 @@ export function useAnchorExecutor({
         setTransactionInFlight?.(true);
         try {
           if (!publicKey) {
-            throw new Error('Conecte uma carteira Solana para assinar esta transação.');
+            throw new Error(SOLANA_STATUS_MESSAGES.executor.walletRequiredForSigning);
           }
           const tx = await params.buildTransaction();
           const { blockhash, lastValidBlockHeight } =
@@ -193,7 +194,7 @@ export function useAnchorExecutor({
           );
 
           if (confirmation.value.err) {
-            throw new Error(`Transação falhou on-chain: ${JSON.stringify(confirmation.value.err)}`);
+            throw new Error(formatTransactionFailedOnChain(JSON.stringify(confirmation.value.err)));
           }
 
           const confirmedSlot = confirmation.context.slot;
