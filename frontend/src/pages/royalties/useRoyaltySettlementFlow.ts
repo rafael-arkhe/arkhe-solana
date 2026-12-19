@@ -1,19 +1,22 @@
 import { useWallet } from '@solana/wallet-adapter-react';
 import { LAMPORTS_PER_SOL, PublicKey } from '@solana/web3.js';
-import { type FormEvent, useEffect, useMemo, useState } from 'react';
+import { type FormEvent, useCallback, useEffect, useMemo, useState } from 'react';
 import {
   buildSettleRoyaltyTx,
   buildSettleRoyaltyWithMmrProofTx,
   decodeMmrInclusionProofHex,
+  formatSolanaError,
+  ROYALTY_RECEIPT_BYTE_LEN,
 } from '../../anchor/client';
 import { useSolanaCopy } from '../../i18n/solanaCopy';
-import { hexToBytes, truncateAddress } from '../../solana/config';
+import { getSolanaExplorerUrl, hexToBytes, truncateAddress } from '../../solana/config';
 import { useSolanaWorkspace, type WorkspaceWorkRecord } from '../../solana/SolanaWorkspaceContext';
 import {
   parseSettlementVoucherJson,
   validateSettlementVoucher,
 } from '../../solana/settlementVoucher';
 import { useInputBoundResult } from '../../solana/useInputBoundResult';
+import type { RoyaltyTxPreviewState } from './RoyaltyReviewStep';
 import type { SettlementStep } from './RoyaltyStepperHeader';
 
 export type RoyaltySettlementBranch =
@@ -79,11 +82,15 @@ export function useRoyaltySettlementFlow(initialStep: SettlementStep = 1) {
   const { connected, publicKey } = useWallet();
   const {
     mode,
+    network,
+    balanceSol,
     works,
     mmrCheckpoint,
     telemetry,
     programId,
+    getRecordExplorerUrl,
     executeAnchorTransaction,
+    previewTransaction,
     settleDemoRoyalty,
   } = useSolanaWorkspace();
   const { t } = useSolanaCopy();
@@ -105,6 +112,11 @@ export function useRoyaltySettlementFlow(initialStep: SettlementStep = 1) {
 
   const [formError, setFormError] = useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const [txPreview, setTxPreview] = useState<RoyaltyTxPreviewState | null>(null);
+  const [previewAttempt, setPreviewAttempt] = useState(0);
+  const retryPreview = useCallback(() => {
+    setPreviewAttempt((prev) => prev + 1);
+  }, []);
   const settlementInputKey = JSON.stringify([
     recordHashInput,
     recipientInput,
@@ -285,6 +297,133 @@ export function useRoyaltySettlementFlow(initialStep: SettlementStep = 1) {
     setCurrentStep(3);
   };
 
+  useEffect(() => {
+    void previewAttempt;
+    if (isDemo || currentStep !== 3 || !connected || !publicKey || !previewTransaction) {
+      setTxPreview(null);
+      return;
+    }
+
+    const parsedVoucher = voucherValidation.parsedVoucher;
+    if (!voucherValidation.isValid || !parsedVoucher || lamportsPreview <= 0n) {
+      setTxPreview(null);
+      return;
+    }
+
+    let recordHash: Uint8Array;
+    let recipient: PublicKey;
+    try {
+      recordHash = hexToBytes(recordHashInput);
+      if (recordHash.length !== 32) {
+        setTxPreview(null);
+        return;
+      }
+      recipient = new PublicKey(recipientInput.trim());
+    } catch {
+      setTxPreview(null);
+      return;
+    }
+
+    const branchResult = resolveRoyaltySettlementBranch(proofHexInput);
+    if (!branchResult.ok) {
+      setTxPreview(null);
+      return;
+    }
+
+    let cancelled = false;
+    setTxPreview({
+      isLoading: true,
+      feeLamports: null,
+      rentLamports: null,
+      simulationError: null,
+    });
+
+    void (async () => {
+      try {
+        const transaction =
+          branchResult.branch.mode === 'mmr_proof'
+            ? (
+                await buildSettleRoyaltyWithMmrProofTx({
+                  recordHash,
+                  payer: publicKey,
+                  recipient,
+                  amountLamports: lamportsPreview,
+                  voucher: parsedVoucher,
+                  proof: decodeMmrInclusionProofHex(branchResult.branch.proofHex),
+                })
+              ).transaction
+            : (
+                await buildSettleRoyaltyTx({
+                  recordHash,
+                  payer: publicKey,
+                  recipient,
+                  amountLamports: lamportsPreview,
+                  voucher: parsedVoucher,
+                })
+              ).transaction;
+        const preview = await previewTransaction(transaction, {
+          rentAccountDataLength: ROYALTY_RECEIPT_BYTE_LEN,
+        });
+        if (!cancelled) {
+          setTxPreview({
+            isLoading: false,
+            feeLamports: preview.feeLamports,
+            rentLamports: preview.rentLamports,
+            simulationError: preview.simulationError,
+          });
+        }
+      } catch (err) {
+        if (!cancelled) {
+          setTxPreview({
+            isLoading: false,
+            feeLamports: null,
+            rentLamports: null,
+            simulationError: formatSolanaError(err),
+          });
+        }
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    isDemo,
+    currentStep,
+    connected,
+    publicKey,
+    previewTransaction,
+    recordHashInput,
+    recipientInput,
+    lamportsPreview,
+    proofHexInput,
+    voucherValidation.isValid,
+    voucherValidation.parsedVoucher,
+    previewAttempt,
+  ]);
+
+  const estimatedTotalLamports = useMemo(() => {
+    const fee = BigInt(txPreview?.feeLamports ?? 0);
+    const rent = BigInt(txPreview?.rentLamports ?? 0);
+    return lamportsPreview + fee + rent;
+  }, [lamportsPreview, txPreview?.feeLamports, txPreview?.rentLamports]);
+
+  const hasInsufficientBalance = useMemo(() => {
+    if (isDemo || typeof balanceSol !== 'number' || !Number.isFinite(balanceSol)) {
+      return false;
+    }
+    const balanceLamports = BigInt(Math.floor(balanceSol * LAMPORTS_PER_SOL));
+    return estimatedTotalLamports > balanceLamports;
+  }, [isDemo, balanceSol, estimatedTotalLamports]);
+
+  const explorerUrl = useMemo(() => {
+    if (!lastSig || isDemo) return null;
+    if (typeof getRecordExplorerUrl === 'function') {
+      return getRecordExplorerUrl({ signature: lastSig, isDemo: false });
+    }
+    return getSolanaExplorerUrl('tx', lastSig, network ?? 'devnet');
+  }, [lastSig, isDemo, getRecordExplorerUrl, network]);
+
   const handleSubmit = async (event: FormEvent) => {
     event.preventDefault();
     setFormError(null);
@@ -327,6 +466,27 @@ export function useRoyaltySettlementFlow(initialStep: SettlementStep = 1) {
       return;
     }
 
+    if (hasInsufficientBalance && typeof balanceSol === 'number') {
+      const formatSol = (value: number) =>
+        value.toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 6 });
+      setFormError(
+        t('royalties.reviewInsufficientBalance', {
+          balance: formatSol(balanceSol),
+          total: formatSol(Number(estimatedTotalLamports) / LAMPORTS_PER_SOL),
+        }),
+      );
+      return;
+    }
+
+    if (txPreview?.simulationError) {
+      setFormError(
+        t('royalties.reviewSimulationFailed', {
+          reason: txPreview.simulationError,
+        }),
+      );
+      return;
+    }
+
     const parsedVoucher = voucherValidation.parsedVoucher;
     const settlementBranch = branchResult.branch;
 
@@ -360,7 +520,11 @@ export function useRoyaltySettlementFlow(initialStep: SettlementStep = 1) {
         },
         onConfirmed: (sig) => setLastSig(sig),
       });
-      if (!result) setFormError(t('royalties.errorTxUnconfirmed'));
+      if (!result) {
+        setFormError(t('royalties.errorTxUnconfirmed'));
+      } else if (typeof result === 'object' && !result.signature) {
+        setFormError(result.error ?? t('royalties.errorTxUnconfirmed'));
+      }
     } finally {
       setIsSubmitting(false);
     }
@@ -369,6 +533,10 @@ export function useRoyaltySettlementFlow(initialStep: SettlementStep = 1) {
   return {
     connected,
     isDemo,
+    balanceSol,
+    txPreview,
+    retryPreview,
+    explorerUrl,
     works,
     currentSlot: telemetry.slot,
     programId,

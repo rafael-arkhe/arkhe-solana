@@ -117,8 +117,12 @@ export default function RoyaltiesSolanaBlinks({
                 expirySlotInput={flow.expirySlotInput}
                 settlementIdInput={flow.settlementIdInput}
                 voucherValidation={flow.voucherValidation}
+                balanceSol={flow.balanceSol}
+                txPreview={flow.txPreview}
+                explorerUrl={flow.explorerUrl}
                 formError={flow.formError}
                 lastSig={flow.lastSig}
+                onRetryPreview={flow.retryPreview}
                 onBack={() => {
                   flow.setFormError(null);
                   flow.setCurrentStep(2);

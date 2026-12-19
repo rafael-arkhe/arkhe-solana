@@ -1,7 +1,7 @@
 use crate::{
     auth::{
-        extract_authenticated_tenant, jwt_auth_middleware, resolve_verified_tenant_id, AuthSource,
-        JwtAuthenticator, SCOPE_RUNTIME_EVIDENCE_READ,
+        extract_authenticated_tenant, jwt_auth_middleware, resolve_verified_tenant_id,
+        validate_bind_addr, AuthSource, JwtAuthenticator, SCOPE_RUNTIME_EVIDENCE_READ,
     },
     metering::{UsageEvent, UsageLedger, UsageLedgerPort},
     preflight::HttpPreflightClient,
@@ -16,9 +16,15 @@ use crate::{
     },
     tools::provenance::{ProvenanceService, VerifyProvenanceRequest},
 };
-use axum::{middleware, routing::get, Router};
+use anyhow::Context;
+use axum::{body::Body, middleware, routing::get, Router};
 use chrono::Utc;
 use http::request::Parts;
+use hyper::body::Incoming;
+use hyper::service::service_fn;
+use hyper_util::rt::{TokioExecutor, TokioIo};
+use hyper_util::server::conn::auto::Builder as AutoHttpBuilder;
+use hyper_util::server::graceful::GracefulShutdown;
 use rmcp::{
     handler::server::{common::Extension, wrapper::Parameters},
     tool, tool_router,
@@ -27,16 +33,248 @@ use rmcp::{
     },
 };
 use rust_decimal::Decimal;
+use rustls::server::WebPkiClientVerifier;
+use rustls::{RootCertStore, ServerConfig};
+use rustls_pki_types::pem::PemObject;
+use rustls_pki_types::{CertificateDer, PrivateKeyDer};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use sqlx::PgPool;
 use std::collections::HashMap;
 use std::fmt;
+use std::future::Future;
+use std::net::SocketAddr;
+use std::path::PathBuf;
 use std::str::FromStr;
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
+use tokio::net::TcpListener;
+use tokio_rustls::TlsAcceptor;
 use tokio_util::sync::CancellationToken;
+use tower::ServiceExt;
 use uuid::Uuid;
+
+const MTLS_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// File paths required to terminate mTLS with mandatory client certificate verification.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MtlsConfig {
+    pub cert_path: PathBuf,
+    pub key_path: PathBuf,
+    pub client_ca_path: PathBuf,
+}
+
+impl MtlsConfig {
+    /// Reads `ARKHE_MTLS_CERT_PATH`, `ARKHE_MTLS_KEY_PATH`, and `ARKHE_MTLS_CLIENT_CA_PATH`.
+    ///
+    /// Returns `Ok(None)` only when all three variables are unset or empty.
+    /// Fails closed if only a subset of the variables is provided.
+    pub fn from_env() -> anyhow::Result<Option<Self>> {
+        Self::from_optional_paths(
+            std::env::var("ARKHE_MTLS_CERT_PATH").ok(),
+            std::env::var("ARKHE_MTLS_KEY_PATH").ok(),
+            std::env::var("ARKHE_MTLS_CLIENT_CA_PATH").ok(),
+        )
+    }
+
+    pub fn from_optional_paths(
+        cert_path: Option<String>,
+        key_path: Option<String>,
+        client_ca_path: Option<String>,
+    ) -> anyhow::Result<Option<Self>> {
+        let norm = |v: Option<String>| -> Option<PathBuf> {
+            v.map(|s| s.trim().to_owned())
+                .filter(|s| !s.is_empty())
+                .map(PathBuf::from)
+        };
+        match (norm(cert_path), norm(key_path), norm(client_ca_path)) {
+            (None, None, None) => Ok(None),
+            (Some(cert_path), Some(key_path), Some(client_ca_path)) => Ok(Some(Self {
+                cert_path,
+                key_path,
+                client_ca_path,
+            })),
+            _ => anyhow::bail!(
+                "partial mTLS configuration detected: ARKHE_MTLS_CERT_PATH, ARKHE_MTLS_KEY_PATH, and ARKHE_MTLS_CLIENT_CA_PATH must all be set together"
+            ),
+        }
+    }
+
+    /// Loads and validates the server certificate chain, private key, and client CA bundle,
+    /// constructing a `TlsAcceptor` with mandatory `WebPkiClientVerifier` client authentication.
+    pub fn build_tls_acceptor(&self) -> anyhow::Result<TlsAcceptor> {
+        let server_certs: Vec<CertificateDer<'static>> =
+            CertificateDer::pem_file_iter(&self.cert_path)
+                .with_context(|| {
+                    format!(
+                        "failed to open ARKHE_MTLS_CERT_PATH at {}",
+                        self.cert_path.display()
+                    )
+                })?
+                .collect::<Result<Vec<_>, _>>()
+                .with_context(|| {
+                    format!(
+                        "failed to parse server certificate PEM at {}",
+                        self.cert_path.display()
+                    )
+                })?;
+        if server_certs.is_empty() {
+            anyhow::bail!(
+                "ARKHE_MTLS_CERT_PATH at {} contains no PEM certificates",
+                self.cert_path.display()
+            );
+        }
+
+        let server_key = PrivateKeyDer::from_pem_file(&self.key_path).with_context(|| {
+            format!(
+                "failed to load private key PEM from ARKHE_MTLS_KEY_PATH at {}",
+                self.key_path.display()
+            )
+        })?;
+
+        let ca_certs: Vec<CertificateDer<'static>> =
+            CertificateDer::pem_file_iter(&self.client_ca_path)
+                .with_context(|| {
+                    format!(
+                        "failed to open ARKHE_MTLS_CLIENT_CA_PATH at {}",
+                        self.client_ca_path.display()
+                    )
+                })?
+                .collect::<Result<Vec<_>, _>>()
+                .with_context(|| {
+                    format!(
+                        "failed to parse client CA PEM at {}",
+                        self.client_ca_path.display()
+                    )
+                })?;
+        if ca_certs.is_empty() {
+            anyhow::bail!(
+                "ARKHE_MTLS_CLIENT_CA_PATH at {} contains no CA certificates",
+                self.client_ca_path.display()
+            );
+        }
+
+        let mut root_store = RootCertStore::empty();
+        for cert in ca_certs {
+            root_store.add(cert).with_context(|| {
+                format!(
+                    "invalid CA certificate in ARKHE_MTLS_CLIENT_CA_PATH at {}",
+                    self.client_ca_path.display()
+                )
+            })?;
+        }
+        if root_store.is_empty() {
+            anyhow::bail!(
+                "ARKHE_MTLS_CLIENT_CA_PATH at {} yielded an empty client CA root store",
+                self.client_ca_path.display()
+            );
+        }
+
+        let provider = Arc::new(rustls::crypto::ring::default_provider());
+        let client_verifier = WebPkiClientVerifier::builder_with_provider(
+            Arc::new(root_store),
+            Arc::clone(&provider),
+        )
+        .build()
+        .context("failed to build WebPkiClientVerifier for mTLS")?;
+
+        let mut server_config = ServerConfig::builder_with_provider(provider)
+            .with_safe_default_protocol_versions()
+            .context("failed to configure TLS protocol versions")?
+            .with_client_cert_verifier(client_verifier)
+            .with_single_cert(server_certs, server_key)
+            .context("failed to configure mTLS server certificate and private key")?;
+        server_config.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
+
+        Ok(TlsAcceptor::from(Arc::new(server_config)))
+    }
+}
+
+/// Validates and builds the mTLS acceptor (when configured) *before* validating the bind address.
+///
+/// Enforces fail-closed startup:
+/// - If `mtls_config` is `Some`, the server cert/key and client CA must load cleanly before
+///   `validate_bind_addr` is called.
+/// - If `mtls_config` is `None`, `validate_bind_addr` rejects any non-loopback bind address.
+pub fn prepare_listener_mtls(
+    addr: SocketAddr,
+    mtls_config: Option<&MtlsConfig>,
+) -> anyhow::Result<Option<TlsAcceptor>> {
+    let acceptor = match mtls_config {
+        Some(cfg) => Some(cfg.build_tls_acceptor()?),
+        None => None,
+    };
+    validate_bind_addr(addr, acceptor.is_some())?;
+    Ok(acceptor)
+}
+
+/// Serves an Axum `Router` over a `TcpListener` terminating mTLS via `TlsAcceptor`.
+pub async fn serve_router_with_mtls<F>(
+    listener: TcpListener,
+    app: Router,
+    tls_acceptor: TlsAcceptor,
+    shutdown: F,
+) -> anyhow::Result<()>
+where
+    F: Future<Output = ()> + Send + 'static,
+{
+    let graceful = GracefulShutdown::new();
+    let mut shutdown = std::pin::pin!(shutdown);
+
+    loop {
+        let (tcp_stream, peer_addr) = tokio::select! {
+            biased;
+            _ = &mut shutdown => break,
+            accepted = listener.accept() => match accepted {
+                Ok(conn) => conn,
+                Err(err) => {
+                    tracing::warn!(error = %err, "failed to accept TCP connection");
+                    continue;
+                }
+            },
+        };
+
+        let acceptor = tls_acceptor.clone();
+        let router = app.clone();
+        let watcher = graceful.watcher();
+
+        tokio::spawn(async move {
+            let tls_stream =
+                match tokio::time::timeout(MTLS_HANDSHAKE_TIMEOUT, acceptor.accept(tcp_stream))
+                    .await
+                {
+                    Ok(Ok(stream)) => stream,
+                    Ok(Err(err)) => {
+                        tracing::debug!(%peer_addr, error = %err, "mTLS handshake rejected");
+                        return;
+                    }
+                    Err(_) => {
+                        tracing::debug!(%peer_addr, "mTLS handshake timed out");
+                        return;
+                    }
+                };
+
+            let io = TokioIo::new(tls_stream);
+            let service = service_fn(move |req: http::Request<Incoming>| {
+                let svc = router.clone();
+                async move {
+                    let req = req.map(Body::new);
+                    svc.oneshot(req).await
+                }
+            });
+
+            let builder = AutoHttpBuilder::new(TokioExecutor::new());
+            let conn = builder.serve_connection_with_upgrades(io, service);
+            let conn = watcher.watch(conn);
+            if let Err(err) = conn.await {
+                tracing::debug!(%peer_addr, error = %err, "mTLS HTTP connection error");
+            }
+        });
+    }
+
+    graceful.shutdown().await;
+    Ok(())
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct RuntimeEvidenceLookupArgs {

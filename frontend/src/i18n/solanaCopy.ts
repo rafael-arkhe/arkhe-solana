@@ -62,6 +62,15 @@ export const SOLANA_APP_CATALOG = {
   'royalties.reviewWorkLabel': 'Obra selecionada',
   'royalties.reviewRecipientLabel': 'Destinatário',
   'royalties.reviewAmountLabel': 'Valor da transferência',
+  'royalties.reviewFeeLabel': 'Taxa de rede estimada',
+  'royalties.reviewRentLabel': 'Depósito de rent (recibo PDA)',
+  'royalties.reviewTotalLabel': 'Total estimado',
+  'royalties.reviewBalanceLabel': 'Saldo da carteira',
+  'royalties.reviewPreviewLoading': 'Calculando taxas e simulando...',
+  'royalties.reviewInsufficientBalance':
+    'Saldo insuficiente em SOL ({balance} SOL disponível; total estimado de {total} SOL incluindo taxa de rede e depósito de rent).',
+  'royalties.reviewSimulationFailed': 'A simulação pré-assinatura falhou: {reason}',
+  'royalties.reviewRetrySimulation': 'Tentar simulação novamente',
   'royalties.reviewVoucherLabel': 'Status do voucher',
   'royalties.reviewVoucherDemo': 'Simulação local (Demo Offline)',
   'royalties.technicalDetailsToggle': 'Detalhes técnicos',
@@ -77,6 +86,13 @@ export const SOLANA_APP_CATALOG = {
   'royalties.submitting': 'Aguardando assinatura...',
   'royalties.successDemo': 'Royalty simulado localmente em Modo Demo! Referência: ',
   'royalties.successLive': 'Royalty liquidado com sucesso! Assinatura: ',
+  'royalties.viewOnExplorer': 'Ver no Solana Explorer',
+  'royalties.copySignatureButton': 'Copiar assinatura',
+  'royalties.signatureCopied': 'Assinatura copiada!',
+  'royalties.signatureCopiedAnnouncement':
+    'Assinatura da transação copiada para a área de transferência.',
+  'royalties.copySignatureError':
+    'Não foi possível copiar a assinatura para a área de transferência.',
   'royalties.errorWalletRequired': 'Conecte sua carteira Solana antes de assinar a transferência.',
   'royalties.errorRecordHashLength':
     'O resumo BLAKE3 da obra deve conter exatamente 32 bytes (64 caracteres hexadecimais).',

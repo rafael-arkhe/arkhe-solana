@@ -226,6 +226,8 @@ dependencies = [
  "hex",
  "hmac 0.12.1",
  "http 1.5.0",
+ "hyper 1.12.0",
+ "hyper-util",
  "jsonwebtoken",
  "k256",
  "mockall",
@@ -234,6 +236,8 @@ dependencies = [
  "ring",
  "rmcp",
  "rust_decimal",
+ "rustls",
+ "rustls-pki-types",
  "schemars",
  "serde",
  "serde_json",
@@ -245,9 +249,12 @@ dependencies = [
  "solana-sdk-ids",
  "solana-short-vec",
  "sqlx 0.8.6",
+ "tempfile",
  "thiserror 2.0.21",
  "tokio",
+ "tokio-rustls",
  "tokio-util",
+ "tower",
  "tracing",
  "tracing-subscriber",
  "uuid 1.28.0",
@@ -3325,6 +3332,7 @@ version = "0.23.46"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "48e13bd8c0e9365c43cfa5c9e8f9ad49d3c8444926c9aac819e0e4dc503c8fdf"
 dependencies = [
+ "log",
  "once_cell",
  "ring",
  "rustls-pki-types",
