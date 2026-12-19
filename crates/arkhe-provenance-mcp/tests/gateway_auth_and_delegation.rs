@@ -1,10 +1,10 @@
 use arkhe_provenance_mcp::{
-    build_mcp_router,
+    build_mcp_router, prepare_listener_mtls,
     runtime_client::{
         verify_delegated_runtime_token, HttpRuntimeEvidenceClient, RuntimeEvidencePort,
     },
-    validate_bind_addr, ArkheMcp, ArkheMcpConfig, GatewayAssertionClaims, GatewayAssertionVerifier,
-    GATEWAY_ASSERTION_HEADER,
+    serve_router_with_mtls, validate_bind_addr, ArkheMcp, ArkheMcpConfig, GatewayAssertionClaims,
+    GatewayAssertionVerifier, MtlsConfig, GATEWAY_ASSERTION_HEADER,
 };
 use axum::{
     extract::Path,
@@ -840,4 +840,370 @@ async fn runtime_client_supports_per_request_token_exchange_and_rejects_static_t
 
     exchange_handle.abort();
     runtime_handle.abort();
+}
+
+fn run_openssl(args: &[&str]) {
+    let output = std::process::Command::new("openssl")
+        .args(args)
+        .output()
+        .expect("openssl binary must be available for mTLS integration tests");
+    assert!(
+        output.status.success(),
+        "openssl {:?} failed:\nstdout: {}\nstderr: {}",
+        args,
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+async fn attempt_mtls_health_request(
+    addr: SocketAddr,
+    client_config: Arc<rustls::ClientConfig>,
+) -> std::io::Result<String> {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let connector = tokio_rustls::TlsConnector::from(client_config);
+    let tcp = tokio::net::TcpStream::connect(addr).await?;
+    let server_name = rustls_pki_types::ServerName::try_from("localhost")
+        .expect("localhost must be a valid DNS ServerName");
+    let mut tls = connector.connect(server_name, tcp).await?;
+    tls.write_all(b"GET /health HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
+        .await?;
+    tls.flush().await?;
+    let mut response = Vec::new();
+    tls.read_to_end(&mut response).await?;
+    Ok(String::from_utf8_lossy(&response).into_owned())
+}
+
+#[tokio::test]
+async fn non_loopback_bind_requires_active_mtls_acceptor() -> anyhow::Result<()> {
+    use rustls_pki_types::pem::PemObject;
+    use rustls_pki_types::{CertificateDer, PrivateKeyDer};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let tmp = tempfile::tempdir()?;
+    let dir = tmp.path();
+
+    // Generate trusted CA, server cert (with localhost/127.0.0.1 SAN), valid client cert,
+    // and an untrusted CA + client cert for negative verification.
+    let ca_key = dir.join("ca.key");
+    let ca_crt = dir.join("ca.crt");
+    let server_key = dir.join("server.key");
+    let server_csr = dir.join("server.csr");
+    let server_crt = dir.join("server.crt");
+    let server_ext = dir.join("server.ext");
+    let client_key = dir.join("client.key");
+    let client_csr = dir.join("client.csr");
+    let client_crt = dir.join("client.crt");
+    let client_ext = dir.join("client.ext");
+    let untrusted_ca_key = dir.join("untrusted_ca.key");
+    let untrusted_ca_crt = dir.join("untrusted_ca.crt");
+    let untrusted_client_key = dir.join("untrusted_client.key");
+    let untrusted_client_csr = dir.join("untrusted_client.csr");
+    let untrusted_client_crt = dir.join("untrusted_client.crt");
+    let corrupt_pem = dir.join("corrupt.pem");
+
+    std::fs::write(
+        &server_ext,
+        "basicConstraints=CA:FALSE\nkeyUsage=digitalSignature,keyEncipherment\nextendedKeyUsage=serverAuth\nsubjectAltName=DNS:localhost,IP:127.0.0.1\n",
+    )?;
+    std::fs::write(
+        &client_ext,
+        "basicConstraints=CA:FALSE\nkeyUsage=digitalSignature\nextendedKeyUsage=clientAuth\n",
+    )?;
+    std::fs::write(&corrupt_pem, "not a valid pem block\n")?;
+
+    run_openssl(&[
+        "req",
+        "-x509",
+        "-newkey",
+        "ec",
+        "-pkeyopt",
+        "ec_paramgen_curve:prime256v1",
+        "-nodes",
+        "-keyout",
+        ca_key.to_str().unwrap(),
+        "-out",
+        ca_crt.to_str().unwrap(),
+        "-days",
+        "2",
+        "-subj",
+        "/CN=Arkhe Test CA",
+        "-addext",
+        "basicConstraints=critical,CA:TRUE",
+        "-addext",
+        "keyUsage=critical,keyCertSign,cRLSign",
+    ]);
+
+    run_openssl(&[
+        "req",
+        "-newkey",
+        "ec",
+        "-pkeyopt",
+        "ec_paramgen_curve:prime256v1",
+        "-nodes",
+        "-keyout",
+        server_key.to_str().unwrap(),
+        "-out",
+        server_csr.to_str().unwrap(),
+        "-subj",
+        "/CN=localhost",
+    ]);
+    run_openssl(&[
+        "x509",
+        "-req",
+        "-in",
+        server_csr.to_str().unwrap(),
+        "-CA",
+        ca_crt.to_str().unwrap(),
+        "-CAkey",
+        ca_key.to_str().unwrap(),
+        "-CAcreateserial",
+        "-out",
+        server_crt.to_str().unwrap(),
+        "-days",
+        "2",
+        "-extfile",
+        server_ext.to_str().unwrap(),
+    ]);
+
+    run_openssl(&[
+        "req",
+        "-newkey",
+        "ec",
+        "-pkeyopt",
+        "ec_paramgen_curve:prime256v1",
+        "-nodes",
+        "-keyout",
+        client_key.to_str().unwrap(),
+        "-out",
+        client_csr.to_str().unwrap(),
+        "-subj",
+        "/CN=arkhe-gateway-client",
+    ]);
+    run_openssl(&[
+        "x509",
+        "-req",
+        "-in",
+        client_csr.to_str().unwrap(),
+        "-CA",
+        ca_crt.to_str().unwrap(),
+        "-CAkey",
+        ca_key.to_str().unwrap(),
+        "-CAcreateserial",
+        "-out",
+        client_crt.to_str().unwrap(),
+        "-days",
+        "2",
+        "-extfile",
+        client_ext.to_str().unwrap(),
+    ]);
+
+    run_openssl(&[
+        "req",
+        "-x509",
+        "-newkey",
+        "ec",
+        "-pkeyopt",
+        "ec_paramgen_curve:prime256v1",
+        "-nodes",
+        "-keyout",
+        untrusted_ca_key.to_str().unwrap(),
+        "-out",
+        untrusted_ca_crt.to_str().unwrap(),
+        "-days",
+        "2",
+        "-subj",
+        "/CN=Untrusted Attacker CA",
+        "-addext",
+        "basicConstraints=critical,CA:TRUE",
+        "-addext",
+        "keyUsage=critical,keyCertSign,cRLSign",
+    ]);
+    run_openssl(&[
+        "req",
+        "-newkey",
+        "ec",
+        "-pkeyopt",
+        "ec_paramgen_curve:prime256v1",
+        "-nodes",
+        "-keyout",
+        untrusted_client_key.to_str().unwrap(),
+        "-out",
+        untrusted_client_csr.to_str().unwrap(),
+        "-subj",
+        "/CN=untrusted-client",
+    ]);
+    run_openssl(&[
+        "x509",
+        "-req",
+        "-in",
+        untrusted_client_csr.to_str().unwrap(),
+        "-CA",
+        untrusted_ca_crt.to_str().unwrap(),
+        "-CAkey",
+        untrusted_ca_key.to_str().unwrap(),
+        "-CAcreateserial",
+        "-out",
+        untrusted_client_crt.to_str().unwrap(),
+        "-days",
+        "2",
+        "-extfile",
+        client_ext.to_str().unwrap(),
+    ]);
+
+    let non_loopback = SocketAddr::new(IpAddr::V4(Ipv4Addr::UNSPECIFIED), 8080);
+    let loopback = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 8080);
+
+    // 1. Non-loopback bind without mTLS configuration must fail closed.
+    assert!(
+        prepare_listener_mtls(non_loopback, None).is_err(),
+        "non-loopback bind without mTLS must fail closed"
+    );
+    assert!(
+        prepare_listener_mtls(loopback, None)?.is_none(),
+        "loopback bind without mTLS is permitted without TLS acceptor"
+    );
+
+    // 2. Partial mTLS configuration must fail closed rather than falling back to plaintext.
+    assert!(
+        MtlsConfig::from_optional_paths(Some(server_crt.to_string_lossy().into()), None, None)
+            .is_err()
+    );
+    assert!(MtlsConfig::from_optional_paths(
+        Some(server_crt.to_string_lossy().into()),
+        Some(server_key.to_string_lossy().into()),
+        None,
+    )
+    .is_err());
+
+    // 3. Invalid, missing, corrupt, or mismatched PEM paths must fail startup before bind validation.
+    let missing_cfg = MtlsConfig {
+        cert_path: dir.join("missing.crt"),
+        key_path: server_key.clone(),
+        client_ca_path: ca_crt.clone(),
+    };
+    assert!(
+        prepare_listener_mtls(non_loopback, Some(&missing_cfg)).is_err(),
+        "missing cert path must fail startup for non-loopback bind"
+    );
+    assert!(
+        prepare_listener_mtls(loopback, Some(&missing_cfg)).is_err(),
+        "missing cert path must fail startup even for loopback bind when mTLS is configured"
+    );
+
+    let corrupt_cfg = MtlsConfig {
+        cert_path: corrupt_pem.clone(),
+        key_path: server_key.clone(),
+        client_ca_path: ca_crt.clone(),
+    };
+    assert!(
+        prepare_listener_mtls(non_loopback, Some(&corrupt_cfg)).is_err(),
+        "corrupt PEM file must fail startup"
+    );
+
+    let mismatched_key_cfg = MtlsConfig {
+        cert_path: server_crt.clone(),
+        key_path: client_key.clone(),
+        client_ca_path: ca_crt.clone(),
+    };
+    assert!(
+        prepare_listener_mtls(non_loopback, Some(&mismatched_key_cfg)).is_err(),
+        "mismatched server cert/key pair must fail startup"
+    );
+
+    // 4. Valid PEM configuration constructs an active mTLS acceptor and satisfies non-loopback bind.
+    let valid_cfg = MtlsConfig {
+        cert_path: server_crt.clone(),
+        key_path: server_key.clone(),
+        client_ca_path: ca_crt.clone(),
+    };
+    let acceptor = prepare_listener_mtls(non_loopback, Some(&valid_cfg))?
+        .expect("valid mTLS config must produce an active TlsAcceptor");
+
+    let app = Router::new().route("/health", get(|| async { "ok" }));
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let bound_addr = listener.local_addr()?;
+    let shutdown = CancellationToken::new();
+    let shutdown_signal = shutdown.clone();
+    let server_handle = tokio::spawn(async move {
+        serve_router_with_mtls(listener, app, acceptor, async move {
+            shutdown_signal.cancelled().await;
+        })
+        .await
+    });
+
+    // 5a. Plaintext HTTP request against the mTLS listener must fail (never return HTTP 200).
+    let mut plain_tcp = tokio::net::TcpStream::connect(bound_addr).await?;
+    let _ = plain_tcp
+        .write_all(b"GET /health HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
+        .await;
+    let mut plain_buf = Vec::new();
+    let plain_res = plain_tcp.read_to_end(&mut plain_buf).await;
+    let plain_text = String::from_utf8_lossy(&plain_buf);
+    assert!(
+        plain_res.is_err() || !plain_text.contains("200 OK"),
+        "plaintext HTTP client must never succeed against mTLS listener, got: {plain_text:?}"
+    );
+
+    // Build shared client root store trusting the test server CA.
+    let mut client_roots = rustls::RootCertStore::empty();
+    for cert in CertificateDer::pem_file_iter(&ca_crt)? {
+        client_roots.add(cert?)?;
+    }
+    let client_roots = Arc::new(client_roots);
+    let provider = Arc::new(rustls::crypto::ring::default_provider());
+
+    // 5b. TLS client without a client certificate must be rejected by WebPkiClientVerifier.
+    let no_cert_client = Arc::new(
+        rustls::ClientConfig::builder_with_provider(Arc::clone(&provider))
+            .with_safe_default_protocol_versions()?
+            .with_root_certificates(Arc::clone(&client_roots))
+            .with_no_client_auth(),
+    );
+    let no_cert_result = attempt_mtls_health_request(bound_addr, no_cert_client).await;
+    assert!(
+        no_cert_result.is_err() || !no_cert_result.as_deref().unwrap_or("").contains("200 OK"),
+        "TLS client without client certificate must be rejected, got: {no_cert_result:?}"
+    );
+
+    // 5c. TLS client presenting a certificate signed by an untrusted CA must be rejected.
+    let untrusted_certs: Vec<CertificateDer<'static>> =
+        CertificateDer::pem_file_iter(&untrusted_client_crt)?.collect::<Result<Vec<_>, _>>()?;
+    let untrusted_key = PrivateKeyDer::from_pem_file(&untrusted_client_key)?;
+    let untrusted_client = Arc::new(
+        rustls::ClientConfig::builder_with_provider(Arc::clone(&provider))
+            .with_safe_default_protocol_versions()?
+            .with_root_certificates(Arc::clone(&client_roots))
+            .with_client_auth_cert(untrusted_certs, untrusted_key)?,
+    );
+    let untrusted_result = attempt_mtls_health_request(bound_addr, untrusted_client).await;
+    assert!(
+        untrusted_result.is_err() || !untrusted_result.as_deref().unwrap_or("").contains("200 OK"),
+        "TLS client signed by untrusted CA must be rejected, got: {untrusted_result:?}"
+    );
+
+    // 5d. TLS client presenting a valid certificate signed by the trusted client CA succeeds.
+    let valid_certs: Vec<CertificateDer<'static>> =
+        CertificateDer::pem_file_iter(&client_crt)?.collect::<Result<Vec<_>, _>>()?;
+    let valid_key = PrivateKeyDer::from_pem_file(&client_key)?;
+    let valid_client = Arc::new(
+        rustls::ClientConfig::builder_with_provider(provider)
+            .with_safe_default_protocol_versions()?
+            .with_root_certificates(client_roots)
+            .with_client_auth_cert(valid_certs, valid_key)?,
+    );
+    let valid_response = attempt_mtls_health_request(bound_addr, valid_client).await?;
+    assert!(
+        valid_response.starts_with("HTTP/1.1 200 OK"),
+        "valid mTLS client must receive HTTP 200 OK, got: {valid_response}"
+    );
+    assert!(
+        valid_response.ends_with("\r\n\r\nok"),
+        "valid mTLS client must receive /health body 'ok', got: {valid_response}"
+    );
+
+    shutdown.cancel();
+    server_handle.await??;
+    Ok(())
 }

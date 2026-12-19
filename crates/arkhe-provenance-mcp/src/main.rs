@@ -1,6 +1,7 @@
 use anyhow::Context;
 use arkhe_provenance_mcp::{
-    build_mcp_router, validate_bind_addr, ArkheMcp, ArkheMcpConfig, GatewayAssertionVerifier,
+    build_mcp_router, prepare_listener_mtls, serve_router_with_mtls, ArkheMcp, ArkheMcpConfig,
+    GatewayAssertionVerifier, MtlsConfig,
 };
 use sqlx::postgres::PgPoolOptions;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
@@ -29,18 +30,10 @@ async fn main() -> anyhow::Result<()> {
         .unwrap_or_else(|_| Ipv4Addr::LOCALHOST.to_string())
         .parse()
         .context("ARKHE_BIND_ADDR must be a valid IP address")?;
-    let mtls_configured = std::env::var("ARKHE_MTLS_CERT_PATH")
-        .ok()
-        .is_some_and(|v| !v.trim().is_empty())
-        && std::env::var("ARKHE_MTLS_KEY_PATH")
-            .ok()
-            .is_some_and(|v| !v.trim().is_empty())
-        && std::env::var("ARKHE_MTLS_CLIENT_CA_PATH")
-            .ok()
-            .is_some_and(|v| !v.trim().is_empty());
+    let mtls_config = MtlsConfig::from_env()?;
 
     let addr = SocketAddr::new(bind_ip, port);
-    validate_bind_addr(addr, mtls_configured)?;
+    let tls_acceptor = prepare_listener_mtls(addr, mtls_config.as_ref())?;
 
     let verifier =
         Arc::new(GatewayAssertionVerifier::from_env().context(
@@ -75,18 +68,26 @@ async fn main() -> anyhow::Result<()> {
     let app = build_mcp_router(shared.clone(), verifier, cancellation.child_token());
 
     let listener = tokio::net::TcpListener::bind(addr).await?;
+    let mtls_enabled = tls_acceptor.is_some();
     tracing::info!(
         %addr,
+        mtls_enabled,
         runtime_client_configured = runtime_evidence_configured,
         "Arkhe metered MCP server listening"
     );
 
-    axum::serve(listener, app)
-        .with_graceful_shutdown(async move {
-            let _ = tokio::signal::ctrl_c().await;
-            cancellation.cancel();
-        })
-        .await?;
+    let shutdown = async move {
+        let _ = tokio::signal::ctrl_c().await;
+        cancellation.cancel();
+    };
+
+    if let Some(acceptor) = tls_acceptor {
+        serve_router_with_mtls(listener, app, acceptor, shutdown).await?;
+    } else {
+        axum::serve(listener, app)
+            .with_graceful_shutdown(shutdown)
+            .await?;
+    }
 
     Ok(())
 }
