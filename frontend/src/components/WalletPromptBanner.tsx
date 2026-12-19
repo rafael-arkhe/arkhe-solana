@@ -3,6 +3,12 @@ import { AlertCircle, Coins, RefreshCw, RotateCcw, Server, Wallet, WifiOff } fro
 import { useState } from 'react';
 import { classifySolanaError, type SolanaErrorCategory } from '../anchor/client';
 import { type DevnetOnboardingStep, useSolanaWorkspace } from '../solana/SolanaWorkspaceContext';
+import {
+  formatRpcFailoverSwitched,
+  formatWalletPromptDescription,
+  getRpcErrorBannerTitle,
+  SOLANA_STATUS_MESSAGES,
+} from '../solana/statusMessages';
 import { StatusBanner } from './StatusBanner';
 
 interface ConnectWalletBannerProps {
@@ -16,7 +22,7 @@ export function ConnectWalletBanner({ actionLabel }: ConnectWalletBannerProps) {
   return (
     <StatusBanner
       variant="info"
-      title="Carteira Solana desconectada"
+      title={SOLANA_STATUS_MESSAGES.walletPrompt.disconnectedTitle}
       className="rounded-xl p-4 sm:items-center"
       icon={
         <div
@@ -33,21 +39,20 @@ export function ConnectWalletBanner({ actionLabel }: ConnectWalletBannerProps) {
             onClick={() => setVisible(true)}
             className="px-3.5 py-2 rounded-lg bg-[#7c3aed] hover:bg-[#6d28d9] text-white text-xs font-medium transition-colors whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-tertiary focus-visible:ring-offset-2 focus-visible:ring-offset-surface-container"
           >
-            Conectar Carteira
+            {SOLANA_STATUS_MESSAGES.walletPrompt.connectCta}
           </button>
           <button
             type="button"
             onClick={() => setMode('demo')}
             className="px-3.5 py-2 rounded-lg border border-solana-warning-border bg-solana-warning-soft hover:bg-solana-warning/15 text-solana-warning text-xs font-medium transition-colors whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-tertiary focus-visible:ring-offset-2 focus-visible:ring-offset-surface-container"
           >
-            Explorar Demo Offline
+            {SOLANA_STATUS_MESSAGES.walletPrompt.exploreDemoCta}
           </button>
         </div>
       }
     >
       <p className="text-xs text-on-surface-variant">
-        Conecte Phantom, Solflare ou outra carteira compatível para {actionLabel}, ou explore o
-        ambiente local sem RPC.
+        {formatWalletPromptDescription(actionLabel)}
       </p>
     </StatusBanner>
   );
@@ -87,14 +92,14 @@ export function RpcErrorBanner({
     try {
       const result = onFailover
         ? await onFailover()
-        : await workspace?.failoverToNextHealthyRpc?.('Failover iniciado pelo banner de erro RPC');
+        : await workspace?.failoverToNextHealthyRpc?.(
+            SOLANA_STATUS_MESSAGES.rpcError.failoverReason,
+          );
       if (typeof result === 'string' && result.length > 0) {
-        setFailoverFeedback(`RPC alternado para ${result}.`);
+        setFailoverFeedback(formatRpcFailoverSwitched(result));
         onRetry();
       } else {
-        setFailoverFeedback(
-          'Nenhum fallback saudável respondeu. Configure um RPC personalizado ou use Demo Offline.',
-        );
+        setFailoverFeedback(SOLANA_STATUS_MESSAGES.rpcError.failoverNoHealthyFallback);
       }
     } finally {
       setIsFailingOver(false);
@@ -129,11 +134,7 @@ export function RpcErrorBanner({
     workspace?.setMode?.('demo');
   };
 
-  const title = isInsufficientFunds
-    ? 'Saldo insuficiente em SOL na carteira'
-    : effectiveCategory === 'rate_limited'
-      ? 'Erro de conexão com o RPC Solana (HTTP 429)'
-      : 'Erro de conexão com o RPC Solana';
+  const title = getRpcErrorBannerTitle(effectiveCategory);
 
   return (
     <StatusBanner
@@ -149,7 +150,7 @@ export function RpcErrorBanner({
             className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-surface-container border border-error hover:border-on-error-container text-error text-xs font-medium transition-colors whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-tertiary focus-visible:ring-offset-2 focus-visible:ring-offset-surface-container"
           >
             <RotateCcw className="w-3.5 h-3.5" aria-hidden="true" />
-            <span>Tentar novamente</span>
+            <span>{SOLANA_STATUS_MESSAGES.rpcError.actions.retry}</span>
           </button>
           {!isInsufficientFunds && (
             <button
@@ -163,7 +164,11 @@ export function RpcErrorBanner({
                 className={`w-3.5 h-3.5 text-tertiary ${isFailingOver ? 'animate-spin' : ''}`}
                 aria-hidden="true"
               />
-              <span>{isFailingOver ? 'Alternando RPC...' : 'Alternar RPC saudável'}</span>
+              <span>
+                {isFailingOver
+                  ? SOLANA_STATUS_MESSAGES.rpcError.actions.switchingRpc
+                  : SOLANA_STATUS_MESSAGES.rpcError.actions.switchHealthyRpc}
+              </span>
             </button>
           )}
 
@@ -172,7 +177,7 @@ export function RpcErrorBanner({
             onClick={handleUseCustomRpc}
             className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-surface-container border border-outline-interactive hover:border-outline text-on-surface text-xs font-medium transition-colors whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-tertiary focus-visible:ring-offset-2 focus-visible:ring-offset-surface-container"
           >
-            <span>Usar RPC Personalizado</span>
+            <span>{SOLANA_STATUS_MESSAGES.rpcError.actions.useCustomRpc}</span>
           </button>
 
           <button
@@ -184,12 +189,12 @@ export function RpcErrorBanner({
             {isInsufficientFunds ? (
               <>
                 <Coins className="w-3.5 h-3.5" aria-hidden="true" />
-                <span>Obter Devnet SOL</span>
+                <span>{SOLANA_STATUS_MESSAGES.rpcError.actions.getDevnetSol}</span>
               </>
             ) : (
               <>
                 <Server className="w-3.5 h-3.5" aria-hidden="true" />
-                <span>Configurar RPC</span>
+                <span>{SOLANA_STATUS_MESSAGES.rpcError.actions.configureRpc}</span>
               </>
             )}
           </button>
@@ -201,7 +206,7 @@ export function RpcErrorBanner({
             className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-solana-warning-border bg-solana-warning-soft hover:bg-solana-warning/15 text-solana-warning text-xs font-medium transition-colors whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-tertiary focus-visible:ring-offset-2 focus-visible:ring-offset-surface-container"
           >
             <WifiOff className="w-3.5 h-3.5" aria-hidden="true" />
-            <span>Explorar Demo Offline</span>
+            <span>{SOLANA_STATUS_MESSAGES.rpcError.actions.exploreDemo}</span>
           </button>
         </div>
       }

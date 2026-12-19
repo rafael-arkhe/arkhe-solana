@@ -12,6 +12,7 @@ import {
 } from '@solana/web3.js';
 import { Buffer } from 'buffer';
 import { bytesToHex, getArkheProgramId, hexToBytes, SPL_MEMO_PROGRAM_ID } from '../solana/config';
+import { SOLANA_STATUS_MESSAGES } from '../solana/statusMessages';
 import type { ArkheVerify } from './arkhe_verify';
 
 let cachedIdlPromise: Promise<ArkheVerify> | null = null;
@@ -1734,7 +1735,10 @@ export interface ClassifiedSolanaError {
  * Classifies Solana wallet and RPC errors into structured categories with pt-BR recovery guidance.
  */
 export function classifySolanaError(error: unknown): ClassifiedSolanaError {
-  const raw = error instanceof Error ? error.message : String(error ?? 'Erro desconhecido');
+  const raw =
+    error instanceof Error
+      ? error.message
+      : String(error ?? SOLANA_STATUS_MESSAGES.errors.unknownFallback);
   const lower = raw.toLowerCase();
 
   if (
@@ -1745,7 +1749,7 @@ export function classifySolanaError(error: unknown): ClassifiedSolanaError {
   ) {
     return {
       category: 'user_rejected',
-      message: 'Assinatura cancelada pelo usuário na carteira. Nenhuma transação foi enviada.',
+      message: SOLANA_STATUS_MESSAGES.errors.userRejected,
       rawMessage: raw,
       recoveryAction: 'none',
     };
@@ -1762,8 +1766,7 @@ export function classifySolanaError(error: unknown): ClassifiedSolanaError {
   ) {
     return {
       category: 'rate_limited',
-      message:
-        'Limite de requisições (HTTP 429) atingido no RPC Solana. Alterne para outro endpoint saudável, configure um RPC Personalizado no topo ou utilize o faucet oficial em https://faucet.solana.com/.',
+      message: SOLANA_STATUS_MESSAGES.errors.rateLimited,
       rawMessage: raw,
       recoveryAction: 'failover_rpc',
       onboardingStep: 1,
@@ -1778,8 +1781,7 @@ export function classifySolanaError(error: unknown): ClassifiedSolanaError {
   ) {
     return {
       category: 'insufficient_funds',
-      message:
-        'Saldo insuficiente em SOL para pagar as taxas de transação na rede selecionada. Use "Solicitar 1 SOL" na barra superior ou acesse https://faucet.solana.com/ para financiar sua carteira Devnet.',
+      message: SOLANA_STATUS_MESSAGES.errors.insufficientFunds,
       rawMessage: raw,
       recoveryAction: 'open_faucet',
       onboardingStep: 3,
@@ -1801,8 +1803,7 @@ export function classifySolanaError(error: unknown): ClassifiedSolanaError {
   ) {
     return {
       category: 'rpc_unreachable',
-      message:
-        'Falha de comunicação ou tempo limite no RPC Solana. Verifique a rede, alterne para um endpoint de fallback ou configure um RPC personalizado.',
+      message: SOLANA_STATUS_MESSAGES.errors.rpcUnreachable,
       rawMessage: raw,
       recoveryAction: 'failover_rpc',
       onboardingStep: 1,
@@ -1812,8 +1813,7 @@ export function classifySolanaError(error: unknown): ClassifiedSolanaError {
   if (lower.includes('program that does not exist') || lower.includes('executable')) {
     return {
       category: 'program_missing',
-      message:
-        'Programa arkhe_verify não implantado neste cluster/Program ID. Configure VITE_ARKHE_PROGRAM_ID ou utilize o Localnet.',
+      message: SOLANA_STATUS_MESSAGES.errors.programMissing,
       rawMessage: raw,
       recoveryAction: 'open_rpc_wizard',
       onboardingStep: 1,

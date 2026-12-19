@@ -4,7 +4,9 @@ import { BrowserRouter, Navigate, Route, Routes, useLocation } from 'react-route
 import { MAX_SOLANA_PACKET_BYTES, type ReplicationAnchorEnvelope } from './anchor/client';
 import { AppShell } from './components/AppShell';
 import CreatorDashboard from './pages/CreatorDashboard';
+import type { ChainRecoveryUiState } from './solana/chainRecoveryState';
 import { SolanaProvider } from './solana/SolanaProvider';
+import { formatRouteLoadingLabel, SOLANA_STATUS_MESSAGES } from './solana/statusMessages';
 
 const FullstackArchitecture = lazy(() => import('./pages/FullstackArchitecture'));
 const ProvenanceWormgraph = lazy(() => import('./pages/ProvenanceWormgraph'));
@@ -16,7 +18,9 @@ export interface RouteLoadingFallbackProps {
   label?: string;
 }
 
-export function RouteLoadingFallback({ label = 'Carregando seção...' }: RouteLoadingFallbackProps) {
+export function RouteLoadingFallback({
+  label = SOLANA_STATUS_MESSAGES.routing.defaultLoadingLabel,
+}: RouteLoadingFallbackProps) {
   return (
     <div
       role="status"
@@ -142,27 +146,27 @@ export interface LazyRouteDefinition {
 export const LAZY_ROUTES: readonly LazyRouteDefinition[] = [
   {
     path: '/architecture',
-    label: 'Arquitetura',
+    label: SOLANA_STATUS_MESSAGES.routing.routeLabels.architecture,
     Component: FullstackArchitecture,
   },
   {
     path: '/wormgraph',
-    label: 'WormGraph',
+    label: SOLANA_STATUS_MESSAGES.routing.routeLabels.wormgraph,
     Component: ProvenanceWormgraph,
   },
   {
     path: '/royalties',
-    label: 'Royalties',
+    label: SOLANA_STATUS_MESSAGES.routing.routeLabels.royalties,
     Component: RoyaltiesSolanaBlinks,
   },
   {
     path: '/registration',
-    label: 'Registrar Obra',
+    label: SOLANA_STATUS_MESSAGES.routing.routeLabels.registration,
     Component: WorkRegistrationC2Pa,
   },
   {
     path: '/benchmark',
-    label: 'Benchmark',
+    label: SOLANA_STATUS_MESSAGES.routing.routeLabels.benchmark,
     Component: WebGPUBenchmarkPage,
   },
 ];
@@ -173,15 +177,20 @@ function CreatorRedirect() {
 }
 
 export interface AppRoutesProps {
+  recoveryStateOverride?: ChainRecoveryUiState;
   replicationEnvelope?: ReplicationAnchorEnvelope | null;
   replicationError?: Error | null;
 }
 
-export function AppRoutes({ replicationEnvelope, replicationError }: AppRoutesProps = {}) {
+export function AppRoutes({
+  recoveryStateOverride,
+  replicationEnvelope,
+  replicationError,
+}: AppRoutesProps = {}) {
   return (
     <>
       <Routes>
-        <Route element={<AppShell />}>
+        <Route element={<AppShell recoveryStateOverride={recoveryStateOverride} />}>
           <Route path="/" element={<CreatorRedirect />} />
           <Route path="/creator" element={<CreatorDashboard />} />
           {LAZY_ROUTES.map(({ path, label, Component }) => (
@@ -189,7 +198,9 @@ export function AppRoutes({ replicationEnvelope, replicationError }: AppRoutesPr
               key={path}
               path={path}
               element={
-                <Suspense fallback={<RouteLoadingFallback label={`Carregando ${label}...`} />}>
+                <Suspense
+                  fallback={<RouteLoadingFallback label={formatRouteLoadingLabel(label)} />}
+                >
                   <Component />
                 </Suspense>
               }
