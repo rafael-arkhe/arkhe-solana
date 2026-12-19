@@ -11,13 +11,22 @@ import {
   Loader2,
   Menu,
   Radio,
+  RefreshCw,
   RotateCcw,
+  ShieldAlert,
+  ShieldCheck,
   SlidersHorizontal,
   WifiOff,
   X,
 } from 'lucide-react';
 import { type FormEvent, useEffect, useMemo, useRef, useState } from 'react';
 import { NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom';
+import {
+  type ChainRecoveryUiState,
+  deriveChainRecoveryUiState,
+  formatRecoveryTimestampPtBr,
+  isOnChainMutationBlocked,
+} from '../solana/chainRecoveryState';
 import {
   type DevnetOnboardingStep,
   getNetworkOptions,
@@ -60,9 +69,13 @@ const NAV_ROUTES: NavRoute[] = [
 
 export interface AppShellProps {
   defaultMobileNavOpen?: boolean;
+  recoveryStateOverride?: ChainRecoveryUiState;
 }
 
-export function AppShell({ defaultMobileNavOpen = false }: AppShellProps = {}) {
+export function AppShell({
+  defaultMobileNavOpen = false,
+  recoveryStateOverride,
+}: AppShellProps = {}) {
   const {
     mode,
     setMode,
@@ -76,11 +89,15 @@ export function AppShell({ defaultMobileNavOpen = false }: AppShellProps = {}) {
     openCustomRpcEditor: contextOpenCustomRpcEditor,
     closeCustomRpcEditor: contextCloseCustomRpcEditor,
     rpcPool,
+    chainRecovery: contextChainRecovery,
+    triggerChainRecovery,
+    failoverToNextHealthyRpc,
     onboardingOpen: contextOnboardingOpen,
     onboardingStep: contextOnboardingStep,
     openDevnetOnboarding: contextOpenDevnetOnboarding,
     closeDevnetOnboarding: contextCloseDevnetOnboarding,
     telemetry,
+    refreshTelemetry,
     balanceSol,
     airdropStatus = IDLE_AIRDROP_STATUS,
     requestDevnetAirdrop,
@@ -95,6 +112,7 @@ export function AppShell({ defaultMobileNavOpen = false }: AppShellProps = {}) {
   const [localCustomRpcOpen, setLocalCustomRpcOpen] = useState(false);
   const [draftCustomRpcUrl, setDraftCustomRpcUrl] = useState(customRpcUrl);
   const [customRpcError, setCustomRpcError] = useState<string | null>(null);
+  const [isRecoveringLocally, setIsRecoveringLocally] = useState(false);
   const headerRef = useRef<HTMLElement>(null);
   const mainRef = useRef<HTMLElement>(null);
   const mobileToggleRef = useRef<HTMLButtonElement>(null);
@@ -167,8 +185,35 @@ export function AppShell({ defaultMobileNavOpen = false }: AppShellProps = {}) {
   }, [customRpcUrl, network, networkOption.endpoint]);
   const isDemo = mode === 'demo';
   const activeRpcHealth = rpcPool?.endpoints.find((ep) => ep.url === rpcPool.activeEndpoint);
+  const chainRecovery = useMemo<ChainRecoveryUiState>(() => {
+    if (recoveryStateOverride) return recoveryStateOverride;
+    if (contextChainRecovery && !isRecoveringLocally) return contextChainRecovery;
+    return deriveChainRecoveryUiState({
+      telemetry,
+      rpcPool,
+      isRecovering: isRecoveringLocally,
+    });
+  }, [recoveryStateOverride, contextChainRecovery, isRecoveringLocally, telemetry, rpcPool]);
+  const isSafeHold = !isDemo && isOnChainMutationBlocked(chainRecovery);
   const isZeroBalance = !isDemo && connected && balanceSol !== null && balanceSol <= 0;
   const showZeroBalanceAirdrop = isZeroBalance;
+
+  const handleStartRecovery = async () => {
+    if (isDemo) return;
+    setIsRecoveringLocally(true);
+    try {
+      if (triggerChainRecovery) {
+        await triggerChainRecovery();
+      } else {
+        if (failoverToNextHealthyRpc) {
+          await failoverToNextHealthyRpc('Recuperação autônoma acionada a partir do banner HOLD.');
+        }
+        await refreshTelemetry?.();
+      }
+    } finally {
+      setIsRecoveringLocally(false);
+    }
+  };
 
   useEffect(() => {
     setDraftCustomRpcUrl(customRpcUrl);
@@ -285,17 +330,19 @@ export function AppShell({ defaultMobileNavOpen = false }: AppShellProps = {}) {
   };
 
   const statusDotClass =
-    telemetry.status === 'online'
-      ? 'bg-secondary-fixed'
-      : telemetry.status === 'error'
-        ? 'bg-error'
-        : 'bg-tertiary animate-pulse';
+    chainRecovery.mode === 'safe-hold'
+      ? 'bg-error'
+      : chainRecovery.mode === 'recovering'
+        ? 'bg-solana-warning animate-pulse'
+        : telemetry.status === 'online'
+          ? 'bg-secondary-fixed'
+          : 'bg-tertiary animate-pulse';
 
   const slotLabel =
-    telemetry.slot !== null
-      ? `#${telemetry.slot.toLocaleString('pt-BR')}`
-      : telemetry.status === 'error'
-        ? 'RPC Indisponível'
+    chainRecovery.mode === 'safe-hold' || chainRecovery.mode === 'recovering'
+      ? chainRecovery.badgeLabel
+      : telemetry.slot !== null
+        ? `#${telemetry.slot.toLocaleString('pt-BR')}`
         : 'Conectando...';
 
   const routeTarget = (to: string) => buildUrlWithWorkspaceMode(to, isDemo ? 'demo' : 'live');
@@ -535,7 +582,12 @@ export function AppShell({ defaultMobileNavOpen = false }: AppShellProps = {}) {
                       data-testid={
                         isOnboardingOpen ? 'header-request-airdrop-btn' : 'request-airdrop-btn'
                       }
-                      disabled={airdropStatus.state === 'requesting'}
+                      disabled={airdropStatus.state === 'requesting' || isSafeHold}
+                      title={
+                        isSafeHold
+                          ? 'Ação on-chain bloqueada em HOLD SEGURO (OOD) até retomada nominal.'
+                          : undefined
+                      }
                       onClick={() => void requestDevnetAirdrop?.()}
                       className="inline-flex items-center gap-1.5 px-2.5 h-9 rounded-lg bg-[#7c3aed] hover:bg-[#6d28d9] disabled:opacity-60 disabled:cursor-not-allowed text-white text-xs font-medium transition-colors whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-tertiary"
                     >
@@ -719,6 +771,115 @@ export function AppShell({ defaultMobileNavOpen = false }: AppShellProps = {}) {
                 <span>Abrir Faucet Solana</span>
                 <ExternalLink className="w-3 h-3" aria-hidden="true" />
               </a>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* Structured OOD Safe-Hold & Autonomous Recovery Status Banner (Live mode only) */}
+      {!isDemo && (
+        <div
+          role="status"
+          aria-live="polite"
+          aria-atomic="true"
+          data-testid="chain-recovery-banner"
+          data-recovery-mode={chainRecovery.mode}
+          className={`border-b text-xs transition-colors ${
+            chainRecovery.mode === 'safe-hold'
+              ? 'bg-error-container/25 border-error/50 text-on-surface'
+              : chainRecovery.mode === 'recovering'
+                ? 'bg-solana-warning-soft border-solana-warning-border text-on-surface'
+                : 'bg-surface-container-low/80 border-outline-variant/50 text-on-surface-variant'
+          }`}
+        >
+          <div className="max-w-[1440px] mx-auto px-4 sm:px-6 py-2 flex flex-wrap items-center justify-between gap-2.5">
+            <div className="flex flex-wrap items-center gap-2 min-w-0 flex-1">
+              <span
+                data-testid="chain-recovery-badge"
+                className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full border font-code-sm text-[11px] font-semibold tracking-wide shrink-0 ${
+                  chainRecovery.mode === 'safe-hold'
+                    ? 'bg-error/15 border-error/60 text-error'
+                    : chainRecovery.mode === 'recovering'
+                      ? 'bg-solana-warning/15 border-solana-warning-border text-solana-warning'
+                      : 'bg-secondary-container/70 border-secondary-fixed/50 text-on-secondary-container'
+                }`}
+              >
+                {chainRecovery.mode === 'safe-hold' ? (
+                  <ShieldAlert className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                ) : chainRecovery.mode === 'recovering' ? (
+                  <RefreshCw className="w-3.5 h-3.5 shrink-0 animate-spin" aria-hidden="true" />
+                ) : (
+                  <ShieldCheck className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                )}
+                <span>{chainRecovery.badgeLabel}</span>
+              </span>
+
+              {chainRecovery.mode === 'nominal' ? (
+                <span className="text-xs text-on-surface-variant">
+                  {chainRecovery.recommendedAction}
+                </span>
+              ) : (
+                <div className="flex flex-col gap-0.5 min-w-0">
+                  <p className="text-xs font-medium text-on-surface">
+                    {chainRecovery.mode === 'safe-hold'
+                      ? 'Ações mutáveis on-chain bloqueadas.'
+                      : 'Recuperação autônoma da rede em andamento.'}{' '}
+                    {chainRecovery.oodReason && (
+                      <span>
+                        <strong>Causa:</strong> {chainRecovery.oodReason}
+                      </span>
+                    )}
+                  </p>
+                  <p className="text-[11px] text-on-surface-variant">
+                    {chainRecovery.resumeCriterion && (
+                      <span>
+                        <strong>Critério de retomada:</strong> {chainRecovery.resumeCriterion}{' '}
+                      </span>
+                    )}
+                    <span>
+                      <strong>Ação recomendada:</strong> {chainRecovery.recommendedAction}
+                    </span>
+                    <span className="ml-2 font-code-sm tabular-nums opacity-80">
+                      ({formatRecoveryTimestampPtBr(chainRecovery.timestamp)})
+                    </span>
+                  </p>
+                </div>
+              )}
+            </div>
+
+            {chainRecovery.mode === 'safe-hold' && (
+              <div className="flex flex-wrap items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  data-testid="chain-recovery-retry-btn"
+                  disabled={isRecoveringLocally}
+                  onClick={() => void handleStartRecovery()}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 min-h-7 rounded-lg bg-[#7c3aed] hover:bg-[#6d28d9] disabled:opacity-60 text-white text-xs font-medium transition-colors whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-tertiary"
+                >
+                  <RefreshCw
+                    className={`w-3.5 h-3.5 ${isRecoveringLocally ? 'animate-spin' : ''}`}
+                    aria-hidden="true"
+                  />
+                  <span>{isRecoveringLocally ? 'Recuperando...' : 'Iniciar recuperação'}</span>
+                </button>
+                <button
+                  type="button"
+                  data-testid="chain-recovery-rpc-btn"
+                  onClick={(event) => handleOpenOnboarding(1, event.currentTarget)}
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 min-h-7 rounded-lg bg-surface-container border border-outline-variant hover:border-outline text-on-surface text-xs font-medium transition-colors whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-tertiary"
+                >
+                  <span>Configurar RPC</span>
+                </button>
+                <button
+                  type="button"
+                  data-testid="chain-recovery-demo-btn"
+                  onClick={() => handleSelectMode('demo')}
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 min-h-7 rounded-lg border border-solana-warning-border bg-solana-warning-soft hover:bg-solana-warning/15 text-solana-warning text-xs font-medium transition-colors whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-tertiary"
+                >
+                  <WifiOff className="w-3.5 h-3.5" aria-hidden="true" />
+                  <span>Demo Offline</span>
+                </button>
+              </div>
             )}
           </div>
         </div>

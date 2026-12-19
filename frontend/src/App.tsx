@@ -3,6 +3,7 @@ import { type ComponentType, lazy, Suspense } from 'react';
 import { BrowserRouter, Navigate, Route, Routes, useLocation } from 'react-router-dom';
 import { AppShell } from './components/AppShell';
 import CreatorDashboard from './pages/CreatorDashboard';
+import type { ChainRecoveryUiState } from './solana/chainRecoveryState';
 import { SolanaProvider } from './solana/SolanaProvider';
 
 const FullstackArchitecture = lazy(() => import('./pages/FullstackArchitecture'));
@@ -71,10 +72,14 @@ function CreatorRedirect() {
   return <Navigate to={{ pathname: '/creator', search: location.search }} replace />;
 }
 
-export function AppRoutes() {
+export interface AppRoutesProps {
+  recoveryStateOverride?: ChainRecoveryUiState;
+}
+
+export function AppRoutes({ recoveryStateOverride }: AppRoutesProps = {}) {
   return (
     <Routes>
-      <Route element={<AppShell />}>
+      <Route element={<AppShell recoveryStateOverride={recoveryStateOverride} />}>
         <Route path="/" element={<CreatorRedirect />} />
         <Route path="/creator" element={<CreatorDashboard />} />
         {LAZY_ROUTES.map(({ path, label, Component }) => (

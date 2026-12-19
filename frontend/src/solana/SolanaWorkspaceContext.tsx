@@ -18,6 +18,12 @@ import {
 } from 'react-router-dom';
 import { formatSolanaError, type MmrRootCheckpointAccount } from '../anchor/client';
 import {
+  type ChainRecoveryUiState,
+  deriveChainRecoveryUiState,
+  formatSafeHoldBlockMessage,
+  isOnChainMutationBlocked,
+} from './chainRecoveryState';
+import {
   type CustomRpcValidationResult,
   type DevnetOnboardingStep,
   getArkheProgramId,
@@ -46,6 +52,12 @@ import {
 } from './useLiveSolanaTelemetry';
 import { useWorkspaceModeSync } from './useWorkspaceModeSync';
 
+export type {
+  ChainOodReasonCode,
+  ChainRecoveryBadgeLabel,
+  ChainRecoveryMode,
+  ChainRecoveryUiState,
+} from './chainRecoveryState';
 export type {
   DevnetOnboardingModalProps,
   DevnetOnboardingStep,
@@ -94,6 +106,8 @@ export interface SolanaWorkspaceContextValue {
   openCustomRpcEditor: () => void;
   closeCustomRpcEditor: () => void;
   rpcPool?: RpcPoolState;
+  chainRecovery?: ChainRecoveryUiState;
+  triggerChainRecovery?: () => Promise<void>;
   probeRpcEndpoint?: (endpoint?: string) => Promise<RpcEndpointHealth | null>;
   failoverToNextHealthyRpc?: (reason?: string) => Promise<string | null>;
   selectRpcEndpoint?: (endpoint: string) => void;
@@ -195,6 +209,7 @@ function SolanaWorkspaceProviderInner({
   const openCustomRpcEditor = useCallback(() => setIsCustomRpcEditorOpen(true), []);
   const closeCustomRpcEditor = useCallback(() => setIsCustomRpcEditorOpen(false), []);
   const [airdropStatus, setAirdropStatus] = useState<AirdropStatus>(IDLE_AIRDROP_STATUS);
+  const [isRecoveringChain, setIsRecoveringChain] = useState(false);
 
   const onEnterLiveModeRef = useRef<() => void>(() => {});
   const handleEnterLiveMode = useCallback(() => {
@@ -246,6 +261,20 @@ function SolanaWorkspaceProviderInner({
 
   const demo = useDemoWorkspaceState(mode, network, networkOption.endpoint);
 
+  const effectiveTelemetry = mode === 'demo' ? PAUSED_TELEMETRY : live.liveTelemetry;
+  const chainRecovery = useMemo<ChainRecoveryUiState>(() => {
+    if (mode === 'demo') {
+      return deriveChainRecoveryUiState({
+        telemetry: PAUSED_TELEMETRY,
+      });
+    }
+    return deriveChainRecoveryUiState({
+      telemetry: effectiveTelemetry,
+      rpcPool,
+      isRecovering: isRecoveringChain,
+    });
+  }, [mode, effectiveTelemetry, rpcPool, isRecoveringChain]);
+
   const onTransactionConfirmedRefresh = useCallback(() => {
     void live.refreshBalance();
     void live.refreshWorks();
@@ -262,6 +291,7 @@ function SolanaWorkspaceProviderInner({
       settleDemoRoyalty: demo.settleDemoRoyalty,
       onTransactionConfirmedRefresh,
       setTransactionInFlight,
+      chainRecovery,
     });
 
   const safeProbeRpcEndpoint = useCallback(
@@ -275,10 +305,28 @@ function SolanaWorkspaceProviderInner({
   const safeFailoverToNextHealthyRpc = useCallback(
     async (reason?: string): Promise<string | null> => {
       if (mode === 'demo' || !failoverToNextHealthyRpc) return null;
-      return failoverToNextHealthyRpc(reason);
+      setIsRecoveringChain(true);
+      try {
+        return await failoverToNextHealthyRpc(reason);
+      } finally {
+        setIsRecoveringChain(false);
+      }
     },
     [mode, failoverToNextHealthyRpc],
   );
+
+  const triggerChainRecovery = useCallback(async (): Promise<void> => {
+    if (mode === 'demo') return;
+    setIsRecoveringChain(true);
+    try {
+      if (failoverToNextHealthyRpc) {
+        await failoverToNextHealthyRpc('Recuperação autônoma acionada após HOLD seguro (OOD).');
+      }
+      await live.refreshTelemetry();
+    } finally {
+      setIsRecoveringChain(false);
+    }
+  }, [mode, failoverToNextHealthyRpc, live.refreshTelemetry]);
 
   const airdropScopeKey = `${mode}:${network}:${customRpcUrl}:${publicKey?.toBase58() ?? ''}`;
   const [prevAirdropScopeKey, setPrevAirdropScopeKey] = useState(airdropScopeKey);
@@ -294,6 +342,14 @@ function SolanaWorkspaceProviderInner({
 
   const requestDevnetAirdrop = useCallback(async (): Promise<{ signature: string } | null> => {
     if (mode === 'demo') return null;
+    if (isOnChainMutationBlocked(chainRecovery)) {
+      setAirdropStatus({
+        state: 'error',
+        message: formatSafeHoldBlockMessage(chainRecovery),
+        signature: null,
+      });
+      return null;
+    }
     if (!publicKey) {
       setAirdropStatus({
         state: 'error',
@@ -331,7 +387,7 @@ function SolanaWorkspaceProviderInner({
       });
       return null;
     }
-  }, [mode, publicKey, connection, live.refreshBalance]);
+  }, [mode, chainRecovery, publicKey, connection, live.refreshBalance]);
 
   const clearActivities = useCallback(() => {
     if (mode === 'demo') {
@@ -359,6 +415,8 @@ function SolanaWorkspaceProviderInner({
       openCustomRpcEditor,
       closeCustomRpcEditor,
       rpcPool,
+      chainRecovery,
+      triggerChainRecovery,
       probeRpcEndpoint: safeProbeRpcEndpoint,
       failoverToNextHealthyRpc: safeFailoverToNextHealthyRpc,
       selectRpcEndpoint,
@@ -406,6 +464,8 @@ function SolanaWorkspaceProviderInner({
       openCustomRpcEditor,
       closeCustomRpcEditor,
       rpcPool,
+      chainRecovery,
+      triggerChainRecovery,
       safeProbeRpcEndpoint,
       safeFailoverToNextHealthyRpc,
       selectRpcEndpoint,
