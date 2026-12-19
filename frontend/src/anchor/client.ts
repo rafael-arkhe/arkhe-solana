@@ -1,4 +1,5 @@
 import {
+  ComputeBudgetProgram,
   type Connection,
   Ed25519Program,
   type ParsedInstruction,
@@ -1605,6 +1606,366 @@ export interface AdaptiveCongestionController {
   reset(): void;
 }
 
+export const DEFAULT_CONGESTION_POLICY: Readonly<CongestionPolicy> = Object.freeze({
+  percentile: 75,
+  maxMicroLamportsPerCu: 50_000,
+  backoffThresholdMicroLamportsPerCu: 40_000,
+  baseBackoffMs: 500,
+  maxBackoffMs: 16_000,
+  maxBackoffAttempts: 3,
+  jitterFactor: 0.25,
+});
+
+function validateCongestionPolicy(policy: CongestionPolicy): void {
+  if (!Number.isFinite(policy.percentile) || policy.percentile <= 0 || policy.percentile > 100) {
+    throw new Error('O percentil da política de congestionamento deve estar entre 1 e 100.');
+  }
+  if (!Number.isFinite(policy.maxMicroLamportsPerCu) || policy.maxMicroLamportsPerCu <= 0) {
+    throw new Error('O teto maxMicroLamportsPerCu deve ser maior que zero.');
+  }
+  if (
+    policy.backoffThresholdMicroLamportsPerCu !== undefined &&
+    (!Number.isFinite(policy.backoffThresholdMicroLamportsPerCu) ||
+      policy.backoffThresholdMicroLamportsPerCu < 0 ||
+      policy.backoffThresholdMicroLamportsPerCu > policy.maxMicroLamportsPerCu)
+  ) {
+    throw new Error(
+      'O limiar backoffThresholdMicroLamportsPerCu deve estar entre 0 e maxMicroLamportsPerCu.',
+    );
+  }
+  if (!Number.isFinite(policy.baseBackoffMs) || policy.baseBackoffMs <= 0) {
+    throw new Error('O atraso baseBackoffMs deve ser maior que zero.');
+  }
+  if (!Number.isFinite(policy.maxBackoffMs) || policy.maxBackoffMs < policy.baseBackoffMs) {
+    throw new Error('O atraso maxBackoffMs deve ser maior ou igual a baseBackoffMs.');
+  }
+  if (!Number.isInteger(policy.maxBackoffAttempts) || policy.maxBackoffAttempts < 1) {
+    throw new Error('maxBackoffAttempts deve ser um inteiro maior ou igual a 1.');
+  }
+  if (
+    policy.jitterFactor !== undefined &&
+    (!Number.isFinite(policy.jitterFactor) || policy.jitterFactor < 0 || policy.jitterFactor > 1)
+  ) {
+    throw new Error('jitterFactor deve estar entre 0 e 1.');
+  }
+}
+
+/**
+ * Computes a deterministic jitter fraction in [0, 1] without calling Math.random().
+ */
+export function computeDeterministicJitter(attempt: number, baseDelayMs: number): number {
+  const safeAttempt = Math.max(1, Math.trunc(attempt));
+  const safeDelay = Math.max(1, Math.trunc(baseDelayMs));
+  let state = (safeAttempt * 2654435761) ^ (safeDelay * 2246822519);
+  state = Math.imul(state ^ (state >>> 16), 2246822507);
+  state = Math.imul(state ^ (state >>> 13), 3266489909);
+  const unsigned = (state ^ (state >>> 16)) >>> 0;
+  return unsigned / 0xffffffff;
+}
+
+/**
+ * Computes the nearest-rank percentile (1..100) of prioritization fees from RPC telemetry samples.
+ * Returns `null` if non-empty samples contain only corrupted/invalid fee values (fail-closed).
+ */
+export function computeFeePercentile(
+  samples: readonly RecentPrioritizationFeeSample[],
+  percentile: number,
+): { value: number; validCount: number } | null {
+  if (samples.length === 0) {
+    return { value: 0, validCount: 0 };
+  }
+
+  const validFees: number[] = [];
+  for (const sample of samples) {
+    if (
+      sample &&
+      typeof sample.prioritizationFee === 'number' &&
+      Number.isFinite(sample.prioritizationFee) &&
+      sample.prioritizationFee >= 0
+    ) {
+      validFees.push(sample.prioritizationFee);
+    }
+  }
+
+  if (validFees.length === 0) {
+    return null;
+  }
+
+  validFees.sort((a, b) => a - b);
+  const clampedP = Math.min(100, Math.max(1, percentile));
+  const rankIndex = Math.min(
+    validFees.length - 1,
+    Math.max(0, Math.ceil((clampedP / 100) * validFees.length) - 1),
+  );
+  return {
+    value: Math.round(validFees[rankIndex]),
+    validCount: validFees.length,
+  };
+}
+
+/**
+ * Computes exponential backoff with injectable deterministic jitter, strictly capped at `maxBackoffMs`.
+ */
+export function computeExponentialBackoffMs(policy: CongestionPolicy, attempt: number): number {
+  const safeAttempt = Math.max(1, Math.trunc(attempt));
+  const expDelay = Math.min(policy.maxBackoffMs, policy.baseBackoffMs * 2 ** (safeAttempt - 1));
+  const jitterFactor = policy.jitterFactor ?? DEFAULT_CONGESTION_POLICY.jitterFactor ?? 0.25;
+  const jitterProvider = policy.jitterProvider ?? computeDeterministicJitter;
+  const rawJitter = jitterProvider(safeAttempt, expDelay);
+  const clampedJitter = Number.isFinite(rawJitter) ? Math.min(1, Math.max(0, rawJitter)) : 0;
+  const delayWithJitter = Math.round(expDelay * (1 + clampedJitter * jitterFactor));
+  return Math.min(policy.maxBackoffMs, Math.max(policy.baseBackoffMs, delayWithJitter));
+}
+
+/**
+ * Creates an adaptive OOD congestion controller backed by `getRecentPrioritizationFees`.
+ * Enforces a strict fee cap (`maxMicroLamportsPerCu`), exponential backoff with injectable
+ * deterministic jitter, fail-closed `HOLD_OOD_FEE_CAP` degradation (never force-sends),
+ * and automatic recovery when congestion normalizes.
+ */
+export function createAdaptiveCongestionController(
+  provider: FeeTelemetryProvider,
+  policyOverrides?: Partial<CongestionPolicy>,
+): AdaptiveCongestionController {
+  const mergedMax =
+    policyOverrides?.maxMicroLamportsPerCu ?? DEFAULT_CONGESTION_POLICY.maxMicroLamportsPerCu;
+  const mergedBackoffThreshold =
+    policyOverrides?.backoffThresholdMicroLamportsPerCu ?? Math.floor(mergedMax * 0.8);
+
+  const resolvedPolicy: CongestionPolicy = Object.freeze({
+    percentile: policyOverrides?.percentile ?? DEFAULT_CONGESTION_POLICY.percentile,
+    maxMicroLamportsPerCu: mergedMax,
+    backoffThresholdMicroLamportsPerCu: mergedBackoffThreshold,
+    baseBackoffMs: policyOverrides?.baseBackoffMs ?? DEFAULT_CONGESTION_POLICY.baseBackoffMs,
+    maxBackoffMs: policyOverrides?.maxBackoffMs ?? DEFAULT_CONGESTION_POLICY.maxBackoffMs,
+    maxBackoffAttempts:
+      policyOverrides?.maxBackoffAttempts ?? DEFAULT_CONGESTION_POLICY.maxBackoffAttempts,
+    jitterFactor: policyOverrides?.jitterFactor ?? DEFAULT_CONGESTION_POLICY.jitterFactor,
+    jitterProvider: policyOverrides?.jitterProvider,
+  });
+
+  validateCongestionPolicy(resolvedPolicy);
+
+  let consecutiveAttempts = 0;
+  let wasDegraded = false;
+  let lastDecision: FeeEnvelopeDecision | null = null;
+
+  const evaluate = async (lockedWritableAccounts?: PublicKey[]): Promise<FeeEnvelopeDecision> => {
+    let samples: readonly RecentPrioritizationFeeSample[];
+    try {
+      samples = await provider.getRecentPrioritizationFees(
+        lockedWritableAccounts ? { lockedWritableAccounts } : undefined,
+      );
+    } catch (err) {
+      consecutiveAttempts += 1;
+      wasDegraded = true;
+      const backoffMs = computeExponentialBackoffMs(resolvedPolicy, consecutiveAttempts);
+      const detail = err instanceof Error ? err.message : String(err ?? 'erro desconhecido');
+      const decision: FeeEnvelopeDecision = {
+        decision: 'HOLD_OOD_FEE_CAP',
+        observedPercentileMicroLamportsPerCu: resolvedPolicy.maxMicroLamportsPerCu + 1,
+        recommendedMicroLamportsPerCu: 0,
+        maxMicroLamportsPerCu: resolvedPolicy.maxMicroLamportsPerCu,
+        backoffMs,
+        attempt: consecutiveAttempts,
+        sampleCount: 0,
+        allowSend: false,
+        recoveredFromHold: false,
+        reason: `HOLD_OOD_FEE_CAP: falha ao consultar telemetria de taxas (${detail}). Envio bloqueado sem envio forçado; próxima reavaliação em ${backoffMs} ms.`,
+      };
+      lastDecision = decision;
+      return decision;
+    }
+
+    const percentileResult = computeFeePercentile(samples, resolvedPolicy.percentile);
+    if (percentileResult === null) {
+      consecutiveAttempts += 1;
+      wasDegraded = true;
+      const backoffMs = computeExponentialBackoffMs(resolvedPolicy, consecutiveAttempts);
+      const decision: FeeEnvelopeDecision = {
+        decision: 'HOLD_OOD_FEE_CAP',
+        observedPercentileMicroLamportsPerCu: resolvedPolicy.maxMicroLamportsPerCu + 1,
+        recommendedMicroLamportsPerCu: 0,
+        maxMicroLamportsPerCu: resolvedPolicy.maxMicroLamportsPerCu,
+        backoffMs,
+        attempt: consecutiveAttempts,
+        sampleCount: 0,
+        allowSend: false,
+        recoveredFromHold: false,
+        reason: `HOLD_OOD_FEE_CAP: amostras de taxa de priorização inválidas. Envio bloqueado sem envio forçado; próxima reavaliação em ${backoffMs} ms.`,
+      };
+      lastDecision = decision;
+      return decision;
+    }
+
+    const observed = percentileResult.value;
+    const backoffThreshold =
+      resolvedPolicy.backoffThresholdMicroLamportsPerCu ??
+      Math.floor(resolvedPolicy.maxMicroLamportsPerCu * 0.8);
+
+    // OOD fee spike above strict cap -> fail-closed HOLD_OOD_FEE_CAP (never force-sends)
+    if (observed > resolvedPolicy.maxMicroLamportsPerCu) {
+      consecutiveAttempts += 1;
+      wasDegraded = true;
+      const backoffMs = computeExponentialBackoffMs(resolvedPolicy, consecutiveAttempts);
+      const decision: FeeEnvelopeDecision = {
+        decision: 'HOLD_OOD_FEE_CAP',
+        observedPercentileMicroLamportsPerCu: observed,
+        recommendedMicroLamportsPerCu: 0,
+        maxMicroLamportsPerCu: resolvedPolicy.maxMicroLamportsPerCu,
+        backoffMs,
+        attempt: consecutiveAttempts,
+        sampleCount: percentileResult.validCount,
+        allowSend: false,
+        recoveredFromHold: false,
+        reason: `HOLD_OOD_FEE_CAP: pico de taxa p${resolvedPolicy.percentile} (${observed.toLocaleString('pt-BR')} µLamports/CU) excede o teto seguro (${resolvedPolicy.maxMicroLamportsPerCu.toLocaleString('pt-BR')} µLamports/CU). Envio pausado sem envio forçado; backoff de ${backoffMs} ms.`,
+      };
+      lastDecision = decision;
+      return decision;
+    }
+
+    // Elevated congestion approaching cap -> BACKOFF (or escalate to HOLD_OOD_FEE_CAP after maxBackoffAttempts)
+    if (observed > backoffThreshold) {
+      consecutiveAttempts += 1;
+      wasDegraded = true;
+      const backoffMs = computeExponentialBackoffMs(resolvedPolicy, consecutiveAttempts);
+      if (consecutiveAttempts > resolvedPolicy.maxBackoffAttempts) {
+        const decision: FeeEnvelopeDecision = {
+          decision: 'HOLD_OOD_FEE_CAP',
+          observedPercentileMicroLamportsPerCu: observed,
+          recommendedMicroLamportsPerCu: 0,
+          maxMicroLamportsPerCu: resolvedPolicy.maxMicroLamportsPerCu,
+          backoffMs,
+          attempt: consecutiveAttempts,
+          sampleCount: percentileResult.validCount,
+          allowSend: false,
+          recoveredFromHold: false,
+          reason: `HOLD_OOD_FEE_CAP: congestionamento persistente após ${resolvedPolicy.maxBackoffAttempts} tentativas em backoff (${observed.toLocaleString('pt-BR')} µLamports/CU). Envio pausado sem envio forçado; reavaliação em ${backoffMs} ms.`,
+        };
+        lastDecision = decision;
+        return decision;
+      }
+
+      const decision: FeeEnvelopeDecision = {
+        decision: 'BACKOFF',
+        observedPercentileMicroLamportsPerCu: observed,
+        recommendedMicroLamportsPerCu: Math.min(observed, resolvedPolicy.maxMicroLamportsPerCu),
+        maxMicroLamportsPerCu: resolvedPolicy.maxMicroLamportsPerCu,
+        backoffMs,
+        attempt: consecutiveAttempts,
+        sampleCount: percentileResult.validCount,
+        allowSend: false,
+        recoveredFromHold: false,
+        reason: `BACKOFF: taxa p${resolvedPolicy.percentile} elevada (${observed.toLocaleString('pt-BR')} µLamports/CU; teto ${resolvedPolicy.maxMicroLamportsPerCu.toLocaleString('pt-BR')}). Aguardando ${backoffMs} ms (tentativa ${consecutiveAttempts}/${resolvedPolicy.maxBackoffAttempts}).`,
+      };
+      lastDecision = decision;
+      return decision;
+    }
+
+    // Congestion normalized within safe envelope -> SEND (with automatic recovery flag)
+    const recoveredFromHold = wasDegraded;
+    consecutiveAttempts = 0;
+    wasDegraded = false;
+    const recommended = Math.min(observed, resolvedPolicy.maxMicroLamportsPerCu);
+    const decision: FeeEnvelopeDecision = {
+      decision: 'SEND',
+      observedPercentileMicroLamportsPerCu: observed,
+      recommendedMicroLamportsPerCu: recommended,
+      maxMicroLamportsPerCu: resolvedPolicy.maxMicroLamportsPerCu,
+      backoffMs: 0,
+      attempt: 0,
+      sampleCount: percentileResult.validCount,
+      allowSend: true,
+      recoveredFromHold,
+      reason: recoveredFromHold
+        ? `SEND: congestionamento normalizado (${recommended.toLocaleString('pt-BR')} µLamports/CU dentro do teto de ${resolvedPolicy.maxMicroLamportsPerCu.toLocaleString('pt-BR')}). Envio liberado automaticamente.`
+        : `SEND: taxa adaptativa p${resolvedPolicy.percentile} em ${recommended.toLocaleString('pt-BR')} µLamports/CU dentro do envelope seguro.`,
+    };
+    lastDecision = decision;
+    return decision;
+  };
+
+  return {
+    policy: resolvedPolicy,
+    evaluate,
+    getLastDecision: () => lastDecision,
+    reset: () => {
+      consecutiveAttempts = 0;
+      wasDegraded = false;
+      lastDecision = null;
+    },
+  };
+}
+
+/**
+ * Applies the adaptive priority fee from a `SEND` decision to a Solana transaction.
+ * Fails closed by throwing when `decision` is `HOLD_OOD_FEE_CAP` or `BACKOFF` (never force-sends).
+ */
+export function applyAdaptivePriorityFee(
+  transaction: Transaction,
+  decision: FeeEnvelopeDecision,
+  computeUnitLimit?: number,
+): Transaction {
+  if (!decision.allowSend || decision.decision !== 'SEND') {
+    throw new Error(
+      `${decision.decision}: envio bloqueado pela política de congestionamento OOD. ${decision.reason}`,
+    );
+  }
+  if (
+    !Number.isFinite(decision.recommendedMicroLamportsPerCu) ||
+    decision.recommendedMicroLamportsPerCu < 0 ||
+    decision.recommendedMicroLamportsPerCu > decision.maxMicroLamportsPerCu
+  ) {
+    throw new Error(
+      `HOLD_OOD_FEE_CAP: taxa recomendada (${decision.recommendedMicroLamportsPerCu}) excede o teto seguro (${decision.maxMicroLamportsPerCu}).`,
+    );
+  }
+
+  const budgetIxs: TransactionInstruction[] = [];
+  if (computeUnitLimit !== undefined) {
+    if (!Number.isInteger(computeUnitLimit) || computeUnitLimit <= 0) {
+      throw new Error('computeUnitLimit deve ser um inteiro positivo.');
+    }
+    const limitData = new Uint8Array(5);
+    limitData[0] = 2; // ComputeBudgetInstruction::SetComputeUnitLimit
+    new DataView(limitData.buffer).setUint32(1, computeUnitLimit, true);
+    budgetIxs.push(
+      new TransactionInstruction({
+        programId: ComputeBudgetProgram.programId,
+        keys: [],
+        data: Buffer.from(limitData),
+      }),
+    );
+  }
+  if (decision.recommendedMicroLamportsPerCu > 0) {
+    const priceData = new Uint8Array(9);
+    priceData[0] = 3; // ComputeBudgetInstruction::SetComputeUnitPrice
+    new DataView(priceData.buffer).setBigUint64(
+      1,
+      BigInt(Math.trunc(decision.recommendedMicroLamportsPerCu)),
+      true,
+    );
+    budgetIxs.push(
+      new TransactionInstruction({
+        programId: ComputeBudgetProgram.programId,
+        keys: [],
+        data: Buffer.from(priceData),
+      }),
+    );
+  }
+
+  const nextTx = new Transaction({
+    feePayer: transaction.feePayer,
+    recentBlockhash: transaction.recentBlockhash,
+  });
+  nextTx.add(...budgetIxs, ...transaction.instructions);
+  assertSolanaTxPacketSize(nextTx, {
+    context: 'adaptivePriorityFee',
+    fallbackFeePayer: transaction.feePayer,
+  });
+  return nextTx;
+}
+
 export type SolanaErrorCategory =
   | 'ood_congestion'
   | 'rate_limited'
@@ -1636,6 +1997,20 @@ export interface ClassifiedSolanaError {
 export function classifySolanaError(error: unknown): ClassifiedSolanaError {
   const raw = error instanceof Error ? error.message : String(error ?? 'Erro desconhecido');
   const lower = raw.toLowerCase();
+
+  if (
+    lower.includes('hold_ood_fee_cap') ||
+    lower.includes('teto seguro') ||
+    lower.includes('congestionamento ood')
+  ) {
+    return {
+      category: 'ood_congestion',
+      message:
+        'HOLD_OOD_FEE_CAP: pico de taxa acima do teto seguro na Solana. Envio pausado automaticamente sem envio forçado até a normalização do congestionamento.',
+      rawMessage: raw,
+      recoveryAction: 'hold_ood_fee_cap',
+    };
+  }
 
   if (
     lower.includes('user rejected') ||
