@@ -37,6 +37,9 @@ export const MAX_METADATA_URI_BYTES = 512;
 export const MAX_WORK_METADATA_URI_BYTES = 200;
 export const MAX_SPL_MEMO_BYTES = 800;
 export const SOLANA_TX_PACKET_LIMIT_BYTES = 1232;
+export const MAX_SOLANA_PACKET_BYTES = SOLANA_TX_PACKET_LIMIT_BYTES;
+export const REPLICATION_ANCHOR_RECEIPT_DOMAIN = 'ARKHE-REP-V1' as const;
+export const REPLICATION_ANCHOR_RECEIPT_BYTE_LEN = 118;
 export const MAX_MMR_PROOF_DEPTH = 32;
 export const MAX_MMR_PEAKS = 32;
 export const MAX_VERIFY_MMR_SINGLE_TX_HASHES = 30;
@@ -130,6 +133,59 @@ export interface MmrInclusionProofArgs {
   siblings: Uint8Array[];
   leftPeaks: Uint8Array[];
   rightPeaks: Uint8Array[];
+}
+
+export interface ReplicationAnchorReceipt {
+  /** Hash BLAKE3/SHA-256 de 32 bytes do manifesto de replicação. */
+  manifestHash: Uint8Array;
+  /** Raiz de 32 bytes do conjunto independente de replicadores. */
+  replicatorSetRoot: Uint8Array;
+  /** Hash de 32 bytes do veredito auditável de replicação. */
+  verdictHash: Uint8Array;
+  /** Época de replicação (u64 sem sinal). */
+  epoch: bigint;
+  /** Contagem de quórum de replicadores independentes (u16 sem sinal). */
+  quorumCount: number;
+}
+
+export interface ReplicationAnchorEnvelope {
+  receipt: ReplicationAnchorReceipt;
+  encodedReceipt: Uint8Array;
+  transaction: Transaction;
+  serializedBytes: number;
+  maxPacketBytes: number;
+  manifestHashHex: string;
+  replicatorSetRootHex: string;
+  verdictHashHex: string;
+}
+
+export interface BuildReplicationAnchorTransactionParams {
+  authority: PublicKey;
+  receipt: ReplicationAnchorReceipt;
+  programId?: PublicKey;
+  recentBlockhash?: string;
+  additionalInstructions?: TransactionInstruction[];
+}
+
+export interface ReplicationAnchorSerializer {
+  encodeReplicationAnchorReceipt(receipt: ReplicationAnchorReceipt): Uint8Array;
+  buildReplicationAnchorTransaction(
+    params: BuildReplicationAnchorTransactionParams,
+  ): ReplicationAnchorEnvelope;
+}
+
+export class ReplicationEnvelopeExceededError extends Error {
+  readonly serializedBytes: number;
+  readonly maxPacketBytes: number;
+
+  constructor(serializedBytes: number, maxPacketBytes: number = MAX_SOLANA_PACKET_BYTES) {
+    super(
+      `A transação de ancoragem de replicação serializada tem ${serializedBytes} bytes e excede o limite de pacote Solana de ${maxPacketBytes} bytes.`,
+    );
+    this.name = 'ReplicationEnvelopeExceededError';
+    this.serializedBytes = serializedBytes;
+    this.maxPacketBytes = maxPacketBytes;
+  }
 }
 
 export type AnchorInstructionName =
