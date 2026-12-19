@@ -230,55 +230,49 @@ describe('WorkRegistrationC2Pa BLAKE3 consumer seam', () => {
   });
 
   it('surfaces file.arrayBuffer() read errors in hashError and resets file input value to allow re-selection', async () => {
-    const { container } = render(<WorkRegistrationC2Pa />);
-    const fileInput = container.querySelector<HTMLInputElement>('#c2pa-file-upload');
+    render(<WorkRegistrationC2Pa />);
+
+    const fileInput = document.getElementById('c2pa-file-upload') as HTMLInputElement;
     expect(fileInput).toBeTruthy();
 
-    const failingFile = new File(['conteudo'], 'falha.bin', { type: 'application/octet-stream' });
-    Object.defineProperty(failingFile, 'arrayBuffer', {
-      value: vi.fn().mockRejectedValue(new Error('Falha de leitura simulada no disco')),
-    });
-
-    let currentValue = 'C:\\fakepath\\falha.bin';
-    Object.defineProperty(fileInput!, 'value', {
-      configurable: true,
-      get: () => currentValue,
-      set: (next: string) => {
-        currentValue = next;
-      },
-    });
-    Object.defineProperty(fileInput!, 'files', {
-      configurable: true,
-      value: [failingFile],
-    });
-
-    const changeEvent = new Event('change', { bubbles: true });
-    fileInput!.dispatchEvent(changeEvent);
-
-    await waitFor(() => {
-      expect(screen.getByRole('alert').textContent).toContain('Falha de leitura simulada no disco');
-    });
-    expect(currentValue).toBe('');
-
-    // Successful read also resets input.value so the same file can be selected again after edits
-    const validFile = new File(['conteudo-valido'], 'obra.bin', {
+    // 1. Failing file read -> reports error in role="alert" and resets input.value
+    const brokenFile = new File(['conteudo'], 'corrompido.bin', {
       type: 'application/octet-stream',
     });
-    Object.defineProperty(validFile, 'arrayBuffer', {
-      value: vi.fn().mockResolvedValue(new TextEncoder().encode('conteudo-valido').buffer),
-    });
-    currentValue = 'C:\\fakepath\\obra.bin';
-    Object.defineProperty(fileInput!, 'files', {
-      configurable: true,
-      value: [validFile],
+    Object.defineProperty(brokenFile, 'arrayBuffer', {
+      value: vi.fn().mockRejectedValue(new Error('Falha de leitura de disco')),
     });
 
-    fileInput!.dispatchEvent(new Event('change', { bubbles: true }));
+    let currentValue = 'C:\\fakepath\\corrompido.bin';
+    Object.defineProperty(fileInput, 'value', {
+      configurable: true,
+      get: () => currentValue,
+      set: (v: string) => {
+        currentValue = v;
+      },
+    });
+
+    fireEvent.change(fileInput, { target: { files: [brokenFile] } });
 
     await waitFor(() => {
+      expect(screen.getByRole('alert').textContent).toContain('Falha de leitura de disco');
+    });
+    expect(fileInput.value).toBe('');
+
+    // 2. Successful file read -> hashes file and resets input.value
+    const validFile = new File(['abc'], 'obra.txt', { type: 'text/plain' });
+    Object.defineProperty(validFile, 'arrayBuffer', {
+      value: vi.fn().mockResolvedValue(new TextEncoder().encode('abc').buffer),
+    });
+    currentValue = 'C:\\fakepath\\obra.txt';
+
+    fireEvent.change(fileInput, { target: { files: [validFile] } });
+
+    await waitFor(() => {
+      expect(screen.getByText(/Selecionado: obra\.txt/i)).toBeTruthy();
       expect(screen.getByText(/BLAKE3 calculado/i)).toBeTruthy();
     });
-    expect(currentValue).toBe('');
+    expect(fileInput.value).toBe('');
   });
 
   it('hashes dropped file via FileDropzone without browser navigation', async () => {

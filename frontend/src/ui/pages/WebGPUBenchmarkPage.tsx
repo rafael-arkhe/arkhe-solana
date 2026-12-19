@@ -2,12 +2,12 @@ import { AlertTriangle, ArrowLeft, CheckCircle2, Cpu, Loader2 } from 'lucide-rea
 import { useEffect, useState } from 'react';
 import { StatusBanner } from '../../components/StatusBanner';
 import { WorkspaceLink } from '../../components/WorkspaceLink';
-import { type BackendType, detectBackend } from '../../gpu/backend';
+import { type BackendStatus, detectBackend } from '../../gpu/backend';
 import { disposeWebGPUHasher } from '../../gpu/hash';
 import HashBenchmarkUI from '../components/HashBenchmarkUI';
 
 export default function WebGPUBenchmarkPage() {
-  const [backend, setBackend] = useState<'detecting' | BackendType>('detecting');
+  const [backend, setBackend] = useState<BackendStatus>('detecting');
 
   useEffect(() => {
     let isMounted = true;

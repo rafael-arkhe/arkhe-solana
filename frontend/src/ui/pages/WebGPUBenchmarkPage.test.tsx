@@ -8,9 +8,13 @@ import WebGPUBenchmarkPage from './WebGPUBenchmarkPage';
 
 const mockDetectBackend = vi.fn<() => Promise<BackendType>>();
 
-vi.mock('../../gpu/backend', () => ({
-  detectBackend: () => mockDetectBackend(),
-}));
+vi.mock('../../gpu/backend', async () => {
+  const actual = await vi.importActual<typeof import('../../gpu/backend')>('../../gpu/backend');
+  return {
+    ...actual,
+    detectBackend: () => mockDetectBackend(),
+  };
+});
 
 vi.mock('../../gpu/hash', () => ({
   disposeWebGPUHasher: vi.fn(),
@@ -22,7 +26,7 @@ vi.mock('../components/HashBenchmarkUI', () => ({
 
 vi.mock('../../solana/SolanaWorkspaceContext', () => ({
   useSolanaWorkspace: () => ({
-    mode: 'demo' as const,
+    mode: 'live' as const,
   }),
 }));
 
@@ -64,10 +68,17 @@ describe('WebGPUBenchmarkPage backend detection states', () => {
       expect(statusBanner.textContent).toContain('WebGPU totalmente suportado neste dispositivo.');
     });
     expect(statusBanner.textContent).not.toContain('Detectando...');
+    expect(statusBanner.textContent).not.toContain('WebGPU indisponível');
   });
 
-  it('renders the WASM fallback message only after detectBackend() resolves to wasm', async () => {
-    mockDetectBackend.mockResolvedValue('wasm');
+  it('renders the accurate WASM fallback warning only after detectBackend() resolves to wasm', async () => {
+    let resolveBackend!: (value: BackendType) => void;
+    mockDetectBackend.mockImplementation(
+      () =>
+        new Promise<BackendType>((resolve) => {
+          resolveBackend = resolve;
+        }),
+    );
 
     render(
       <MemoryRouter>
@@ -75,9 +86,13 @@ describe('WebGPUBenchmarkPage backend detection states', () => {
       </MemoryRouter>,
     );
 
+    expect(screen.queryByText(/WebGPU indisponível/i)).toBeNull();
+
+    resolveBackend('wasm');
+
     await waitFor(() => {
       expect(screen.getByTestId('webgpu-accelerator-status').textContent).toContain(
-        'Utilizando fallback via WebAssembly (blake3-wasm-rs).',
+        'WebGPU indisponível neste ambiente. Utilizando fallback via WebAssembly (blake3-wasm-rs).',
       );
     });
   });

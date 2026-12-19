@@ -360,6 +360,9 @@ describe('RoyaltiesSolanaBlinks guided 3-step settlement stepper', () => {
       render(<RoyaltiesSolanaBlinks />);
 
       await user.click(screen.getByRole('button', { name: 'Sinfonia Criptográfica #014' }));
+      expect((screen.getByLabelText(/Identificador da Obra/i) as HTMLInputElement).value).toBe(
+        RECORD_HASH,
+      );
       expect((screen.getByLabelText(/Destinatário do Royalty/i) as HTMLInputElement).value).toBe(
         RECIPIENT_KEY,
       );
@@ -376,7 +379,40 @@ describe('RoyaltiesSolanaBlinks guided 3-step settlement stepper', () => {
     }
   });
 
-  it('invalidates the settlement success banner when Step 1 or Step 2 inputs change after submission', async () => {
+  it('clears lastSig when navigating back from Step 3 or editing Step 1 inputs in Demo mode', async () => {
+    mockWorkspaceState.mode = 'demo';
+    mockSettleDemoRoyalty.mockReturnValue({ signature: 'demo-royalty-sig-1' });
+
+    const user = userEvent.setup();
+    render(<RoyaltiesSolanaBlinks />);
+
+    // Complete a Demo settlement on Step 3 so the green confirmation banner is visible
+    await user.click(screen.getByRole('button', { name: 'Sinfonia Criptográfica #014' }));
+    await user.click(screen.getByRole('button', { name: 'Continuar para Voucher' }));
+    await user.click(screen.getByRole('button', { name: 'Continuar para Revisão' }));
+    await user.click(screen.getByRole('button', { name: 'Simular Liquidação Local (Demo)' }));
+    expect(screen.getByText('demo-royalty-sig-1')).toBeTruthy();
+
+    // Navigate back from Step 3 -> Step 2 -> Step 3: stale banner must be cleared
+    await user.click(screen.getByRole('button', { name: 'Voltar' }));
+    await user.click(screen.getByRole('button', { name: 'Continuar para Revisão' }));
+    expect(screen.queryByText('demo-royalty-sig-1')).toBeNull();
+
+    // Submit again, then jump to Step 1, edit amountSol, and return to Step 3
+    mockSettleDemoRoyalty.mockReturnValue({ signature: 'demo-royalty-sig-2' });
+    await user.click(screen.getByRole('button', { name: 'Simular Liquidação Local (Demo)' }));
+    expect(screen.getByText('demo-royalty-sig-2')).toBeTruthy();
+
+    await user.click(screen.getByRole('button', { name: /1\. Obra e Valor/i }));
+    const amountInput = screen.getByLabelText('Valor (SOL)');
+    await user.clear(amountInput);
+    await user.type(amountInput, '0.15');
+    await user.click(screen.getByRole('button', { name: 'Continuar para Voucher' }));
+    await user.click(screen.getByRole('button', { name: 'Continuar para Revisão' }));
+    expect(screen.queryByText('demo-royalty-sig-2')).toBeNull();
+  });
+
+  it('invalidates the settlement success banner when Step 1 or Step 2 inputs change after Live submission', async () => {
     mockExecuteAnchorTransaction.mockImplementation(
       async (opts: { onConfirmed?: (sig: string) => void }) => {
         opts.onConfirmed?.('settled-sig-123456');

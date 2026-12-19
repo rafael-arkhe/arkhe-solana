@@ -156,6 +156,7 @@ export function useRoyaltySettlementFlow(initialStep: SettlementStep = 1) {
 
   const applyVoucherJson = (rawJson: string, sourceFileName?: string) => {
     setFormError(null);
+    setLastSig(null);
     const parsed = parseSettlementVoucherJson(rawJson);
     if (!parsed.ok) {
       setVoucherParseError(parsed.error);
@@ -175,6 +176,7 @@ export function useRoyaltySettlementFlow(initialStep: SettlementStep = 1) {
     setRecordHashInput(work.recordHashHex);
     setRecipientInput(work.authority);
     setFormError(null);
+    setLastSig(null);
   };
 
   const handleAdvanceToStep2 = () => {
@@ -201,6 +203,7 @@ export function useRoyaltySettlementFlow(initialStep: SettlementStep = 1) {
     setFormError(null);
     if (targetStep === currentStep) return;
     if (targetStep < currentStep) {
+      setLastSig(null);
       setCurrentStep(targetStep);
       return;
     }
@@ -426,11 +429,20 @@ export function useRoyaltySettlementFlow(initialStep: SettlementStep = 1) {
     currentStep,
     setCurrentStep,
     recordHashInput,
-    setRecordHashInput,
+    setRecordHashInput: (val: string) => {
+      setRecordHashInput(val);
+      setLastSig(null);
+    },
     recipientInput,
-    setRecipientInput,
+    setRecipientInput: (val: string) => {
+      setRecipientInput(val);
+      setLastSig(null);
+    },
     amountSol,
-    setAmountSol,
+    setAmountSol: (val: string) => {
+      setAmountSol(val);
+      setLastSig(null);
+    },
     formattedSol,
     lamportsPreview,
     selectedWorkTitle: selectedWorkRecord?.title ?? null,
@@ -445,6 +457,7 @@ export function useRoyaltySettlementFlow(initialStep: SettlementStep = 1) {
     setFormError,
     isSubmitting,
     lastSig,
+    setLastSig,
     applyVoucherJson,
     handleSelectWork,
     handleAdvanceToStep2,
@@ -454,18 +467,22 @@ export function useRoyaltySettlementFlow(initialStep: SettlementStep = 1) {
     handleAuthorityChange: (val: string) => {
       setAuthorityTouched(true);
       setVoucherParseError(null);
+      setLastSig(null);
       setVoucherAuthorityInput(val);
     },
     handleSettlementIdChange: (val: string) => {
       setVoucherParseError(null);
+      setLastSig(null);
       setSettlementIdInput(val);
     },
     handleExpirySlotChange: (val: string) => {
       setVoucherParseError(null);
+      setLastSig(null);
       setExpirySlotInput(val);
     },
     handleSignatureChange: (val: string) => {
       setVoucherParseError(null);
+      setLastSig(null);
       setVoucherSignatureInput(val);
     },
   };
