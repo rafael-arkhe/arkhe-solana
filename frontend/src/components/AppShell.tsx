@@ -356,7 +356,7 @@ export function AppShell({ defaultMobileNavOpen = false }: AppShellProps = {}) {
           {/* Center: Mode Switcher */}
           <fieldset
             aria-label="Modo de operação"
-            className="inline-flex items-center gap-1 p-1 rounded-full bg-surface-container-low border border-outline-variant order-3 sm:order-none"
+            className="inline-flex flex-wrap items-center gap-1 p-1 max-w-full rounded-full bg-surface-container-low border border-outline-variant order-3 sm:order-none"
           >
             <button
               type="button"
@@ -399,7 +399,7 @@ export function AppShell({ defaultMobileNavOpen = false }: AppShellProps = {}) {
           </fieldset>
 
           {/* Right: Network Dropdown, Balance Pill, Single WalletMultiButton & Mobile Toggle */}
-          <div className="flex items-center gap-2 shrink-0 order-2 sm:order-none">
+          <div className="flex flex-wrap sm:flex-nowrap items-center gap-2 min-w-0 max-w-full sm:shrink-0 order-2 sm:order-none">
             {/* Network Selector with live Slot & Latency (disabled in Demo mode) */}
             <ShellListbox
               value={network}

@@ -301,7 +301,7 @@ function DevnetOnboardingModalContent({
         aria-describedby="devnet-onboarding-desc"
         tabIndex={-1}
         data-testid="devnet-onboarding-modal"
-        className="relative z-10 w-full max-w-2xl rounded-2xl bg-surface-container-low border border-outline-variant shadow-2xl overflow-hidden focus:outline-none"
+        className="relative z-10 w-full max-w-2xl max-h-[calc(100vh-2rem)] flex flex-col rounded-2xl bg-surface-container-low border border-outline-variant shadow-2xl overflow-hidden focus:outline-none"
       >
         {/* Modal Header */}
         <div className="px-6 py-4 border-b border-outline-variant flex items-start justify-between gap-4">
@@ -352,7 +352,7 @@ function DevnetOnboardingModalContent({
         </nav>
 
         {/* Step Content */}
-        <div className="p-6 space-y-5 max-h-[70vh] overflow-y-auto">
+        <div className="p-4 sm:p-6 space-y-5 flex-1 min-h-0 overflow-y-auto">
           {step === 1 && (
             <section aria-label="Passo 1: Conexão RPC" className="space-y-4">
               <div className="flex flex-wrap items-center justify-between gap-2">
@@ -477,7 +477,7 @@ function DevnetOnboardingModalContent({
           {step === 2 && (
             <section aria-label="Passo 2: Status da carteira" className="space-y-4">
               <div className="p-4 rounded-xl bg-surface-container border border-outline-variant space-y-3">
-                <div className="flex items-center justify-between gap-3">
+                <div className="flex flex-wrap items-center justify-between gap-3">
                   <div className="flex items-center gap-2.5">
                     <Wallet className="w-5 h-5 text-primary" aria-hidden="true" />
                     <div>
@@ -638,7 +638,7 @@ function DevnetOnboardingModalContent({
         </div>
 
         {/* Footer Controls */}
-        <div className="px-6 py-4 bg-surface-container border-t border-outline-variant flex items-center justify-between gap-3">
+        <div className="px-4 sm:px-6 py-4 bg-surface-container border-t border-outline-variant flex flex-wrap items-center justify-between gap-3">
           <div>
             {step > 1 && (
               <button
