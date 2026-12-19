@@ -6,15 +6,28 @@ import { useState } from 'react';
 import { MemoryRouter, Route, Routes, useNavigate } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { AppRoutes, RouteLoadingFallback } from '../App';
-import { getNetworkOptions, type SolanaNetworkId } from '../solana/config';
-import type { WorkspaceMode } from '../solana/SolanaWorkspaceContext';
+import {
+  getNetworkOptions,
+  SOLANA_CUSTOM_RPC_STORAGE_KEY,
+  SOLANA_FAUCET_URL,
+  SOLANA_NETWORK_STORAGE_KEY,
+  type SolanaNetworkId,
+  validateCustomRpcUrl,
+} from '../solana/config';
+import type { AirdropStatus, WorkspaceMode } from '../solana/SolanaWorkspaceContext';
 import { AppShell } from './AppShell';
 
 const mockSetNetwork = vi.fn();
 const mockSetMode = vi.fn();
 const mockResetDemoWorkspace = vi.fn();
+const mockSetCustomRpcUrl = vi.fn();
+const mockRequestDevnetAirdrop = vi.fn();
 let currentNetwork: SolanaNetworkId = 'devnet';
 let currentMode: WorkspaceMode = 'live';
+let currentCustomRpcUrl = '';
+let currentBalanceSol: number | null = 1.234;
+let currentAirdropStatus: AirdropStatus = { state: 'idle', message: null, signature: null };
+let currentCustomRpcEditorOpen = false;
 
 vi.mock('@solana/wallet-adapter-react', () => ({
   useConnection: () => ({
@@ -36,7 +49,7 @@ vi.mock('@solana/wallet-adapter-react-ui', () => ({
 
 vi.mock('../solana/SolanaWorkspaceContext', () => ({
   useSolanaWorkspace: () => {
-    const options = getNetworkOptions();
+    const options = getNetworkOptions(currentCustomRpcUrl);
     return {
       mode: currentMode,
       setMode: (next: WorkspaceMode) => {
@@ -48,7 +61,29 @@ vi.mock('../solana/SolanaWorkspaceContext', () => ({
       networkOption: options[currentNetwork],
       setNetwork: (next: SolanaNetworkId) => {
         currentNetwork = next;
+        window.localStorage.setItem(SOLANA_NETWORK_STORAGE_KEY, next);
         mockSetNetwork(next);
+      },
+      customRpcUrl: currentCustomRpcUrl,
+      setCustomRpcUrl: (url: string) => {
+        const result = validateCustomRpcUrl(url);
+        if (result.valid && result.normalizedUrl) {
+          currentCustomRpcUrl = result.normalizedUrl;
+          currentNetwork = 'custom';
+          window.localStorage.setItem(SOLANA_CUSTOM_RPC_STORAGE_KEY, result.normalizedUrl);
+          window.localStorage.setItem(SOLANA_NETWORK_STORAGE_KEY, 'custom');
+        }
+        mockSetCustomRpcUrl(url, result);
+        return result;
+      },
+      isCustomRpcEditorOpen: currentMode === 'demo' ? false : currentCustomRpcEditorOpen,
+      openCustomRpcEditor: () => {
+        currentCustomRpcEditorOpen = true;
+        mockSetNetwork('__open_custom_rpc__');
+      },
+      closeCustomRpcEditor: () => {
+        currentCustomRpcEditorOpen = false;
+        mockSetNetwork('__close_custom_rpc__');
       },
       telemetry: {
         slot: 312_450_000,
@@ -58,7 +93,12 @@ vi.mock('../solana/SolanaWorkspaceContext', () => ({
         error: null,
       },
       refreshTelemetry: vi.fn(),
-      balanceSol: 1.234,
+      balanceSol: currentMode === 'demo' ? null : currentBalanceSol,
+      airdropStatus:
+        currentMode === 'demo'
+          ? { state: 'idle' as const, message: null, signature: null }
+          : currentAirdropStatus,
+      requestDevnetAirdrop: mockRequestDevnetAirdrop,
       programId: '85bCURXZaXqGuFG6iwAUVnjexm5FwNZwUj9odzUAJwaY',
       works: [],
       isLoadingWorks: false,
@@ -92,9 +132,10 @@ function RouteProbe() {
 
 function StatefulAppShellHarness({ initialEntries = ['/creator'] }: { initialEntries?: string[] }) {
   const [, setTick] = useState(0);
-  mockSetNetwork.mockImplementation(() => {
-    setTick((n) => n + 1);
-  });
+  const bump = () => setTick((n) => n + 1);
+  mockSetNetwork.mockImplementation(bump);
+  mockSetMode.mockImplementation(bump);
+  mockSetCustomRpcUrl.mockImplementation(bump);
 
   return (
     <MemoryRouter initialEntries={initialEntries}>
@@ -110,11 +151,18 @@ function StatefulAppShellHarness({ initialEntries = ['/creator'] }: { initialEnt
 
 describe('AppShell accessibility', () => {
   beforeEach(() => {
+    window.localStorage.clear();
     currentNetwork = 'devnet';
     currentMode = 'live';
+    currentCustomRpcUrl = '';
+    currentBalanceSol = 1.234;
+    currentAirdropStatus = { state: 'idle', message: null, signature: null };
+    currentCustomRpcEditorOpen = false;
     mockSetNetwork.mockReset();
     mockSetMode.mockReset();
     mockResetDemoWorkspace.mockReset();
+    mockSetCustomRpcUrl.mockReset();
+    mockRequestDevnetAirdrop.mockReset();
     if (typeof globalThis.ResizeObserver === 'undefined') {
       globalThis.ResizeObserver = class ResizeObserver {
         observe() {}
@@ -163,14 +211,15 @@ describe('AppShell accessibility', () => {
     expect(trigger.getAttribute('aria-controls')).toBe(listbox.getAttribute('id'));
 
     const options = screen.getAllByRole('option');
-    expect(options).toHaveLength(2);
+    expect(options).toHaveLength(3);
     expect(options[0].getAttribute('aria-selected')).toBe('true');
     expect(options[1].getAttribute('aria-selected')).toBe('false');
+    expect(options[2].getAttribute('aria-selected')).toBe('false');
 
     // Navigate with ArrowDown / End / Home
     await user.keyboard('{End}');
     await waitFor(() => {
-      expect(listbox.getAttribute('aria-activedescendant')).toBe(options[1].getAttribute('id'));
+      expect(listbox.getAttribute('aria-activedescendant')).toBe(options[2].getAttribute('id'));
     });
 
     await user.keyboard('{Home}');
@@ -330,6 +379,65 @@ describe('AppShell accessibility', () => {
       globalThis.ResizeObserver = originalResizeObserver;
       document.documentElement.style.removeProperty('--arkhe-header-height');
     }
+  });
+
+  it('persists a validated custom RPC URL and renders Devnet airdrop recovery for 0.000 SOL wallets', async () => {
+    currentBalanceSol = 0;
+    const user = userEvent.setup();
+    render(<StatefulAppShellHarness />);
+
+    // Connected 0.000 SOL wallet displays balance pill, Solicitar 1 SOL button, and Faucet fallback
+    const balancePill = screen.getByTestId('sol-balance-pill');
+    expect(balancePill.textContent).toContain('0.000 SOL');
+    const airdropBtn = screen.getByRole('button', { name: 'Solicitar 1 SOL' });
+    const faucetLink = screen.getByTestId('solana-faucet-link');
+    expect(faucetLink.getAttribute('href')).toBe(SOLANA_FAUCET_URL);
+
+    await user.click(airdropBtn);
+    expect(mockRequestDevnetAirdrop).toHaveBeenCalledTimes(1);
+
+    // Open network selector and choose RPC Personalizado
+    const trigger = screen.getByRole('button', { name: /Solana Devnet/i });
+    await user.click(trigger);
+    const customOption = await screen.findByRole('option', { name: 'RPC Personalizado' });
+    await user.click(customOption);
+
+    // Inline URL form opens and rejects insecure schemes / remote HTTP
+    const input = await screen.findByTestId('custom-rpc-url-input');
+    const saveBtn = screen.getByRole('button', { name: 'Salvar RPC' });
+
+    await user.clear(input);
+    await user.type(input, 'javascript:alert(1)');
+    await user.click(saveBtn);
+    expect(screen.getByRole('alert').textContent).toContain('Esquema de URL não suportado');
+    expect(window.localStorage.getItem(SOLANA_CUSTOM_RPC_STORAGE_KEY)).toBeNull();
+
+    await user.clear(input);
+    await user.type(input, 'http://rpc-remoto.example.com');
+    await user.click(saveBtn);
+    expect(screen.getByRole('alert').textContent).toContain('URLs HTTP remotas não são permitidas');
+    expect(window.localStorage.getItem(SOLANA_CUSTOM_RPC_STORAGE_KEY)).toBeNull();
+
+    // Valid HTTPS URL is persisted to localStorage and activates RPC Personalizado
+    await user.clear(input);
+    await user.type(input, 'https://devnet-custom.arkhe.example');
+    await user.click(saveBtn);
+
+    expect(window.localStorage.getItem(SOLANA_CUSTOM_RPC_STORAGE_KEY)).toBe(
+      'https://devnet-custom.arkhe.example',
+    );
+    expect(window.localStorage.getItem(SOLANA_NETWORK_STORAGE_KEY)).toBe('custom');
+    expect(screen.queryByTestId('custom-rpc-form')).toBeNull();
+    expect(trigger.textContent).toContain('RPC Personalizado');
+    expect(screen.getByTestId('edit-custom-rpc-btn')).toBeTruthy();
+
+    // Switching to Demo Offline hides airdrop controls and keeps network selector disabled
+    await user.click(screen.getByTestId('mode-demo-btn'));
+    expect(screen.queryByTestId('sol-balance-pill')).toBeNull();
+    expect(screen.queryByTestId('request-airdrop-btn')).toBeNull();
+    expect(screen.queryByTestId('custom-rpc-form')).toBeNull();
+    expect(screen.queryByTestId('edit-custom-rpc-btn')).toBeNull();
+    expect((trigger as HTMLButtonElement).disabled).toBe(true);
   });
 
   it('formats telemetry slot with pt-BR thousands separators', () => {

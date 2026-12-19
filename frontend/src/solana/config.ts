@@ -1,6 +1,6 @@
 import { PublicKey } from '@solana/web3.js';
 
-export type SolanaNetworkId = 'devnet' | 'localnet';
+export type SolanaNetworkId = 'devnet' | 'localnet' | 'custom';
 
 export interface NetworkOption {
   id: SolanaNetworkId;
@@ -8,7 +8,18 @@ export interface NetworkOption {
   shortLabel: string;
   endpoint: string;
   explorerClusterParam: string;
+  isCustom?: boolean;
 }
+
+export interface CustomRpcValidationResult {
+  valid: boolean;
+  normalizedUrl?: string;
+  error?: string;
+}
+
+export const SOLANA_FAUCET_URL = 'https://faucet.solana.com/';
+export const SOLANA_NETWORK_STORAGE_KEY = 'arkhe.solana.network';
+export const SOLANA_CUSTOM_RPC_STORAGE_KEY = 'arkhe.solana.customRpcUrl';
 
 const DEFAULT_DEVNET_RPC = 'https://api.devnet.solana.com';
 const DEFAULT_LOCALNET_RPC = 'http://127.0.0.1:8899';
@@ -46,7 +57,59 @@ export function isLiveAnchorIssuerConfigured(): boolean {
   return getAnchorIssuerUrl() !== null;
 }
 
-export function getNetworkOptions(): Record<SolanaNetworkId, NetworkOption> {
+export function validateCustomRpcUrl(rawUrl: string): CustomRpcValidationResult {
+  const trimmed = rawUrl.trim();
+  if (!trimmed) {
+    return {
+      valid: false,
+      error: 'Informe uma URL de RPC válida (https://..., http://127.0.0.1 ou http://localhost).',
+    };
+  }
+
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    return {
+      valid: false,
+      error: 'URL de RPC inválida. Utilize https:// ou http://127.0.0.1 / http://localhost.',
+    };
+  }
+
+  if (parsed.protocol === 'https:') {
+    if (!parsed.hostname) {
+      return {
+        valid: false,
+        error: 'URL HTTPS inválida. Informe um domínio ou endereço de servidor RPC válido.',
+      };
+    }
+    return { valid: true, normalizedUrl: trimmed };
+  }
+
+  if (parsed.protocol === 'http:') {
+    if (parsed.hostname === '127.0.0.1' || parsed.hostname === 'localhost') {
+      return { valid: true, normalizedUrl: trimmed };
+    }
+    return {
+      valid: false,
+      error:
+        'URLs HTTP remotas não são permitidas por segurança. Use https:// ou http://127.0.0.1 / http://localhost.',
+    };
+  }
+
+  return {
+    valid: false,
+    error:
+      'Esquema de URL não suportado. Informe uma URL https:// ou http://127.0.0.1 / http://localhost.',
+  };
+}
+
+export function getNetworkOptions(customRpcUrl?: string): Record<SolanaNetworkId, NetworkOption> {
+  const validation = customRpcUrl ? validateCustomRpcUrl(customRpcUrl) : { valid: false };
+  const resolvedCustom =
+    validation.valid && validation.normalizedUrl
+      ? validation.normalizedUrl
+      : getConfiguredDevnetRpc();
   return {
     devnet: {
       id: 'devnet',
@@ -61,6 +124,14 @@ export function getNetworkOptions(): Record<SolanaNetworkId, NetworkOption> {
       shortLabel: 'Localnet',
       endpoint: DEFAULT_LOCALNET_RPC,
       explorerClusterParam: '?cluster=custom&customUrl=http%3A%2F%2F127.0.0.1%3A8899',
+    },
+    custom: {
+      id: 'custom',
+      label: 'RPC Personalizado',
+      shortLabel: 'RPC Custom',
+      endpoint: resolvedCustom,
+      explorerClusterParam: `?cluster=custom&customUrl=${encodeURIComponent(resolvedCustom)}`,
+      isCustom: true,
     },
   };
 }
@@ -78,8 +149,9 @@ export function getSolanaExplorerUrl(
   kind: 'tx' | 'address',
   value: string,
   network: SolanaNetworkId,
+  customRpcUrl?: string,
 ): string {
-  const options = getNetworkOptions();
+  const options = getNetworkOptions(customRpcUrl);
   const suffix = options[network].explorerClusterParam;
   return `https://explorer.solana.com/${kind}/${value}${suffix}`;
 }

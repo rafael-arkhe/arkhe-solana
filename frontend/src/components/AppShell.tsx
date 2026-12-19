@@ -1,17 +1,45 @@
 import { ThemeToggle } from '@arkhe/ui/shell';
 import { useWallet } from '@solana/wallet-adapter-react';
 import { WalletMultiButton } from '@solana/wallet-adapter-react-ui';
-import { Box, Check, ChevronDown, Menu, Radio, RotateCcw, WifiOff, X } from 'lucide-react';
-import { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  Box,
+  Check,
+  ChevronDown,
+  Droplets,
+  ExternalLink,
+  Loader2,
+  Menu,
+  Radio,
+  RotateCcw,
+  SlidersHorizontal,
+  WifiOff,
+  X,
+} from 'lucide-react';
+import { type FormEvent, useEffect, useMemo, useRef, useState } from 'react';
 import { NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom';
-import { getNetworkOptions, type SolanaNetworkId } from '../solana/config';
+import {
+  getNetworkOptions,
+  SOLANA_FAUCET_URL,
+  type SolanaNetworkId,
+  validateCustomRpcUrl,
+} from '../solana/config';
 import {
   buildUrlWithWorkspaceMode,
   parseExplicitWorkspaceModeFromSearch,
 } from '../solana/demoWorkspace';
-import { useSolanaWorkspace, type WorkspaceMode } from '../solana/SolanaWorkspaceContext';
+import {
+  type AirdropStatus,
+  useSolanaWorkspace,
+  type WorkspaceMode,
+} from '../solana/SolanaWorkspaceContext';
 import { ErrorBoundary } from './ErrorBoundary';
 import { ShellListbox, type ShellListboxOption } from './ShellListbox';
+
+const IDLE_AIRDROP_STATUS: AirdropStatus = {
+  state: 'idle',
+  message: null,
+  signature: null,
+};
 
 interface NavRoute {
   to: string;
@@ -39,17 +67,50 @@ export function AppShell({ defaultMobileNavOpen = false }: AppShellProps = {}) {
     network,
     networkOption,
     setNetwork,
+    customRpcUrl = '',
+    setCustomRpcUrl,
+    isCustomRpcEditorOpen: contextCustomRpcOpen,
+    openCustomRpcEditor: contextOpenCustomRpcEditor,
+    closeCustomRpcEditor: contextCloseCustomRpcEditor,
     telemetry,
     balanceSol,
+    airdropStatus = IDLE_AIRDROP_STATUS,
+    requestDevnetAirdrop,
   } = useSolanaWorkspace();
   const { connected } = useWallet();
   const location = useLocation();
   const navigate = useNavigate();
   const [mobileNavOpen, setMobileNavOpen] = useState(defaultMobileNavOpen);
   const [prevPathname, setPrevPathname] = useState(location.pathname);
+  const [localCustomRpcOpen, setLocalCustomRpcOpen] = useState(false);
+  const [draftCustomRpcUrl, setDraftCustomRpcUrl] = useState(customRpcUrl);
+  const [customRpcError, setCustomRpcError] = useState<string | null>(null);
   const headerRef = useRef<HTMLElement>(null);
   const mainRef = useRef<HTMLElement>(null);
   const mobileToggleRef = useRef<HTMLButtonElement>(null);
+  const customRpcInputRef = useRef<HTMLInputElement>(null);
+
+  const isCustomRpcEditorOpen =
+    contextOpenCustomRpcEditor !== undefined ? Boolean(contextCustomRpcOpen) : localCustomRpcOpen;
+
+  const openCustomRpcForm = () => {
+    setDraftCustomRpcUrl(customRpcUrl);
+    setCustomRpcError(null);
+    if (contextOpenCustomRpcEditor) {
+      contextOpenCustomRpcEditor();
+    } else {
+      setLocalCustomRpcOpen(true);
+    }
+  };
+
+  const closeCustomRpcForm = () => {
+    setCustomRpcError(null);
+    if (contextCloseCustomRpcEditor) {
+      contextCloseCustomRpcEditor();
+    } else {
+      setLocalCustomRpcOpen(false);
+    }
+  };
 
   if (location.pathname !== prevPathname) {
     setPrevPathname(location.pathname);
@@ -59,14 +120,57 @@ export function AppShell({ defaultMobileNavOpen = false }: AppShellProps = {}) {
   }
 
   const networkListboxOptions = useMemo<ShellListboxOption<SolanaNetworkId>[]>(() => {
-    const options = getNetworkOptions();
+    const options = getNetworkOptions(customRpcUrl);
     return (Object.keys(options) as SolanaNetworkId[]).map((id) => ({
       value: id,
       label: options[id].label,
-      description: options[id].endpoint,
+      description:
+        id === 'custom' && !customRpcUrl
+          ? 'Configurar endpoint HTTPS ou localhost'
+          : options[id].endpoint,
     }));
-  }, []);
+  }, [customRpcUrl]);
   const isDemo = mode === 'demo';
+  const showZeroBalanceAirdrop = !isDemo && connected && balanceSol === 0;
+
+  useEffect(() => {
+    setDraftCustomRpcUrl(customRpcUrl);
+  }, [customRpcUrl]);
+
+  useEffect(() => {
+    if (!isDemo && isCustomRpcEditorOpen) {
+      customRpcInputRef.current?.focus();
+    }
+  }, [isDemo, isCustomRpcEditorOpen]);
+
+  const handleSelectNetwork = (next: SolanaNetworkId) => {
+    if (next === 'custom') {
+      openCustomRpcForm();
+      if (customRpcUrl && validateCustomRpcUrl(customRpcUrl).valid) {
+        setNetwork('custom');
+      }
+      return;
+    }
+    setNetwork(next);
+    closeCustomRpcForm();
+  };
+
+  const handleCustomRpcSubmit = (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    const validation = setCustomRpcUrl
+      ? setCustomRpcUrl(draftCustomRpcUrl)
+      : validateCustomRpcUrl(draftCustomRpcUrl);
+    if (!validation.valid) {
+      setCustomRpcError(
+        validation.error ??
+          'URL de RPC inválida. Utilize https:// ou http://127.0.0.1 / http://localhost.',
+      );
+      return;
+    }
+    setCustomRpcError(null);
+    setNetwork('custom');
+    closeCustomRpcForm();
+  };
 
   useEffect(() => {
     const header = headerRef.current;
@@ -262,7 +366,7 @@ export function AppShell({ defaultMobileNavOpen = false }: AppShellProps = {}) {
             {/* Network Selector with live Slot & Latency (disabled in Demo mode) */}
             <ShellListbox
               value={network}
-              onChange={setNetwork}
+              onChange={handleSelectNetwork}
               options={networkListboxOptions}
               ariaLabel="Selecionar rede Solana"
               disabled={isDemo}
@@ -316,13 +420,67 @@ export function AppShell({ defaultMobileNavOpen = false }: AppShellProps = {}) {
               )}
             />
 
-            {/* Connected SOL balance pill (Live mode only) */}
-            {!isDemo && connected && balanceSol !== null && (
-              <div
-                data-testid="sol-balance-pill"
-                className="hidden md:flex items-center px-2.5 h-9 rounded-lg bg-surface-container-low border border-outline-variant font-code-sm text-xs tabular-nums text-secondary"
+            {/* Quick edit trigger when Custom RPC is active in live mode */}
+            {!isDemo && network === 'custom' && (
+              <button
+                type="button"
+                data-testid="edit-custom-rpc-btn"
+                onClick={() => (isCustomRpcEditorOpen ? closeCustomRpcForm() : openCustomRpcForm())}
+                aria-label="Editar URL do RPC Personalizado"
+                title="Editar URL do RPC Personalizado"
+                className="inline-flex items-center gap-1 px-2.5 h-9 rounded-lg bg-surface-container-low border border-outline-variant hover:border-outline text-on-surface-variant hover:text-on-surface text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-tertiary"
               >
-                {balanceSol.toFixed(3)} SOL
+                <SlidersHorizontal className="w-3.5 h-3.5 text-tertiary" aria-hidden="true" />
+                <span className="hidden lg:inline">Editar RPC</span>
+              </button>
+            )}
+
+            {/* Connected SOL balance pill & zero-balance Devnet airdrop recovery (Live mode only) */}
+            {!isDemo && connected && balanceSol !== null && (
+              <div className="flex items-center gap-1.5">
+                <div
+                  data-testid="sol-balance-pill"
+                  className={`flex items-center px-2.5 h-9 rounded-lg bg-surface-container-low border font-code-sm text-xs tabular-nums ${
+                    balanceSol === 0
+                      ? 'border-solana-warning-border text-solana-warning'
+                      : 'border-outline-variant text-secondary'
+                  }`}
+                >
+                  {balanceSol.toFixed(3)} SOL
+                </div>
+                {showZeroBalanceAirdrop && (
+                  <>
+                    <button
+                      type="button"
+                      data-testid="request-airdrop-btn"
+                      disabled={airdropStatus.state === 'requesting'}
+                      onClick={() => void requestDevnetAirdrop?.()}
+                      className="inline-flex items-center gap-1.5 px-2.5 h-9 rounded-lg bg-[#7c3aed] hover:bg-[#6d28d9] disabled:opacity-60 disabled:cursor-not-allowed text-white text-xs font-medium transition-colors whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-tertiary"
+                    >
+                      {airdropStatus.state === 'requesting' ? (
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />
+                      ) : (
+                        <Droplets className="w-3.5 h-3.5" aria-hidden="true" />
+                      )}
+                      <span>
+                        {airdropStatus.state === 'requesting'
+                          ? 'Solicitando...'
+                          : 'Solicitar 1 SOL'}
+                      </span>
+                    </button>
+                    <a
+                      href={SOLANA_FAUCET_URL}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      data-testid="solana-faucet-link"
+                      aria-label="Abrir Solana Faucet em nova aba"
+                      className="inline-flex items-center gap-1 px-2.5 h-9 rounded-lg bg-surface-container-low border border-outline-variant hover:border-outline text-tertiary text-xs font-medium transition-colors whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-tertiary"
+                    >
+                      <span>Faucet</span>
+                      <ExternalLink className="w-3 h-3" aria-hidden="true" />
+                    </a>
+                  </>
+                )}
               </div>
             )}
 
@@ -377,6 +535,111 @@ export function AppShell({ defaultMobileNavOpen = false }: AppShellProps = {}) {
             </NavLink>
           ))}
         </nav>
+      )}
+
+      {/* Inline Custom RPC URL Configuration Bar (Live mode only) */}
+      {!isDemo && isCustomRpcEditorOpen && (
+        <div
+          data-testid="custom-rpc-panel"
+          className="bg-surface-container border-b border-outline-variant text-on-surface"
+        >
+          <form
+            data-testid="custom-rpc-form"
+            onSubmit={handleCustomRpcSubmit}
+            onKeyDown={(event) => {
+              if (event.key === 'Escape') {
+                event.preventDefault();
+                closeCustomRpcForm();
+              }
+            }}
+            className="max-w-[1440px] mx-auto px-4 sm:px-6 py-3 flex flex-col gap-2"
+            noValidate
+          >
+            <div className="flex flex-wrap items-center gap-2.5">
+              <label
+                htmlFor="custom-rpc-url-input"
+                className="text-xs font-medium text-on-surface whitespace-nowrap"
+              >
+                URL do RPC Personalizado
+              </label>
+              <input
+                ref={customRpcInputRef}
+                id="custom-rpc-url-input"
+                data-testid="custom-rpc-url-input"
+                type="text"
+                inputMode="url"
+                value={draftCustomRpcUrl}
+                onChange={(event) => {
+                  setDraftCustomRpcUrl(event.target.value);
+                  if (customRpcError) {
+                    setCustomRpcError(null);
+                  }
+                }}
+                placeholder="https://seu-rpc-devnet.exemplo.com ou http://127.0.0.1:8899"
+                aria-invalid={customRpcError ? 'true' : 'false'}
+                aria-describedby={customRpcError ? 'custom-rpc-error' : undefined}
+                className="flex-1 min-w-[220px] px-3 py-1.5 h-9 rounded-lg bg-surface-container-low border border-outline-interactive text-xs font-code-sm text-on-surface placeholder:text-on-surface-variant/70 focus:outline-none focus:ring-2 focus:ring-tertiary"
+              />
+              <div className="flex items-center gap-2">
+                <button
+                  type="submit"
+                  data-testid="save-custom-rpc-btn"
+                  className="px-3.5 py-1.5 h-9 rounded-lg bg-[#7c3aed] hover:bg-[#6d28d9] text-white text-xs font-medium transition-colors whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-tertiary"
+                >
+                  Salvar RPC
+                </button>
+                <button
+                  type="button"
+                  onClick={closeCustomRpcForm}
+                  className="px-3 py-1.5 h-9 rounded-lg bg-surface-container-low border border-outline-variant hover:border-outline text-on-surface-variant hover:text-on-surface text-xs font-medium transition-colors whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-tertiary"
+                >
+                  Cancelar
+                </button>
+              </div>
+            </div>
+            {customRpcError && (
+              <p
+                id="custom-rpc-error"
+                role="alert"
+                data-testid="custom-rpc-error"
+                className="text-xs text-error"
+              >
+                {customRpcError}
+              </p>
+            )}
+          </form>
+        </div>
+      )}
+
+      {/* Airdrop Status / Faucet Fallback Bar (Live mode only) */}
+      {!isDemo && connected && airdropStatus.state !== 'idle' && airdropStatus.message && (
+        <div
+          role="status"
+          aria-live="polite"
+          data-testid="airdrop-status-banner"
+          className={`border-b text-xs ${
+            airdropStatus.state === 'error'
+              ? 'bg-error-container/25 border-error/40 text-error'
+              : airdropStatus.state === 'success'
+                ? 'bg-secondary-container/40 border-secondary-fixed/40 text-on-secondary-container'
+                : 'bg-surface-container border-outline-variant text-on-surface-variant'
+          }`}
+        >
+          <div className="max-w-[1440px] mx-auto px-4 sm:px-6 py-2 flex flex-wrap items-center justify-between gap-2">
+            <span>{airdropStatus.message}</span>
+            {airdropStatus.state === 'error' && (
+              <a
+                href={SOLANA_FAUCET_URL}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center gap-1 font-medium underline hover:opacity-80 whitespace-nowrap"
+              >
+                <span>Abrir Faucet Solana</span>
+                <ExternalLink className="w-3 h-3" aria-hidden="true" />
+              </a>
+            )}
+          </div>
+        </div>
       )}
 
       {/* Slim Contextual Demo Bar */}
