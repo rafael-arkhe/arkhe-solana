@@ -24,8 +24,8 @@ permissions:
 jobs:
   workflow-lint:
     name: Validate GitHub Actions Workflows
-    uses: rafael-arkhe/arkhe/.github/workflows/reusable-workflow-guard.yml@a40e98f0a1f267d228d7b137f801f27837bfebfe
+    uses: rafael-arkhe/arkhe/.github/workflows/reusable-workflow-guard.yml@ae5c14f1c56092dd32eb2ad4d5bb98bb14ec49f6
     with:
-      tools_ref: a40e98f0a1f267d228d7b137f801f27837bfebfe
+      tools_ref: ae5c14f1c56092dd32eb2ad4d5bb98bb14ec49f6
       baseline_path: .github/workflow-lint-baseline.json
       artifact_name: workflow-lint-report-arkhe-solana
