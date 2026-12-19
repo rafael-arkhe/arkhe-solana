@@ -1551,7 +1551,62 @@ export async function buildSettleRoyaltyWithMmrProofTx(params: {
   };
 }
 
+export interface RecentPrioritizationFeeSample {
+  slot: number;
+  prioritizationFee: number;
+}
+
+export interface FeeTelemetryProvider {
+  getRecentPrioritizationFees(config?: {
+    lockedWritableAccounts?: PublicKey[];
+  }): Promise<readonly RecentPrioritizationFeeSample[]>;
+}
+
+export type DeterministicJitterProvider = (attempt: number, baseDelayMs: number) => number;
+
+export type FeeEnvelopeDecisionKind = 'SEND' | 'BACKOFF' | 'HOLD_OOD_FEE_CAP';
+
+export interface CongestionPolicy {
+  /** Percentil alvo (1..100) calculado sobre as amostras de `getRecentPrioritizationFees`. */
+  percentile: number;
+  /** Teto máximo estrito em micro-lamports por Compute Unit (CU). Acima disso, degrada para `HOLD_OOD_FEE_CAP`. */
+  maxMicroLamportsPerCu: number;
+  /** Limiar preventivo (micro-lamports/CU) que aciona `BACKOFF` antes do teto OOD. Padrão: 80% do teto. */
+  backoffThresholdMicroLamportsPerCu?: number;
+  /** Atraso base do backoff exponencial em milissegundos. */
+  baseBackoffMs: number;
+  /** Limite superior do backoff exponencial em milissegundos. */
+  maxBackoffMs: number;
+  /** Número máximo de tentativas consecutivas em `BACKOFF` antes de escalar para `HOLD_OOD_FEE_CAP`. */
+  maxBackoffAttempts: number;
+  /** Fator de jitter em [0, 1] aplicado sobre o atraso exponencial. Padrão: 0.25. */
+  jitterFactor?: number;
+  /** Provedor determinístico de jitter injetável que retorna fração em [0, 1]. */
+  jitterProvider?: DeterministicJitterProvider;
+}
+
+export interface FeeEnvelopeDecision {
+  decision: FeeEnvelopeDecisionKind;
+  observedPercentileMicroLamportsPerCu: number;
+  recommendedMicroLamportsPerCu: number;
+  maxMicroLamportsPerCu: number;
+  backoffMs: number;
+  attempt: number;
+  sampleCount: number;
+  allowSend: boolean;
+  recoveredFromHold: boolean;
+  reason: string;
+}
+
+export interface AdaptiveCongestionController {
+  readonly policy: Readonly<CongestionPolicy>;
+  evaluate(lockedWritableAccounts?: PublicKey[]): Promise<FeeEnvelopeDecision>;
+  getLastDecision(): FeeEnvelopeDecision | null;
+  reset(): void;
+}
+
 export type SolanaErrorCategory =
+  | 'ood_congestion'
   | 'rate_limited'
   | 'insufficient_funds'
   | 'rpc_unreachable'
@@ -1563,7 +1618,8 @@ export type SolanaErrorRecoveryAction =
   | 'failover_rpc'
   | 'open_faucet'
   | 'open_rpc_wizard'
-  | 'retry'
+  | 'backoff_adaptive'
+  | 'hold_ood_fee_cap'
   | 'none';
 
 export interface ClassifiedSolanaError {
@@ -1668,7 +1724,7 @@ export function classifySolanaError(error: unknown): ClassifiedSolanaError {
     category: 'unknown',
     message: raw,
     rawMessage: raw,
-    recoveryAction: 'retry',
+    recoveryAction: 'backoff_adaptive',
   };
 }
 
