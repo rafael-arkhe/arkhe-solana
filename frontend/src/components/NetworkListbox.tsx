@@ -224,7 +224,9 @@ export function NetworkListbox({
                     )}
                   </div>
                   <p className="font-code-sm text-[11px] text-on-surface-variant truncate mt-0.5">
-                    {health?.url ?? opt.endpoint}
+                    {opt.isCustom && !opt.endpoint
+                      ? 'Configurar endpoint HTTPS ou localhost'
+                      : (health?.url ?? opt.endpoint)}
                   </p>
                 </div>
                 {selected && (

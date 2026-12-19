@@ -59,6 +59,8 @@ export interface RpcErrorBannerProps {
   category?: SolanaErrorCategory;
   onFailover?: () => Promise<string | null>;
   onOpenOnboarding?: (step?: DevnetOnboardingStep) => void;
+  onUseCustomRpc?: () => void;
+  onExploreDemo?: () => void;
 }
 
 export function RpcErrorBanner({
@@ -67,6 +69,8 @@ export function RpcErrorBanner({
   category,
   onFailover,
   onOpenOnboarding,
+  onUseCustomRpc,
+  onExploreDemo,
 }: RpcErrorBannerProps) {
   const workspace = useSolanaWorkspace();
   const [isFailingOver, setIsFailingOver] = useState(false);
@@ -105,10 +109,30 @@ export function RpcErrorBanner({
     workspace?.openDevnetOnboarding?.(onboardingStep, trigger);
   };
 
+  const handleUseCustomRpc = () => {
+    if (onUseCustomRpc) {
+      onUseCustomRpc();
+      return;
+    }
+    if (workspace?.openCustomRpcEditor) {
+      workspace.openCustomRpcEditor();
+      return;
+    }
+    workspace?.setNetwork?.('custom');
+  };
+
+  const handleExploreDemo = () => {
+    if (onExploreDemo) {
+      onExploreDemo();
+      return;
+    }
+    workspace?.setMode?.('demo');
+  };
+
   const title = isInsufficientFunds
     ? 'Saldo insuficiente em SOL na carteira'
     : effectiveCategory === 'rate_limited'
-      ? 'Limite de requisições (HTTP 429) no RPC Solana'
+      ? 'Erro de conexão com o RPC Solana (HTTP 429)'
       : 'Erro de conexão com o RPC Solana';
 
   return (
@@ -122,19 +146,18 @@ export function RpcErrorBanner({
           <button
             type="button"
             onClick={onRetry}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-surface-container border border-error hover:border-on-error-container text-error text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-tertiary focus-visible:ring-offset-2 focus-visible:ring-offset-surface-container"
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-surface-container border border-error hover:border-on-error-container text-error text-xs font-medium transition-colors whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-tertiary focus-visible:ring-offset-2 focus-visible:ring-offset-surface-container"
           >
             <RotateCcw className="w-3.5 h-3.5" aria-hidden="true" />
             <span>Tentar novamente</span>
           </button>
-
           {!isInsufficientFunds && (
             <button
               type="button"
               data-testid="rpc-error-failover-btn"
               disabled={isFailingOver}
               onClick={() => void handleFailover()}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-surface-container border border-outline-interactive hover:border-outline text-on-surface text-xs font-medium transition-colors disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-tertiary focus-visible:ring-offset-2 focus-visible:ring-offset-surface-container"
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-surface-container border border-outline-interactive hover:border-outline text-on-surface text-xs font-medium transition-colors whitespace-nowrap disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-tertiary focus-visible:ring-offset-2 focus-visible:ring-offset-surface-container"
             >
               <RefreshCw
                 className={`w-3.5 h-3.5 text-tertiary ${isFailingOver ? 'animate-spin' : ''}`}
@@ -146,9 +169,17 @@ export function RpcErrorBanner({
 
           <button
             type="button"
+            onClick={handleUseCustomRpc}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-surface-container border border-outline-interactive hover:border-outline text-on-surface text-xs font-medium transition-colors whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-tertiary focus-visible:ring-offset-2 focus-visible:ring-offset-surface-container"
+          >
+            <span>Usar RPC Personalizado</span>
+          </button>
+
+          <button
+            type="button"
             data-testid="rpc-error-onboarding-btn"
             onClick={(event) => handleOpenWizard(event.currentTarget)}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#7c3aed] hover:bg-[#6d28d9] text-white text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-tertiary focus-visible:ring-offset-2 focus-visible:ring-offset-surface-container"
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#7c3aed] hover:bg-[#6d28d9] text-white text-xs font-medium transition-colors whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-tertiary focus-visible:ring-offset-2 focus-visible:ring-offset-surface-container"
           >
             {isInsufficientFunds ? (
               <>
@@ -166,11 +197,11 @@ export function RpcErrorBanner({
           <button
             type="button"
             data-testid="rpc-error-demo-btn"
-            onClick={() => workspace?.setMode?.('demo')}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-solana-warning-border bg-solana-warning-soft hover:bg-solana-warning/15 text-solana-warning text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-tertiary focus-visible:ring-offset-2 focus-visible:ring-offset-surface-container"
+            onClick={handleExploreDemo}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-solana-warning-border bg-solana-warning-soft hover:bg-solana-warning/15 text-solana-warning text-xs font-medium transition-colors whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-tertiary focus-visible:ring-offset-2 focus-visible:ring-offset-surface-container"
           >
             <WifiOff className="w-3.5 h-3.5" aria-hidden="true" />
-            <span>Usar Demo Offline</span>
+            <span>Explorar Demo Offline</span>
           </button>
         </div>
       }

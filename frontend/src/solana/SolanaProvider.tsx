@@ -2,7 +2,15 @@ import type { Adapter } from '@solana/wallet-adapter-base';
 import { ConnectionProvider, WalletProvider } from '@solana/wallet-adapter-react';
 import { WalletModalProvider } from '@solana/wallet-adapter-react-ui';
 import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import type { RpcEndpointHealth, RpcPoolState, SolanaNetworkId } from './config';
+import {
+  type CustomRpcValidationResult,
+  type RpcEndpointHealth,
+  type RpcPoolState,
+  SOLANA_CUSTOM_RPC_STORAGE_KEY,
+  SOLANA_NETWORK_STORAGE_KEY,
+  type SolanaNetworkId,
+  validateCustomRpcUrl,
+} from './config';
 import {
   createInitialRpcPoolState,
   markEndpointFailure,
@@ -20,10 +28,53 @@ export interface SolanaProviderProps {
   initialFallbackRpcs?: string;
 }
 
+function readStoredCustomRpcUrl(): string {
+  if (typeof window === 'undefined') return '';
+  try {
+    const stored = window.localStorage.getItem(SOLANA_CUSTOM_RPC_STORAGE_KEY);
+    if (!stored) return '';
+    const validation = validateCustomRpcUrl(stored);
+    return validation.valid && validation.normalizedUrl ? validation.normalizedUrl : '';
+  } catch {
+    return '';
+  }
+}
+
+function readStoredNetwork(hasValidCustomRpc: boolean): SolanaNetworkId {
+  if (typeof window === 'undefined') return 'devnet';
+  try {
+    const stored = window.localStorage.getItem(SOLANA_NETWORK_STORAGE_KEY);
+    if (stored === 'devnet' || stored === 'localnet') {
+      return stored;
+    }
+    if (stored === 'custom' && hasValidCustomRpc) {
+      return 'custom';
+    }
+    return 'devnet';
+  } catch {
+    return 'devnet';
+  }
+}
+
+function persistStorageValue(key: string, value: string): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.setItem(key, value);
+  } catch {
+    // Ignore storage quota or private browsing errors
+  }
+}
+
 export function SolanaProvider({ children, probeFn, initialFallbackRpcs }: SolanaProviderProps) {
-  const [network, setNetworkState] = useState<SolanaNetworkId>('devnet');
+  const [customRpcUrl, setCustomRpcUrlState] = useState<string>(() => readStoredCustomRpcUrl());
+  const [network, setNetworkState] = useState<SolanaNetworkId>(() =>
+    readStoredNetwork(readStoredCustomRpcUrl().length > 0),
+  );
   const [rpcPool, setRpcPool] = useState<RpcPoolState>(() =>
-    createInitialRpcPoolState('devnet', { envFallbacks: initialFallbackRpcs }),
+    createInitialRpcPoolState(readStoredNetwork(readStoredCustomRpcUrl().length > 0), {
+      customRpcUrl: readStoredCustomRpcUrl() || null,
+      envFallbacks: initialFallbackRpcs,
+    }),
   );
   const [isTransactionInFlight, setIsTransactionInFlightState] = useState(false);
 
@@ -37,14 +88,16 @@ export function SolanaProvider({ children, probeFn, initialFallbackRpcs }: Solan
   const setNetwork = useCallback(
     (nextNetwork: SolanaNetworkId) => {
       setNetworkState(nextNetwork);
+      persistStorageValue(SOLANA_NETWORK_STORAGE_KEY, nextNetwork);
       const nextPool = createInitialRpcPoolState(nextNetwork, {
+        customRpcUrl: customRpcUrl || null,
         envFallbacks: initialFallbackRpcs,
       });
       const updated = { ...nextPool, isFailoverBlocked: isSigningRef.current };
       rpcPoolRef.current = updated;
       setRpcPool(updated);
     },
-    [initialFallbackRpcs],
+    [customRpcUrl, initialFallbackRpcs],
   );
 
   const setTransactionInFlight = useCallback((inFlight: boolean) => {
@@ -126,19 +179,42 @@ export function SolanaProvider({ children, probeFn, initialFallbackRpcs }: Solan
   );
 
   const setCustomRpcUrl = useCallback(
-    (rawUrl: string | null): { ok: boolean; error?: string } => {
-      const saved = saveCustomRpcUrl(rawUrl);
-      if (!saved.ok) {
-        return { ok: false, error: saved.error };
+    (rawUrl: string | null): CustomRpcValidationResult & { ok: boolean } => {
+      if (rawUrl === null || rawUrl.trim() === '') {
+        saveCustomRpcUrl(null);
+        setCustomRpcUrlState('');
+        const nextNetwork: SolanaNetworkId = network === 'custom' ? 'devnet' : network;
+        if (nextNetwork !== network) {
+          setNetworkState(nextNetwork);
+          persistStorageValue(SOLANA_NETWORK_STORAGE_KEY, nextNetwork);
+        }
+        const rebuilt = createInitialRpcPoolState(nextNetwork, {
+          customRpcUrl: null,
+          envFallbacks: initialFallbackRpcs,
+        });
+        const updated = { ...rebuilt, isFailoverBlocked: isSigningRef.current };
+        rpcPoolRef.current = updated;
+        setRpcPool(updated);
+        return { valid: true, ok: true };
       }
-      const rebuilt = createInitialRpcPoolState(network, {
-        customRpcUrl: saved.normalizedUrl,
+
+      const result = validateCustomRpcUrl(rawUrl);
+      if (!result.valid || !result.normalizedUrl) {
+        return { ...result, ok: false };
+      }
+
+      setCustomRpcUrlState(result.normalizedUrl);
+      persistStorageValue(SOLANA_CUSTOM_RPC_STORAGE_KEY, result.normalizedUrl);
+      setNetworkState('custom');
+      persistStorageValue(SOLANA_NETWORK_STORAGE_KEY, 'custom');
+      const rebuilt = createInitialRpcPoolState('custom', {
+        customRpcUrl: result.normalizedUrl,
         envFallbacks: initialFallbackRpcs,
       });
       const updated = { ...rebuilt, isFailoverBlocked: isSigningRef.current };
       rpcPoolRef.current = updated;
       setRpcPool(updated);
-      return { ok: true };
+      return { ...result, ok: true };
     },
     [network, initialFallbackRpcs],
   );
@@ -166,6 +242,7 @@ export function SolanaProvider({ children, probeFn, initialFallbackRpcs }: Solan
           <SolanaWorkspaceProvider
             network={network}
             setNetwork={setNetwork}
+            customRpcUrl={customRpcUrl}
             rpcPool={rpcPool}
             probeRpcEndpoint={probeRpcEndpoint}
             failoverToNextHealthyRpc={failoverToNextHealthyRpc}

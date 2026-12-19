@@ -5,6 +5,11 @@ import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/re
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import RoyaltiesSolanaBlinks from './RoyaltiesSolanaBlinks';
+import {
+  buildRoyaltyDeepLink,
+  buildSolanaBlinkUrl,
+  parseRoyaltyDeepLink,
+} from './royalties/royaltyDeepLink';
 
 vi.mock('../anchor/client', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../anchor/client')>();
@@ -148,6 +153,7 @@ describe('RoyaltiesSolanaBlinks guided 3-step settlement stepper', () => {
 
   afterEach(() => {
     cleanup();
+    window.history.pushState({}, '', '/');
   });
 
   it('advances across all 3 steps without losing entered data and exposes Detalhes técnicos only on demand', async () => {
@@ -360,6 +366,9 @@ describe('RoyaltiesSolanaBlinks guided 3-step settlement stepper', () => {
       render(<RoyaltiesSolanaBlinks />);
 
       await user.click(screen.getByRole('button', { name: 'Sinfonia Criptográfica #014' }));
+      expect((screen.getByLabelText(/Identificador da Obra/i) as HTMLInputElement).value).toBe(
+        RECORD_HASH,
+      );
       expect((screen.getByLabelText(/Destinatário do Royalty/i) as HTMLInputElement).value).toBe(
         RECIPIENT_KEY,
       );
@@ -376,7 +385,40 @@ describe('RoyaltiesSolanaBlinks guided 3-step settlement stepper', () => {
     }
   });
 
-  it('invalidates the settlement success banner when Step 1 or Step 2 inputs change after submission', async () => {
+  it('clears lastSig when navigating back from Step 3 or editing Step 1 inputs in Demo mode', async () => {
+    mockWorkspaceState.mode = 'demo';
+    mockSettleDemoRoyalty.mockReturnValue({ signature: 'demo-royalty-sig-1' });
+
+    const user = userEvent.setup();
+    render(<RoyaltiesSolanaBlinks />);
+
+    // Complete a Demo settlement on Step 3 so the green confirmation banner is visible
+    await user.click(screen.getByRole('button', { name: 'Sinfonia Criptográfica #014' }));
+    await user.click(screen.getByRole('button', { name: 'Continuar para Voucher' }));
+    await user.click(screen.getByRole('button', { name: 'Continuar para Revisão' }));
+    await user.click(screen.getByRole('button', { name: 'Simular Liquidação Local (Demo)' }));
+    expect(screen.getByText('demo-royalty-sig-1')).toBeTruthy();
+
+    // Navigate back from Step 3 -> Step 2 -> Step 3: stale banner must be cleared
+    await user.click(screen.getByRole('button', { name: 'Voltar' }));
+    await user.click(screen.getByRole('button', { name: 'Continuar para Revisão' }));
+    expect(screen.queryByText('demo-royalty-sig-1')).toBeNull();
+
+    // Submit again, then jump to Step 1, edit amountSol, and return to Step 3
+    mockSettleDemoRoyalty.mockReturnValue({ signature: 'demo-royalty-sig-2' });
+    await user.click(screen.getByRole('button', { name: 'Simular Liquidação Local (Demo)' }));
+    expect(screen.getByText('demo-royalty-sig-2')).toBeTruthy();
+
+    await user.click(screen.getByRole('button', { name: /1\. Obra e Valor/i }));
+    const amountInput = screen.getByLabelText('Valor (SOL)');
+    await user.clear(amountInput);
+    await user.type(amountInput, '0.15');
+    await user.click(screen.getByRole('button', { name: 'Continuar para Voucher' }));
+    await user.click(screen.getByRole('button', { name: 'Continuar para Revisão' }));
+    expect(screen.queryByText('demo-royalty-sig-2')).toBeNull();
+  });
+
+  it('invalidates the settlement success banner when Step 1 or Step 2 inputs change after Live submission', async () => {
     mockExecuteAnchorTransaction.mockImplementation(
       async (opts: { onConfirmed?: (sig: string) => void }) => {
         opts.onConfirmed?.('settled-sig-123456');
@@ -692,5 +734,84 @@ describe('RoyaltiesSolanaBlinks guided 3-step settlement stepper', () => {
       expect(screen.getByTestId('review-estimated-total').textContent).toBe('0,051961 SOL');
       expect(submitBtn.disabled).toBe(false);
     });
+  });
+
+  it('generates and hydrates validated royalty Blink deep-link without auto-signing', async () => {
+    const deepLinkUrl = buildRoyaltyDeepLink(
+      {
+        recipient: RECIPIENT_KEY,
+        amount: '0.25',
+        memo: '  Sinfonia <script>alert(1)</script>\n\t #014  ',
+        cluster: 'devnet',
+        recordHash: RECORD_HASH,
+      },
+      { origin: window.location.origin },
+    );
+    const blinkUrl = buildSolanaBlinkUrl(
+      {
+        recipient: RECIPIENT_KEY,
+        amount: '0.25',
+        memo: '  Sinfonia <script>alert(1)</script>\n\t #014  ',
+        cluster: 'devnet',
+        recordHash: RECORD_HASH,
+      },
+      { origin: window.location.origin },
+    );
+
+    expect(blinkUrl).toBe(`solana-action:${deepLinkUrl}`);
+    const parsedBlink = parseRoyaltyDeepLink(blinkUrl);
+    expect(parsedBlink.status).toBe('valid');
+    if (parsedBlink.status === 'valid') {
+      expect(parsedBlink.data.recipient).toBe(RECIPIENT_KEY);
+      expect(parsedBlink.data.amount).toBe('0.25');
+      expect(parsedBlink.data.cluster).toBe('devnet');
+      expect(parsedBlink.data.recordHash).toBe(RECORD_HASH);
+      expect(parsedBlink.data.memo).toBe('Sinfonia scriptalert(1)/script #014');
+      expect(parsedBlink.data.memo).not.toContain('<');
+      expect(parsedBlink.data.memo).not.toContain('>');
+    }
+
+    const parsedUrl = new URL(deepLinkUrl);
+    window.history.pushState({}, '', `${parsedUrl.pathname}${parsedUrl.search}`);
+
+    render(<RoyaltiesSolanaBlinks />);
+
+    expect((screen.getByLabelText(/Identificador da Obra/i) as HTMLInputElement).value).toBe(
+      RECORD_HASH,
+    );
+    expect((screen.getByLabelText(/Destinatário do Royalty/i) as HTMLInputElement).value).toBe(
+      RECIPIENT_KEY,
+    );
+    expect((screen.getByLabelText('Valor (SOL)') as HTMLInputElement).value).toBe('0.25');
+
+    const deepLinkBanner = screen.getByTestId('royalty-deeplink-banner');
+    expect(deepLinkBanner.getAttribute('role')).toBe('status');
+    expect(deepLinkBanner.textContent).toContain(
+      'Dados pré-preenchidos via link compartilhado (Blink)',
+    );
+    expect(deepLinkBanner.textContent).toContain('Nenhuma transação é assinada automaticamente.');
+    expect(deepLinkBanner.textContent).toContain('devnet');
+    expect(deepLinkBanner.textContent).toContain('Sinfonia scriptalert(1)/script #014');
+
+    // Never auto-signs or submits transactions on deep-link hydration
+    expect(mockExecuteAnchorTransaction).not.toHaveBeenCalled();
+    expect(mockSettleDemoRoyalty).not.toHaveBeenCalled();
+    expect(screen.getByTestId('settlement-step-1')).toBeTruthy();
+
+    // Fail-closed: malformed query parameters show explicit error without corrupting defaults
+    cleanup();
+    window.history.pushState(
+      {},
+      '',
+      `/royalties?recipient=${RECIPIENT_KEY}&amount=-1.5&cluster=devnet`,
+    );
+    render(<RoyaltiesSolanaBlinks />);
+
+    const errorBanner = screen.getByTestId('royalty-deeplink-error');
+    expect(errorBanner.getAttribute('role')).toBe('alert');
+    expect(errorBanner.textContent).toMatch(/Valor em SOL inválido/i);
+    expect((screen.getByLabelText(/Identificador da Obra/i) as HTMLInputElement).value).toBe('');
+    expect((screen.getByLabelText(/Destinatário do Royalty/i) as HTMLInputElement).value).toBe('');
+    expect((screen.getByLabelText('Valor (SOL)') as HTMLInputElement).value).toBe('0.05');
   });
 });

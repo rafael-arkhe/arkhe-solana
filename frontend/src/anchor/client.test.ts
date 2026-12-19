@@ -12,7 +12,9 @@ import {
   DEFAULT_ARKHE_PROGRAM_ID,
   DEFAULT_DEVNET_RPC,
   getSolanaExplorerUrl,
+  SOLANA_FAUCET_URL,
   SPL_MEMO_PROGRAM_ID,
+  validateCustomRpcUrl as validateConfigCustomRpcUrl,
 } from '../solana/config';
 import { validateCustomRpcUrl } from '../solana/rpcPool';
 import { IDL } from './arkhe_verify';
@@ -754,5 +756,37 @@ describe('arkhe_verify SPL Memo & minimal Anchor client', () => {
     expect(validateCustomRpcUrl('http://127.0.0.1:8899').valid).toBe(true);
     expect(validateCustomRpcUrl('http://rpc.insecure.example').valid).toBe(false);
     expect(validateCustomRpcUrl('javascript:alert(1)').valid).toBe(false);
+  });
+
+  it('formats HTTP 429 rate-limit and insufficient-funds errors with recovery guidance in pt-BR', () => {
+    const rateLimitMessage = formatSolanaError(
+      new Error('429 Too Many Requests: Public Devnet RPC limit reached'),
+    );
+    expect(rateLimitMessage).toContain('HTTP 429');
+    expect(rateLimitMessage).toContain('RPC Personalizado');
+    expect(rateLimitMessage).toContain(SOLANA_FAUCET_URL);
+
+    const insufficientMessage = formatSolanaError(
+      new Error('Attempt to debit an account but found no record of a prior credit'),
+    );
+    expect(insufficientMessage).toContain('Saldo insuficiente em SOL');
+    expect(insufficientMessage).toContain('Solicitar 1 SOL');
+    expect(insufficientMessage).toContain(SOLANA_FAUCET_URL);
+
+    expect(validateConfigCustomRpcUrl('https://devnet.helius-rpc.com/?api-key=demo')).toEqual({
+      valid: true,
+      normalizedUrl: 'https://devnet.helius-rpc.com/?api-key=demo',
+    });
+    expect(validateConfigCustomRpcUrl('http://127.0.0.1:8899').valid).toBe(true);
+    expect(validateConfigCustomRpcUrl('http://localhost:8899').valid).toBe(true);
+    expect(validateConfigCustomRpcUrl('javascript:alert(1)').valid).toBe(false);
+    expect(validateConfigCustomRpcUrl('data:text/plain,rpc').valid).toBe(false);
+    expect(validateConfigCustomRpcUrl('http://remote-rpc.example.com').valid).toBe(false);
+
+    expect(
+      getSolanaExplorerUrl('tx', '5xTestSignature', 'custom', 'https://rpc.arkhe.example'),
+    ).toBe(
+      'https://explorer.solana.com/tx/5xTestSignature?cluster=custom&customUrl=https%3A%2F%2Frpc.arkhe.example',
+    );
   });
 });

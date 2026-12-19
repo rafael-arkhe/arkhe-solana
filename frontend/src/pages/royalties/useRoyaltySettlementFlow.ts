@@ -16,6 +16,11 @@ import {
 import { useInputBoundResult } from '../../solana/useInputBoundResult';
 import type { RoyaltyTxPreviewState } from './RoyaltyReviewStep';
 import type { SettlementStep } from './RoyaltyStepperHeader';
+import {
+  DEFAULT_ROYALTY_AMOUNT_SOL,
+  parseRoyaltyDeepLink,
+  type RoyaltyDeepLinkParseResult,
+} from './royaltyDeepLink';
 
 export function useRoyaltySettlementFlow(initialStep: SettlementStep = 1) {
   const { connected, publicKey } = useWallet();
@@ -35,10 +40,21 @@ export function useRoyaltySettlementFlow(initialStep: SettlementStep = 1) {
   const { t } = useSolanaCopy();
   const isDemo = mode === 'demo';
 
+  const deepLinkState = useMemo<RoyaltyDeepLinkParseResult>(
+    () => parseRoyaltyDeepLink(typeof window !== 'undefined' ? window.location.search : ''),
+    [],
+  );
+
   const [currentStep, setCurrentStep] = useState<SettlementStep>(initialStep);
-  const [recordHashInput, setRecordHashInput] = useState('');
-  const [recipientInput, setRecipientInput] = useState('');
-  const [amountSol, setAmountSol] = useState('0.05');
+  const [recordHashInput, setRecordHashInput] = useState(
+    deepLinkState.status === 'valid' ? (deepLinkState.data.recordHash ?? '') : '',
+  );
+  const [recipientInput, setRecipientInput] = useState(
+    deepLinkState.status === 'valid' ? deepLinkState.data.recipient : '',
+  );
+  const [amountSol, setAmountSol] = useState(
+    deepLinkState.status === 'valid' ? deepLinkState.data.amount : DEFAULT_ROYALTY_AMOUNT_SOL,
+  );
 
   const [voucherAuthorityInput, setVoucherAuthorityInput] = useState('');
   const [authorityTouched, setAuthorityTouched] = useState(false);
@@ -156,6 +172,7 @@ export function useRoyaltySettlementFlow(initialStep: SettlementStep = 1) {
 
   const applyVoucherJson = (rawJson: string, sourceFileName?: string) => {
     setFormError(null);
+    setLastSig(null);
     const parsed = parseSettlementVoucherJson(rawJson);
     if (!parsed.ok) {
       setVoucherParseError(parsed.error);
@@ -175,6 +192,7 @@ export function useRoyaltySettlementFlow(initialStep: SettlementStep = 1) {
     setRecordHashInput(work.recordHashHex);
     setRecipientInput(work.authority);
     setFormError(null);
+    setLastSig(null);
   };
 
   const handleAdvanceToStep2 = () => {
@@ -201,6 +219,7 @@ export function useRoyaltySettlementFlow(initialStep: SettlementStep = 1) {
     setFormError(null);
     if (targetStep === currentStep) return;
     if (targetStep < currentStep) {
+      setLastSig(null);
       setCurrentStep(targetStep);
       return;
     }
@@ -423,14 +442,24 @@ export function useRoyaltySettlementFlow(initialStep: SettlementStep = 1) {
     works,
     currentSlot: telemetry.slot,
     programId,
+    deepLinkState,
     currentStep,
     setCurrentStep,
     recordHashInput,
-    setRecordHashInput,
+    setRecordHashInput: (val: string) => {
+      setRecordHashInput(val);
+      setLastSig(null);
+    },
     recipientInput,
-    setRecipientInput,
+    setRecipientInput: (val: string) => {
+      setRecipientInput(val);
+      setLastSig(null);
+    },
     amountSol,
-    setAmountSol,
+    setAmountSol: (val: string) => {
+      setAmountSol(val);
+      setLastSig(null);
+    },
     formattedSol,
     lamportsPreview,
     selectedWorkTitle: selectedWorkRecord?.title ?? null,
@@ -445,6 +474,7 @@ export function useRoyaltySettlementFlow(initialStep: SettlementStep = 1) {
     setFormError,
     isSubmitting,
     lastSig,
+    setLastSig,
     applyVoucherJson,
     handleSelectWork,
     handleAdvanceToStep2,
@@ -454,18 +484,22 @@ export function useRoyaltySettlementFlow(initialStep: SettlementStep = 1) {
     handleAuthorityChange: (val: string) => {
       setAuthorityTouched(true);
       setVoucherParseError(null);
+      setLastSig(null);
       setVoucherAuthorityInput(val);
     },
     handleSettlementIdChange: (val: string) => {
       setVoucherParseError(null);
+      setLastSig(null);
       setSettlementIdInput(val);
     },
     handleExpirySlotChange: (val: string) => {
       setVoucherParseError(null);
+      setLastSig(null);
       setExpirySlotInput(val);
     },
     handleSignatureChange: (val: string) => {
       setVoucherParseError(null);
+      setLastSig(null);
       setVoucherSignatureInput(val);
     },
   };

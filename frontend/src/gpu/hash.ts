@@ -1,4 +1,3 @@
-import * as blake3Wasm from 'blake3-wasm-rs';
 import type { Blake3Hasher, Hasher, HashResult } from './hasher';
 
 export type { Blake3Hasher, Hasher, HashResult };
@@ -12,7 +11,12 @@ export class Blake3UnavailableError extends Error {
   }
 }
 
-let wasmInitPromise: Promise<unknown> | null = null;
+export interface Blake3WasmModule {
+  hash: (input: Uint8Array) => Uint8Array;
+  default?: () => Promise<unknown>;
+}
+
+let wasmModulePromise: Promise<Blake3WasmModule> | null = null;
 
 function assertWebAssemblyAvailable(): void {
   if (typeof WebAssembly !== 'object' || WebAssembly === null) {
@@ -20,23 +24,30 @@ function assertWebAssemblyAvailable(): void {
   }
 }
 
-async function ensureBlake3WasmInitialized(): Promise<void> {
+/**
+ * Loads and initializes `blake3-wasm-rs` exactly once via a memoized single-flight promise,
+ * failing closed if WebAssembly is unavailable.
+ */
+export async function ensureBlake3Wasm(): Promise<Blake3WasmModule> {
   assertWebAssemblyAvailable();
-  const maybeDefault = (blake3Wasm as unknown as { default?: () => Promise<unknown> }).default;
-  if (typeof maybeDefault === 'function') {
-    if (!wasmInitPromise) {
-      wasmInitPromise = maybeDefault().catch((err) => {
-        wasmInitPromise = null;
-        throw err;
-      });
-    }
-    await wasmInitPromise;
+  if (!wasmModulePromise) {
+    wasmModulePromise = (async (): Promise<Blake3WasmModule> => {
+      const mod = (await import('blake3-wasm-rs')) as unknown as Blake3WasmModule;
+      if (typeof mod.default === 'function') {
+        await mod.default();
+      }
+      return mod;
+    })().catch((err) => {
+      wasmModulePromise = null;
+      throw err;
+    });
   }
+  return wasmModulePromise;
 }
 
 export async function computeHashWasm(data: Uint8Array): Promise<Uint8Array> {
-  await ensureBlake3WasmInitialized();
-  return blake3Wasm.hash(data);
+  const wasm = await ensureBlake3Wasm();
+  return wasm.hash(data);
 }
 
 export class WasmBlake3Hasher implements Blake3Hasher {

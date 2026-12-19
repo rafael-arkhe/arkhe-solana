@@ -216,7 +216,7 @@ export function createInitialRpcPoolState(
   });
 
   const activeEndpoint =
-    network === 'devnet' && validatedCustom
+    (network === 'devnet' || network === 'custom') && validatedCustom
       ? validatedCustom
       : (endpoints[0]?.url ?? (network === 'localnet' ? DEFAULT_LOCALNET_RPC : DEFAULT_DEVNET_RPC));
 

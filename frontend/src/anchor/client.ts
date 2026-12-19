@@ -1308,12 +1308,13 @@ export function classifySolanaError(error: unknown): ClassifiedSolanaError {
     lower.includes('rate limit') ||
     lower.includes('rate-limit') ||
     lower.includes('rate_limited') ||
+    lower.includes('airdrop limit') ||
     lower.includes('limite de requisições')
   ) {
     return {
       category: 'rate_limited',
       message:
-        'Limite de requisições (HTTP 429) atingido no RPC Solana. Alterne para outro endpoint saudável ou configure um RPC personalizado.',
+        'Limite de requisições (HTTP 429) atingido no RPC Solana. Alterne para outro endpoint saudável, configure um RPC Personalizado no topo ou utilize o faucet oficial em https://faucet.solana.com/.',
       rawMessage: raw,
       recoveryAction: 'failover_rpc',
       onboardingStep: 1,
@@ -1329,7 +1330,7 @@ export function classifySolanaError(error: unknown): ClassifiedSolanaError {
     return {
       category: 'insufficient_funds',
       message:
-        'Saldo insuficiente em SOL para pagar as taxas de transação na rede selecionada. Solicite um airdrop na Devnet ou use o faucet oficial.',
+        'Saldo insuficiente em SOL para pagar as taxas de transação na rede selecionada. Use "Solicitar 1 SOL" na barra superior ou acesse https://faucet.solana.com/ para financiar sua carteira Devnet.',
       rawMessage: raw,
       recoveryAction: 'open_faucet',
       onboardingStep: 3,
