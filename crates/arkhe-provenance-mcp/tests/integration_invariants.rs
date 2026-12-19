@@ -1,4 +1,4 @@
-use arkhe_provenance_mcp::auth::AuthenticatedTenant;
+use arkhe_provenance_mcp::auth::{AuthSource, AuthenticatedTenant, SCOPE_RUNTIME_EVIDENCE_READ};
 use arkhe_provenance_mcp::metering::{ExistingUsage, MeteringError, UsageEvent, UsageLedgerPort};
 use arkhe_provenance_mcp::preflight::{
     PreflightCheck, PreflightError, PreflightEvidence, PreflightPort, PreflightRequest,
@@ -7,6 +7,9 @@ use arkhe_provenance_mcp::preflight::{
 use arkhe_provenance_mcp::royalty::{
     reconcile_royalty_with_sources, reconcile_with_settlement_port, ReconciliationState,
     RoyaltyStatus,
+};
+use arkhe_provenance_mcp::runtime_client::{
+    RuntimeEvidenceEnvelope, RuntimeEvidenceError, RuntimeEvidencePort, RuntimeObjectRecord,
 };
 use arkhe_provenance_mcp::settlement::{
     anchor_account_discriminator, anchor_instruction_discriminator, derive_work_pda,
@@ -38,6 +41,7 @@ use uuid::Uuid;
 struct FakeLedgerState {
     existing: Option<ExistingUsage>,
     appended: Vec<UsageEvent>,
+    owned_digests: std::collections::BTreeSet<(String, String)>,
     append_error: Option<String>,
     find_calls: usize,
 }
@@ -48,6 +52,14 @@ struct FakeUsageLedger {
 }
 
 impl FakeUsageLedger {
+    fn seed_owned_digest(&self, tenant_id: &str, digest: &str) {
+        self.state
+            .lock()
+            .unwrap()
+            .owned_digests
+            .insert((tenant_id.to_owned(), digest.to_ascii_lowercase()));
+    }
+
     fn with_append_failure(message: &str) -> Self {
         let state = FakeLedgerState {
             append_error: Some(message.to_owned()),
@@ -95,6 +107,33 @@ impl UsageLedgerPort for FakeUsageLedger {
         }
         state.appended.push(event);
         Ok(())
+    }
+
+    async fn tenant_owns_evidence(
+        &self,
+        tenant_id: &str,
+        digest: &str,
+    ) -> Result<bool, MeteringError> {
+        let state = self.state.lock().unwrap();
+        let normalized = digest.to_ascii_lowercase();
+        if state
+            .owned_digests
+            .contains(&(tenant_id.to_owned(), normalized.clone()))
+        {
+            return Ok(true);
+        }
+        Ok(state.appended.iter().any(|event| {
+            event.tenant_id == tenant_id
+                && (event
+                    .evidence_hash
+                    .as_deref()
+                    .is_some_and(|h| h.eq_ignore_ascii_case(&normalized))
+                    || event
+                        .metadata
+                        .get("runtime_evidence_digest")
+                        .and_then(Value::as_str)
+                        .is_some_and(|h| h.eq_ignore_ascii_case(&normalized)))
+        }))
     }
 }
 
@@ -940,4 +979,176 @@ async fn arkhe_mcp_uses_canonical_program_id_and_rejects_placeholder() {
     .is_ok());
 
     server.abort();
+}
+
+#[derive(Clone, Default)]
+struct CountingRuntimeEvidence {
+    evidence_calls: Arc<std::sync::atomic::AtomicUsize>,
+    object_calls: Arc<std::sync::atomic::AtomicUsize>,
+}
+
+impl CountingRuntimeEvidence {
+    fn evidence_calls(&self) -> usize {
+        self.evidence_calls
+            .load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    fn object_calls(&self) -> usize {
+        self.object_calls.load(std::sync::atomic::Ordering::SeqCst)
+    }
+}
+
+#[async_trait]
+impl RuntimeEvidencePort for CountingRuntimeEvidence {
+    fn is_enabled(&self) -> bool {
+        true
+    }
+
+    async fn get_evidence(
+        &self,
+        _tenant_id: &str,
+        digest: &str,
+    ) -> Result<RuntimeEvidenceEnvelope, RuntimeEvidenceError> {
+        self.evidence_calls
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Ok(RuntimeEvidenceEnvelope {
+            record_hash: digest.to_owned(),
+            kind: "EvidenceEnvelope".into(),
+            subject: None,
+            payload_digest: None,
+            policy_digest: None,
+            causal_parents: vec![],
+            raw: json!({ "record_hash": digest }),
+        })
+    }
+
+    async fn get_object(
+        &self,
+        _tenant_id: &str,
+        kind: &str,
+        digest: &str,
+    ) -> Result<RuntimeObjectRecord, RuntimeEvidenceError> {
+        self.object_calls
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Ok(RuntimeObjectRecord {
+            kind: kind.to_owned(),
+            digest: digest.to_owned(),
+            canonical_bytes: br#"{"ok":true}"#.to_vec(),
+            payload: json!({ "ok": true }),
+        })
+    }
+}
+
+#[tokio::test]
+async fn verify_provenance_denies_runtime_evidence_lookup_without_scope_or_ownership() {
+    let foreign_digest = "f".repeat(64);
+    let owned_digest = "e".repeat(64);
+    let derived_envelope_digest = "b".repeat(64);
+
+    let ledger = FakeUsageLedger::default();
+    ledger.seed_owned_digest("tenant-victim", &foreign_digest);
+    ledger.seed_owned_digest("tenant-attacker", &owned_digest);
+
+    let preflight = FakePreflight::default();
+    let runtime = CountingRuntimeEvidence::default();
+    let settlement = Arc::new(arkhe_provenance_mcp::settlement::NoopSolanaSettlement);
+    let service = ProvenanceService::with_settlement_and_runtime(
+        Arc::new(ledger.clone()),
+        Arc::new(preflight),
+        settlement,
+        Arc::new(runtime.clone()),
+    );
+
+    // 1. Bearer JWT WITHOUT SCOPE_RUNTIME_EVIDENCE_READ is denied even for an owned digest,
+    //    never queries arkhe-runtime, and never persists usage_events / runtime_evidence_digest.
+    let no_scope_auth = AuthenticatedTenant::new("tenant-attacker", ["provenance:verify"]);
+    let mut no_scope_req = request(None);
+    no_scope_req.tenant_id = "tenant-attacker".into();
+    no_scope_req.idempotency_key = "idem-no-scope".into();
+    no_scope_req.runtime_evidence_digest = Some(owned_digest.clone());
+
+    let err = service
+        .verify(&no_scope_auth, no_scope_req)
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(err, ProvenanceError::Unauthorized(_)),
+        "expected Unauthorized without runtime:evidence:read scope, got: {err:?}"
+    );
+    assert_eq!(runtime.evidence_calls(), 0);
+    assert_eq!(runtime.object_calls(), 0);
+    assert_eq!(ledger.appended_count(), 0);
+
+    // 2. Bearer JWT WITH SCOPE_RUNTIME_EVIDENCE_READ requesting another tenant's digest is denied,
+    //    never queries arkhe-runtime, and never claims the foreign digest in usage_events.metadata.
+    let scoped_auth = AuthenticatedTenant::new("tenant-attacker", [SCOPE_RUNTIME_EVIDENCE_READ]);
+    let mut foreign_req = request(None);
+    foreign_req.tenant_id = "tenant-attacker".into();
+    foreign_req.idempotency_key = "idem-foreign-digest".into();
+    foreign_req.runtime_evidence_digest = Some(foreign_digest.clone());
+    foreign_req.runtime_object_kind = Some("WorkIntent".into());
+
+    let err = service.verify(&scoped_auth, foreign_req).await.unwrap_err();
+    assert!(
+        matches!(err, ProvenanceError::Unauthorized(_)),
+        "expected Unauthorized for unowned foreign digest, got: {err:?}"
+    );
+    assert_eq!(runtime.evidence_calls(), 0);
+    assert_eq!(runtime.object_calls(), 0);
+    assert_eq!(ledger.appended_count(), 0);
+    assert!(
+        !ledger
+            .tenant_owns_evidence("tenant-attacker", &foreign_digest)
+            .await
+            .unwrap(),
+        "attacker must not gain ownership of foreign digest via usage_events.metadata"
+    );
+
+    // 3. GatewayAssertion (no Bearer JWT scopes) is still denied for an unowned foreign digest.
+    let mut gateway_auth = AuthenticatedTenant::new("tenant-attacker", Vec::<String>::new());
+    gateway_auth.auth_source = AuthSource::GatewayAssertion;
+    let mut gw_foreign_req = request(None);
+    gw_foreign_req.tenant_id = "tenant-attacker".into();
+    gw_foreign_req.idempotency_key = "idem-gw-foreign".into();
+    gw_foreign_req.runtime_evidence_digest = Some(foreign_digest.clone());
+
+    let err = service
+        .verify(&gateway_auth, gw_foreign_req)
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(err, ProvenanceError::Unauthorized(_)),
+        "expected Unauthorized for GatewayAssertion with unowned foreign digest, got: {err:?}"
+    );
+    assert_eq!(runtime.evidence_calls(), 0);
+    assert_eq!(ledger.appended_count(), 0);
+
+    // 4. Bearer JWT WITH SCOPE_RUNTIME_EVIDENCE_READ succeeds for a tenant-owned digest.
+    let mut owned_req = request(None);
+    owned_req.tenant_id = "tenant-attacker".into();
+    owned_req.idempotency_key = "idem-owned-digest".into();
+    owned_req.runtime_evidence_digest = Some(owned_digest.clone());
+
+    let owned_resp = service.verify(&scoped_auth, owned_req).await.unwrap();
+    assert_eq!(
+        owned_resp.runtime_evidence_digest.as_deref(),
+        Some(owned_digest.as_str())
+    );
+    assert_eq!(runtime.evidence_calls(), 1);
+    assert_eq!(ledger.appended_count(), 1);
+
+    // 5. Bearer JWT WITH SCOPE_RUNTIME_EVIDENCE_READ succeeds when digest is derived from
+    //    verified.evidence.envelope_hash (PASS), without requiring prior ownership.
+    let mut derived_req = request(None);
+    derived_req.tenant_id = "tenant-attacker".into();
+    derived_req.idempotency_key = "idem-derived-digest".into();
+    derived_req.runtime_evidence_digest = None;
+
+    let derived_resp = service.verify(&scoped_auth, derived_req).await.unwrap();
+    assert_eq!(
+        derived_resp.runtime_evidence_digest.as_deref(),
+        Some(derived_envelope_digest.as_str())
+    );
+    assert_eq!(runtime.evidence_calls(), 2);
+    assert_eq!(ledger.appended_count(), 2);
 }

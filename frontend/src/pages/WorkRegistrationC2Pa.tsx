@@ -25,16 +25,25 @@ import { StatusBanner } from '../components/StatusBanner';
 import { ConnectWalletBanner } from '../components/WalletPromptBanner';
 import { computeHash } from '../gpu/hash';
 import { useSolanaCopy } from '../i18n/solanaCopy';
-import { bytesToHex, SPL_MEMO_PROGRAM_ID, truncateAddress } from '../solana/config';
+import {
+  bytesToHex,
+  getArkheProgramId,
+  isLiveAnchorIssuerConfigured,
+  truncateAddress,
+} from '../solana/config';
 import { DEMO_AUTHORITY_ADDRESS } from '../solana/demoWorkspace';
 import { useSolanaWorkspace } from '../solana/SolanaWorkspaceContext';
 import { useInputBoundResult } from '../solana/useInputBoundResult';
 
 export default function WorkRegistrationC2Pa() {
   const { connected, publicKey } = useWallet();
-  const { mode, works, registerDemoWork, getRecordExplorerUrl } = useSolanaWorkspace();
+  const { mode, setMode, works, programId, registerDemoWork, getRecordExplorerUrl } =
+    useSolanaWorkspace();
   const { t } = useSolanaCopy();
   const isDemo = mode === 'demo';
+  const liveAnchorIssuerAvailable = isLiveAnchorIssuerConfigured();
+  const isLiveBlockedWithoutIssuer = !isDemo && !liveAnchorIssuerAvailable;
+  const effectiveProgramId = programId || getArkheProgramId().toBase58();
   const effectiveAuthority = useMemo(
     () => (isDemo ? new PublicKey(DEMO_AUTHORITY_ADDRESS) : publicKey),
     [isDemo, publicKey],
@@ -74,7 +83,7 @@ export default function WorkRegistrationC2Pa() {
       return {
         bytesLength: 0,
         serialized: '',
-        error: err instanceof Error ? err.message : 'Payload SPL Memo inválido.',
+        error: err instanceof Error ? err.message : 'Payload canônico de registro inválido.',
       };
     }
   }, [hashBytes, effectiveAuthority, metadataUri]);
@@ -129,8 +138,18 @@ export default function WorkRegistrationC2Pa() {
     setSubmitError(null);
     setLastSignature(null);
 
+    if (isLiveBlockedWithoutIssuer) {
+      setIsSubmitting(false);
+      setSubmitError(
+        'A ancoragem on-chain (anchor_record) exige uma pré-autorização Ed25519 ARKHE-ANCHOR-V1 assinada por checkpoint.authority. Configure um emissor de autorizações antes de enviar transações live.',
+      );
+      return;
+    }
+
     if (!isDemo && (!connected || !publicKey)) {
-      setSubmitError('Conecte sua carteira Solana antes de assinar a ancoragem SPL Memo.');
+      setSubmitError(
+        'Conecte sua carteira Solana antes de assinar a ancoragem on-chain (anchor_record).',
+      );
       return;
     }
     if (!hashBytes) {
@@ -144,7 +163,7 @@ export default function WorkRegistrationC2Pa() {
     }
 
     if (!effectiveAuthority) {
-      setSubmitError('Autoridade indisponível para codificação do manifesto SPL Memo.');
+      setSubmitError('Autoridade indisponível para codificação do manifesto de registro.');
       return;
     }
 
@@ -155,7 +174,7 @@ export default function WorkRegistrationC2Pa() {
         metadataUri: trimmedUri,
       });
     } catch (err) {
-      setSubmitError(err instanceof Error ? err.message : 'Payload SPL Memo inválido.');
+      setSubmitError(err instanceof Error ? err.message : 'Payload canônico de registro inválido.');
       return;
     }
 
@@ -184,12 +203,35 @@ export default function WorkRegistrationC2Pa() {
             {t('registration.title')}
           </h1>
           <p className="text-xs sm:text-sm text-on-surface-variant mt-1">
-            Calcule o resumo criptográfico BLAKE3 localmente (WebGPU / WASM) e registre o manifesto
-            canônico <code className="font-code-sm text-primary">{ARKHE_MEMO_VERSION}</code> via{' '}
-            <code className="font-code-sm text-tertiary">SPL Memo v2</code> — sem depósito de
-            aluguel (rent) por conta PDA.
+            Calcule o resumo criptográfico BLAKE3 localmente (WASM) e prepare o registro canônico{' '}
+            <code className="font-code-sm text-primary">{ARKHE_MEMO_VERSION}</code> via{' '}
+            <code className="font-code-sm text-tertiary">anchor_record</code> — com pré-autorização
+            Ed25519 <code className="font-code-sm text-on-surface">ARKHE-ANCHOR-V1</code> no modo
+            Live ou simulação local no Modo Demo Offline.
           </p>
         </div>
+
+        {isLiveBlockedWithoutIssuer && (
+          <StatusBanner
+            variant="info"
+            dataTestId="live-anchor-issuer-banner"
+            title={t('registration.liveIssuerMissingTitle')}
+            className="rounded-xl p-4 sm:items-center border-solana-warning-border bg-solana-warning-soft"
+            action={
+              <button
+                type="button"
+                onClick={() => setMode('demo')}
+                className="px-3.5 py-2 rounded-lg border border-solana-warning-border bg-surface-container hover:bg-surface-container-high text-solana-warning text-xs font-medium transition-colors whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-tertiary focus-visible:ring-offset-2 focus-visible:ring-offset-surface-container"
+              >
+                {t('registration.switchToDemoCta')}
+              </button>
+            }
+          >
+            <p className="text-xs text-on-surface-variant">
+              {t('registration.liveIssuerMissingDescription')}
+            </p>
+          </StatusBanner>
+        )}
 
         {!isDemo && !connected && (
           <ConnectWalletBanner actionLabel={t('registration.walletActionLabel')} />
@@ -275,20 +317,20 @@ export default function WorkRegistrationC2Pa() {
                   0x{hashHex}
                 </div>
                 <div className="text-xs text-on-surface-variant flex flex-wrap items-center gap-x-2 gap-y-1">
-                  <span>Programa de registro:</span>
-                  <code className="font-code-sm text-on-surface break-all">
-                    {SPL_MEMO_PROGRAM_ID.toBase58()}
-                  </code>
-                  <span className="text-secondary-fixed">
-                    · sem custo adicional de armazenamento
+                  <span>
+                    Programa de ancoragem (
+                    <code className="font-code-sm text-primary">anchor_record</code>):
                   </span>
+                  <code className="font-code-sm text-on-surface break-all">
+                    {effectiveProgramId}
+                  </code>
                 </div>
               </div>
             </StatusBanner>
           )}
         </div>
 
-        {/* Step 2: Metadata URI & Submit SPL Memo */}
+        {/* Step 2: Metadata URI & Submit anchor_record */}
         <form
           onSubmit={handleSubmit}
           className="bg-surface-container-low border border-outline-variant rounded-xl p-5 sm:p-6 space-y-4"
@@ -379,7 +421,11 @@ export default function WorkRegistrationC2Pa() {
             <button
               type="submit"
               disabled={
-                (!isDemo && !connected) || !hashBytes || isSubmitting || Boolean(memoPreview?.error)
+                isLiveBlockedWithoutIssuer ||
+                (!isDemo && !connected) ||
+                !hashBytes ||
+                isSubmitting ||
+                Boolean(memoPreview?.error)
               }
               className="px-4 py-2.5 rounded-lg bg-[#7c3aed] hover:bg-[#6d28d9] disabled:opacity-50 disabled:cursor-not-allowed text-white text-xs font-medium transition-colors inline-flex items-center gap-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-tertiary focus-visible:ring-offset-2 focus-visible:ring-offset-surface-container-low"
             >
@@ -392,7 +438,11 @@ export default function WorkRegistrationC2Pa() {
                 <>
                   <Send className="w-4 h-4" />
                   <span>
-                    {isDemo ? t('registration.submitDemo') : t('registration.submitLive')}
+                    {isDemo
+                      ? t('registration.submitDemo')
+                      : isLiveBlockedWithoutIssuer
+                        ? t('registration.submitLiveUnavailable')
+                        : t('registration.submitLive')}
                   </span>
                 </>
               )}

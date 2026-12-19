@@ -232,4 +232,32 @@ describe('ActivityFeedPanel copy catalog and Detalhes técnicos toggle', () => {
       });
     }
   });
+
+  it('makes the scrollable role="log" container keyboard-focusable and uses high-contrast classes on selected filter pills', async () => {
+    const user = userEvent.setup();
+    render(<ActivityFeedPanel />);
+
+    const logRegion = screen.getByRole('log', { name: 'Histórico de atividade da carteira' });
+    expect(logRegion.tabIndex).toBe(0);
+    expect(logRegion.className).toContain('overflow-y-auto');
+    expect(logRegion.className).toContain('focus-visible:ring-2');
+
+    logRegion.focus();
+    expect(document.activeElement).toBe(logRegion);
+
+    const allFilterBtn = screen.getByRole('button', { name: 'Todas' });
+    const confirmedFilterBtn = screen.getByRole('button', { name: 'Confirmado' });
+
+    expect(allFilterBtn.getAttribute('aria-pressed')).toBe('true');
+    expect(allFilterBtn.className).toContain('bg-primary-container');
+    expect(allFilterBtn.className).toContain('text-on-primary-container');
+    expect(allFilterBtn.className).not.toContain('bg-tertiary/15');
+
+    await user.click(confirmedFilterBtn);
+    expect(confirmedFilterBtn.getAttribute('aria-pressed')).toBe('true');
+    expect(confirmedFilterBtn.className).toContain('bg-primary-container');
+    expect(confirmedFilterBtn.className).toContain('text-on-primary-container');
+    expect(confirmedFilterBtn.className).not.toContain('bg-tertiary/15');
+    expect(allFilterBtn.getAttribute('aria-pressed')).toBe('false');
+  });
 });

@@ -13,7 +13,10 @@ pub use auth::{
     AuthenticatedTenant, GatewayAssertionClaims, GatewayAssertionVerifier, JwtAuthConfig,
     JwtAuthenticator, JwtKeySource, GATEWAY_ASSERTION_HEADER, SCOPE_RUNTIME_EVIDENCE_READ,
 };
-pub use server::{build_router, ArkheMcp, ArkheMcpConfig};
+pub use server::{
+    build_router, prepare_listener_mtls, serve_router_with_mtls, ArkheMcp, ArkheMcpConfig,
+    MtlsConfig,
+};
 
 use axum::{middleware, routing::get, Router};
 use rmcp::transport::streamable_http_server::{
