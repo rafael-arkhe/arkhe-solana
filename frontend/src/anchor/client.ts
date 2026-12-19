@@ -208,6 +208,11 @@ const ANCHOR_AUTH_DOMAIN_BYTES = new Uint8Array([
   ...new TextEncoder().encode(ANCHOR_AUTH_DOMAIN),
   0x00,
 ]);
+const REPLICATION_ANCHOR_RECEIPT_DOMAIN_BYTES = new TextEncoder().encode(
+  REPLICATION_ANCHOR_RECEIPT_DOMAIN,
+);
+const MAX_U64 = 0xffff_ffff_ffff_ffffn;
+const MAX_U16 = 0xffff;
 const REFERENCE_TX_FEE_PAYER = new PublicKey(new Uint8Array(32).fill(0xff));
 const REFERENCE_TX_FALLBACK_FEE_PAYER = new PublicKey(new Uint8Array(32).fill(0xfe));
 const REFERENCE_TX_BLOCKHASH = '11111111111111111111111111111111';
@@ -229,22 +234,9 @@ function selectReferenceFeePayer(transaction: Transaction): PublicKey {
   return collides ? REFERENCE_TX_FALLBACK_FEE_PAYER : REFERENCE_TX_FEE_PAYER;
 }
 
-/**
- * Computes the exact serialized wire byte length of a legacy Solana transaction,
- * applying deterministic reference `feePayer` and `recentBlockhash` when unset,
- * and throws a pt-BR error if it exceeds `SOLANA_TX_PACKET_LIMIT_BYTES` (1232 bytes).
- */
-export function assertSolanaTxPacketSize(
-  transaction: Transaction,
-  options: {
-    context: string;
-    fallbackFeePayer?: PublicKey;
-    splitGuidance?: string;
-  },
-): number {
+function measureSolanaTxPacketSize(transaction: Transaction, fallbackFeePayer?: PublicKey): number {
   const probeTx = new Transaction({
-    feePayer:
-      transaction.feePayer ?? options.fallbackFeePayer ?? selectReferenceFeePayer(transaction),
+    feePayer: transaction.feePayer ?? fallbackFeePayer ?? selectReferenceFeePayer(transaction),
     recentBlockhash: transaction.recentBlockhash ?? REFERENCE_TX_BLOCKHASH,
   });
   probeTx.add(...transaction.instructions);
@@ -267,10 +259,28 @@ export function assertSolanaTxPacketSize(
     serializedBytes += compactU16ByteLength(rawDataLen) + rawDataLen;
   }
 
-  if (serializedBytes > SOLANA_TX_PACKET_LIMIT_BYTES) {
+  return serializedBytes;
+}
+
+/**
+ * Computes the exact serialized wire byte length of a legacy Solana transaction,
+ * applying deterministic reference `feePayer` and `recentBlockhash` when unset,
+ * and throws a pt-BR error if it exceeds `MAX_SOLANA_PACKET_BYTES` (1232 bytes).
+ */
+export function assertSolanaTxPacketSize(
+  transaction: Transaction,
+  options: {
+    context: string;
+    fallbackFeePayer?: PublicKey;
+    splitGuidance?: string;
+  },
+): number {
+  const serializedBytes = measureSolanaTxPacketSize(transaction, options.fallbackFeePayer);
+
+  if (serializedBytes > MAX_SOLANA_PACKET_BYTES) {
     const guidance = options.splitGuidance ? ` ${options.splitGuidance}` : '';
     throw new Error(
-      `A transação ${options.context} serializada tem ${serializedBytes} bytes e excede o limite de pacote Solana de ${SOLANA_TX_PACKET_LIMIT_BYTES} bytes.${guidance}`,
+      `A transação ${options.context} serializada tem ${serializedBytes} bytes e excede o limite de pacote Solana de ${MAX_SOLANA_PACKET_BYTES} bytes.${guidance}`,
     );
   }
 
@@ -308,13 +318,103 @@ function concatBytes(parts: Uint8Array[]): Uint8Array {
   return out;
 }
 
+function encodeU16LE(value: number): Uint8Array {
+  if (!Number.isInteger(value) || value < 0 || value > MAX_U16) {
+    throw new Error(`Valor u16 inválido: esperado inteiro entre 0 e ${MAX_U16}.`);
+  }
+  const buf = new Uint8Array(2);
+  new DataView(buf.buffer).setUint16(0, value, true);
+  return buf;
+}
+
 function encodeU64LE(value: bigint): Uint8Array {
-  if (value < 0n) {
-    throw new Error('Valor u64 não pode ser negativo.');
+  if (value < 0n || value > MAX_U64) {
+    throw new Error('Valor u64 não pode ser negativo nem exceder 64 bits sem sinal.');
   }
   const buf = new Uint8Array(8);
   new DataView(buf.buffer).setBigUint64(0, value, true);
   return buf;
+}
+
+/**
+ * Validates and encodes a compact independent replication anchor receipt (118 bytes):
+ * - [0..12]: domain prefix `ARKHE-REP-V1` (12 bytes)
+ * - [12..44]: `manifestHash` (32 bytes)
+ * - [44..76]: `replicatorSetRoot` (32 bytes)
+ * - [76..108]: `verdictHash` (32 bytes)
+ * - [108..116]: `epoch` (u64 little-endian, 8 bytes)
+ * - [116..118]: `quorumCount` (u16 little-endian, 2 bytes)
+ */
+export function encodeReplicationAnchorReceipt(receipt: ReplicationAnchorReceipt): Uint8Array {
+  assertValid32ByteHash(receipt.manifestHash, 'Hash do manifesto de replicação');
+  assertValid32ByteHash(receipt.replicatorSetRoot, 'Raiz do conjunto de replicadores');
+  assertValid32ByteHash(receipt.verdictHash, 'Hash do veredito de replicação');
+  if (receipt.epoch < 0n || receipt.epoch > MAX_U64) {
+    throw new Error('A época de replicação deve ser um inteiro u64 válido (0..2^64-1).');
+  }
+  if (
+    !Number.isInteger(receipt.quorumCount) ||
+    receipt.quorumCount < 1 ||
+    receipt.quorumCount > MAX_U16
+  ) {
+    throw new Error(`A contagem de quórum deve ser um inteiro u16 entre 1 e ${MAX_U16}.`);
+  }
+
+  return concatBytes([
+    REPLICATION_ANCHOR_RECEIPT_DOMAIN_BYTES,
+    receipt.manifestHash,
+    receipt.replicatorSetRoot,
+    receipt.verdictHash,
+    encodeU64LE(receipt.epoch),
+    encodeU16LE(receipt.quorumCount),
+  ]);
+}
+
+/**
+ * Builds an unsigned Solana transaction carrying a compact `ReplicationAnchorReceipt`,
+ * explicitly validating that the complete serialized transaction stays `<= 1232` bytes
+ * (`MAX_SOLANA_PACKET_BYTES`) before submission.
+ */
+export function buildReplicationAnchorTransaction(
+  params: BuildReplicationAnchorTransactionParams,
+): ReplicationAnchorEnvelope {
+  const encodedReceipt = encodeReplicationAnchorReceipt(params.receipt);
+  const programId = params.programId ?? SPL_MEMO_PROGRAM_ID;
+  const instructionData = programId.equals(SPL_MEMO_PROGRAM_ID)
+    ? Buffer.from(
+        textEncoder.encode(
+          `${REPLICATION_ANCHOR_RECEIPT_DOMAIN}:${Buffer.from(encodedReceipt).toString('base64')}`,
+        ),
+      )
+    : Buffer.from(encodedReceipt);
+
+  const anchorIx = new TransactionInstruction({
+    programId,
+    keys: [{ pubkey: params.authority, isSigner: true, isWritable: false }],
+    data: instructionData,
+  });
+
+  const transaction = new Transaction({
+    feePayer: params.authority,
+    recentBlockhash: params.recentBlockhash ?? REFERENCE_TX_BLOCKHASH,
+  });
+  transaction.add(anchorIx, ...(params.additionalInstructions ?? []));
+
+  const serializedBytes = measureSolanaTxPacketSize(transaction, params.authority);
+  if (serializedBytes > MAX_SOLANA_PACKET_BYTES) {
+    throw new ReplicationEnvelopeExceededError(serializedBytes, MAX_SOLANA_PACKET_BYTES);
+  }
+
+  return {
+    receipt: params.receipt,
+    encodedReceipt,
+    transaction,
+    serializedBytes,
+    maxPacketBytes: MAX_SOLANA_PACKET_BYTES,
+    manifestHashHex: bytesToHex(params.receipt.manifestHash),
+    replicatorSetRootHex: bytesToHex(params.receipt.replicatorSetRoot),
+    verdictHashHex: bytesToHex(params.receipt.verdictHash),
+  };
 }
 
 function encodeHashVec(hashes: Uint8Array[], label: string): Uint8Array {
