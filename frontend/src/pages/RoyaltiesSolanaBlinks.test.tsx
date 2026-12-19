@@ -635,4 +635,62 @@ describe('RoyaltiesSolanaBlinks guided 3-step settlement stepper', () => {
     });
     expect(screen.queryByRole('link', { name: /Ver no Solana Explorer/i })).toBeNull();
   });
+
+  it('retries_step3_simulation_after_rpc_error_and_hides_zero_fees', async () => {
+    const user = userEvent.setup();
+    const validVoucherJson = JSON.stringify({
+      authority: CHECKPOINT_AUTHORITY,
+      settlementId: SETTLEMENT_ID,
+      expirySlot: CURRENT_SLOT + 142,
+      signature: SIGNATURE_HEX,
+    });
+
+    mockWorkspaceState.balanceSol = 2.0;
+    mockWorkspaceState.previewTransaction = mockPreviewTransaction;
+    mockPreviewTransaction
+      .mockRejectedValueOnce(new Error('RPC 503 temporariamente indisponível'))
+      .mockResolvedValueOnce({
+        feeLamports: 5_000,
+        rentLamports: 1_956_240,
+        simulationError: null,
+      });
+
+    render(<RoyaltiesSolanaBlinks />);
+
+    await user.click(screen.getByRole('button', { name: 'Sinfonia Criptográfica #014' }));
+    await user.click(screen.getByRole('button', { name: 'Continuar para Voucher' }));
+    fireEvent.paste(screen.getByTestId('voucher-dropzone'), {
+      clipboardData: { getData: () => validVoucherJson },
+    });
+    await user.click(screen.getByRole('button', { name: 'Continuar para Revisão' }));
+    expect(screen.getByTestId('settlement-step-3')).toBeTruthy();
+
+    await waitFor(() => {
+      expect(screen.getByTestId('review-simulation-error-alert').textContent).toContain(
+        'RPC 503 temporariamente indisponível',
+      );
+    });
+
+    expect(screen.getByTestId('review-estimated-fee').textContent).toBe('—');
+    expect(screen.getByTestId('review-estimated-rent').textContent).toBe('—');
+    expect(screen.getByTestId('review-estimated-total').textContent).toBe('—');
+    expect(screen.queryByText('0,00 SOL')).toBeNull();
+
+    const submitBtn = screen.getByRole('button', {
+      name: 'Confirmar e Assinar Transferência',
+    }) as HTMLButtonElement;
+    expect(submitBtn.disabled).toBe(true);
+
+    const retryBtn = screen.getByRole('button', { name: 'Tentar simulação novamente' });
+    await user.click(retryBtn);
+
+    await waitFor(() => {
+      expect(mockPreviewTransaction).toHaveBeenCalledTimes(2);
+      expect(screen.queryByTestId('review-simulation-error-alert')).toBeNull();
+      expect(screen.getByTestId('review-estimated-fee').textContent).toBe('0,000005 SOL');
+      expect(screen.getByTestId('review-estimated-rent').textContent).toBe('0,001956 SOL');
+      expect(screen.getByTestId('review-estimated-total').textContent).toBe('0,051961 SOL');
+      expect(submitBtn.disabled).toBe(false);
+    });
+  });
 });
