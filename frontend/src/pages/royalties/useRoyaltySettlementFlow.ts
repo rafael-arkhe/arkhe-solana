@@ -1,6 +1,6 @@
 import { useWallet } from '@solana/wallet-adapter-react';
 import { LAMPORTS_PER_SOL, PublicKey } from '@solana/web3.js';
-import { type FormEvent, useEffect, useMemo, useState } from 'react';
+import { type FormEvent, useCallback, useEffect, useMemo, useState } from 'react';
 import {
   buildSettleRoyaltyTx,
   formatSolanaError,
@@ -51,6 +51,10 @@ export function useRoyaltySettlementFlow(initialStep: SettlementStep = 1) {
   const [formError, setFormError] = useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [txPreview, setTxPreview] = useState<RoyaltyTxPreviewState | null>(null);
+  const [previewAttempt, setPreviewAttempt] = useState(0);
+  const retryPreview = useCallback(() => {
+    setPreviewAttempt((prev) => prev + 1);
+  }, []);
   const settlementInputKey = JSON.stringify([
     recordHashInput,
     recipientInput,
@@ -218,6 +222,7 @@ export function useRoyaltySettlementFlow(initialStep: SettlementStep = 1) {
   };
 
   useEffect(() => {
+    void previewAttempt;
     if (isDemo || currentStep !== 3 || !connected || !publicKey || !previewTransaction) {
       setTxPreview(null);
       return;
@@ -297,6 +302,7 @@ export function useRoyaltySettlementFlow(initialStep: SettlementStep = 1) {
     lamportsPreview,
     voucherValidation.isValid,
     voucherValidation.parsedVoucher,
+    previewAttempt,
   ]);
 
   const estimatedTotalLamports = useMemo(() => {
@@ -412,6 +418,7 @@ export function useRoyaltySettlementFlow(initialStep: SettlementStep = 1) {
     isDemo,
     balanceSol,
     txPreview,
+    retryPreview,
     explorerUrl,
     works,
     currentSlot: telemetry.slot,

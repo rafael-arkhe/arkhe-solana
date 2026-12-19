@@ -32,6 +32,7 @@ export interface RoyaltyReviewStepProps {
   explorerUrl?: string | null;
   formError: string | null;
   lastSig: string | null;
+  onRetryPreview?: () => void;
   onBack: () => void;
 }
 
