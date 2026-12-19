@@ -72,10 +72,11 @@ describe('arkhe_verify SPL Memo & minimal Anchor client', () => {
     expect(toSnakeCase('settleRoyaltyWithMmrProof')).toBe('settle_royalty_with_mmr_proof');
   });
 
-  it('declares all 11 instructions, MmrInclusionProofArgs, CompactStarkRotationProof, MMR/SLH-DSA events, and errors in IDL', () => {
-    expect(IDL.instructions).toHaveLength(11);
+  it('declares all 12 instructions, MmrInclusionProofArgs, CompactStarkRotationProof, MMR/SLH-DSA events, and errors in IDL', () => {
+    expect(IDL.instructions).toHaveLength(12);
     expect(IDL.instructions.map((ix) => ix.name)).toContain('setSlhDsaCommitment');
-    expect(IDL.instructions.map((ix) => ix.name)).toContain('configureSlhDsaEmergencyRoot');
+    expect(IDL.instructions.map((ix) => ix.name)).toContain('proposeEmergencyVerifier');
+    expect(IDL.instructions.map((ix) => ix.name)).toContain('activateEmergencyVerifier');
     expect(IDL.instructions.map((ix) => ix.name)).toContain('emergencyRotateAuthorityWithStark');
     expect(IDL.instructions.map((ix) => ix.name)).toContain('verifyMmrInclusion');
     expect(IDL.instructions.map((ix) => ix.name)).toContain('settleRoyaltyWithMmrProof');
@@ -277,27 +278,34 @@ describe('arkhe_verify SPL Memo & minimal Anchor client', () => {
     expect(list[0].signature).toBe('sig-valid');
   });
 
-  it('decodes and encodes 676-byte MmrRootCheckpoint with slhDsaRootCommitment, rootHistory, and STARK emergency fields in IDL', async () => {
+  it('decodes and encodes 747-byte MmrRootCheckpoint with slhDsaRootCommitment, rootHistory, and verifier timelock fields in IDL', async () => {
     const authority = Keypair.generate().publicKey;
     const pendingAuthority = Keypair.generate().publicKey;
+    const emergencyVerifierProgram = Keypair.generate().publicKey;
+    const pendingVerifierProgram = Keypair.generate().publicKey;
     const root = new Uint8Array(32).fill(0x77);
     const slhDsaRootCommitment = new Uint8Array(32).fill(0xab);
     const [pda, bump] = deriveMmrRootPda(TEST_PROGRAM_ID);
 
-    expect(MMR_ROOT_CHECKPOINT_BYTE_LEN).toBe(676);
+    expect(MMR_ROOT_CHECKPOINT_BYTE_LEN).toBe(747);
 
     const checkpointAccountIdl = IDL.accounts.find((a) => a.name === 'MmrRootCheckpoint');
     const checkpointFieldNames = checkpointAccountIdl?.type.fields.map((f) => f.name) ?? [];
     expect(checkpointFieldNames).toContain('slhDsaRootCommitment');
     expect(checkpointFieldNames).toContain('rootHistory');
     expect(checkpointFieldNames).toContain('emergencyRotationEpoch');
-    expect(checkpointFieldNames).toContain('starkEmergencyEnabled');
+    expect(checkpointFieldNames).toContain('emergencyVerifierProgram');
+    expect(checkpointFieldNames).toContain('pendingVerifierProgram');
+    expect(checkpointFieldNames).toContain('verifierActivationSlot');
     const setSlhIx = IDL.instructions.find((ix) => ix.name === 'setSlhDsaCommitment');
     expect(setSlhIx).toBeDefined();
     expect(setSlhIx?.args).toEqual([{ name: 'commitment', type: { array: ['u8', 32] } }]);
-    expect(IDL.instructions.map((ix) => ix.name)).toContain('configureSlhDsaEmergencyRoot');
+    expect(IDL.instructions.map((ix) => ix.name)).toContain('proposeEmergencyVerifier');
+    expect(IDL.instructions.map((ix) => ix.name)).toContain('activateEmergencyVerifier');
     expect(IDL.instructions.map((ix) => ix.name)).toContain('emergencyRotateAuthorityWithStark');
     expect(IDL.events.map((e) => e.name)).toContain('SlhDsaCommitmentUpdatedEvent');
+    expect(IDL.events.map((e) => e.name)).toContain('EmergencyVerifierProposedEvent');
+    expect(IDL.events.map((e) => e.name)).toContain('EmergencyVerifierActivatedEvent');
     expect(IDL.errors.find((e) => e.code === 6028)?.name).toBe('InvalidSlhDsaCommitment');
     expect(IDL.errors.find((e) => e.code === 6029)?.name).toBe(
       'UnauthorizedSlhDsaCommitmentAuthority',
@@ -312,9 +320,11 @@ describe('arkhe_verify SPL Memo & minimal Anchor client', () => {
       pendingAuthority,
       slhDsaRootCommitment,
       emergencyRotationEpoch: 2n,
-      starkEmergencyEnabled: true,
+      emergencyVerifierProgram,
+      pendingVerifierProgram,
+      verifierActivationSlot: 315_001n,
     });
-    expect(encoded.length).toBe(676);
+    expect(encoded.length).toBe(747);
 
     // Truncated 153-byte legacy buffer must be rejected
     expect(() => decodeMmrRootCheckpointData(pda, encoded.slice(0, 153))).toThrow(/truncados/);
@@ -332,7 +342,9 @@ describe('arkhe_verify SPL Memo & minimal Anchor client', () => {
     expect(decoded.slhDsaRootCommitment).toEqual(slhDsaRootCommitment);
     expect(decoded.slhDsaRootCommitmentHex).toBe('ab'.repeat(32));
     expect(decoded.emergencyRotationEpoch).toBe(2n);
-    expect(decoded.starkEmergencyEnabled).toBe(true);
+    expect(decoded.emergencyVerifierProgram).toBe(emergencyVerifierProgram.toBase58());
+    expect(decoded.pendingVerifierProgram).toBe(pendingVerifierProgram.toBase58());
+    expect(decoded.verifierActivationSlot).toBe(315_001n);
 
     const { transaction, checkpointPda } = await buildPostMmrRootTx({
       authority,

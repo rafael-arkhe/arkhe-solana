@@ -356,7 +356,9 @@ export function toDemoMmrCheckpoint(state: PersistedDemoWorkspaceState): MmrRoot
     slhDsaRootCommitmentHex: '0'.repeat(64),
     bump: 255,
     emergencyRotationEpoch: 0n,
-    starkEmergencyEnabled: false,
+    emergencyVerifierProgram: null,
+    pendingVerifierProgram: null,
+    verifierActivationSlot: 0n,
   };
 }
 

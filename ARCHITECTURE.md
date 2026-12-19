@@ -17,7 +17,7 @@ A camada de proveniência opera off-chain e é agnóstica de blockchain. Ela ver
 A crate `arkhe-c2pa-bridge` gerencia manifestos C2PA (ISO 22144), analisando assinaturas e ancorando o hash (`RecordHash`) na Solana (via `WormGraph`) ou no Ethereum (via Ethereum Attestation Service - EAS).
 
 ### Membros Ativos do Workspace (`Cargo.toml`):
-* **`arkhe-core`**, **`arkhe-provenance-mcp`**, **`arkhe-attestation`**, **`arkhe-finance`** e **`arkhe-boot`** compõem os 5 membros compilados do workspace Rust atual.
+* **`arkhe-core`**, **`arkhe-provenance-mcp`**, **`arkhe-attestation`** e **`arkhe-finance`** compõem os 4 membros compilados do workspace Rust atual.
 * **`arkhe-c2pa-bridge`** é mantida em `crates/arkhe-c2pa-bridge` como crate independente fora do workspace raiz.
 
 ### Módulos Planejados (`planned` — ainda não implementados):

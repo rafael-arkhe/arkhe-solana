@@ -718,7 +718,7 @@ export default function ProvenanceWormgraph() {
                   <button
                     type="button"
                     onClick={() => void handleCopyReceipt()}
-                    className="px-2.5 py-1.5 rounded-md bg-surface-container-low hover:bg-surface-container border border-secondary-fixed/40 text-xs font-medium text-on-surface inline-flex items-center gap-1.5 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-tertiary"
+                    className="px-2.5 py-1.5 rounded-md bg-surface-container-low hover:bg-surface-container border border-outline-interactive hover:border-outline text-xs font-medium text-on-surface inline-flex items-center gap-1.5 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-tertiary"
                   >
                     {receiptCopied ? (
                       <>
@@ -735,7 +735,7 @@ export default function ProvenanceWormgraph() {
                   <button
                     type="button"
                     onClick={handleDownloadReceipt}
-                    className="px-2.5 py-1.5 rounded-md bg-surface-container-low hover:bg-surface-container border border-secondary-fixed/40 text-xs font-medium text-on-surface inline-flex items-center gap-1.5 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-tertiary"
+                    className="px-2.5 py-1.5 rounded-md bg-surface-container-low hover:bg-surface-container border border-outline-interactive hover:border-outline text-xs font-medium text-on-surface inline-flex items-center gap-1.5 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-tertiary"
                   >
                     <Download className="w-3.5 h-3.5" aria-hidden="true" />
                     <span>{t('wormgraph.downloadReceiptButton')}</span>

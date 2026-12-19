@@ -306,7 +306,14 @@ describe('ProvenanceWormgraph AKG-MMR-v2 file upload, Demo Offline proof, and re
       expect(screen.getByRole('button', { name: /Baixar recibo \.json/i })).toBeTruthy();
     });
 
-    await user.click(screen.getByRole('button', { name: /Copiar recibo JSON/i }));
+    const copyReceiptButton = screen.getByRole('button', { name: /Copiar recibo JSON/i });
+    const downloadReceiptButton = screen.getByRole('button', { name: /Baixar recibo \.json/i });
+    expect(copyReceiptButton.className).toContain('border-outline-interactive');
+    expect(copyReceiptButton.className).not.toContain('border-secondary-fixed/40');
+    expect(downloadReceiptButton.className).toContain('border-outline-interactive');
+    expect(downloadReceiptButton.className).not.toContain('border-secondary-fixed/40');
+
+    await user.click(copyReceiptButton);
     await waitFor(() => {
       expect(writeText).toHaveBeenCalledTimes(1);
     });

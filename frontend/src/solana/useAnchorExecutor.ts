@@ -42,11 +42,31 @@ export interface UseAnchorExecutorOptions {
   setTransactionInFlight?: (inFlight: boolean) => void;
 }
 
+export interface ExecuteAnchorTransactionResult {
+  signature: string | null;
+  slot?: number;
+  error: string | null;
+}
+
+export interface TransactionPreviewOptions {
+  rentAccountDataLength?: number;
+}
+
+export interface TransactionPreviewResult {
+  feeLamports: number;
+  rentLamports: number;
+  simulationError: string | null;
+}
+
 export interface UseAnchorExecutorResult {
   liveActivities: ActivityItem[];
   executeAnchorTransaction: (
     params: ExecuteAnchorTransactionParams,
-  ) => Promise<{ signature: string; slot?: number } | null>;
+  ) => Promise<ExecuteAnchorTransactionResult>;
+  previewTransaction: (
+    tx: Transaction,
+    options?: TransactionPreviewOptions,
+  ) => Promise<TransactionPreviewResult>;
   clearLiveActivities: () => void;
 }
 
@@ -61,22 +81,87 @@ export function useAnchorExecutor({
 }: UseAnchorExecutorOptions): UseAnchorExecutorResult {
   const [liveActivities, setLiveActivities] = useState<ActivityItem[]>([]);
 
-  const executeAnchorTransaction = useCallback(
+  const previewTransaction = useCallback(
     async (
-      params: ExecuteAnchorTransactionParams,
-    ): Promise<{ signature: string; slot?: number } | null> => {
+      tx: Transaction,
+      options?: TransactionPreviewOptions,
+    ): Promise<TransactionPreviewResult> => {
+      if (mode === 'demo') {
+        return { feeLamports: 0, rentLamports: 0, simulationError: null };
+      }
+
+      if (!publicKey) {
+        return {
+          feeLamports: 0,
+          rentLamports: 0,
+          simulationError: 'Conecte uma carteira Solana para simular esta transação.',
+        };
+      }
+
+      try {
+        const { blockhash } = await connection.getLatestBlockhash('confirmed');
+        tx.recentBlockhash = blockhash;
+        tx.feePayer = publicKey;
+
+        const rentBytes = options?.rentAccountDataLength ?? 0;
+        const [feeResp, rentLamports, simulation] = await Promise.all([
+          connection.getFeeForMessage(tx.compileMessage(), 'confirmed'),
+          rentBytes > 0
+            ? connection.getMinimumBalanceForRentExemption(rentBytes, 'confirmed')
+            : Promise.resolve(0),
+          connection.simulateTransaction(tx),
+        ]);
+
+        const feeLamports = feeResp.value ?? 5_000;
+
+        if (simulation.value.err) {
+          const logHint = simulation.value.logs?.slice(-3).join(' | ');
+          const rawErr =
+            typeof simulation.value.err === 'string'
+              ? simulation.value.err
+              : JSON.stringify(simulation.value.err);
+          const detail = logHint ? `${rawErr} (${logHint})` : rawErr;
+          return {
+            feeLamports,
+            rentLamports,
+            simulationError: formatSolanaError(new Error(detail)),
+          };
+        }
+
+        return {
+          feeLamports,
+          rentLamports,
+          simulationError: null,
+        };
+      } catch (err) {
+        return {
+          feeLamports: 0,
+          rentLamports: 0,
+          simulationError: formatSolanaError(err),
+        };
+      }
+    },
+    [mode, connection, publicKey],
+  );
+
+  const executeAnchorTransaction = useCallback(
+    async (params: ExecuteAnchorTransactionParams): Promise<ExecuteAnchorTransactionResult> => {
       if (mode === 'demo') {
         const demoResult = settleDemoRoyalty({
           summary: params.summary,
           amountLamports: params.amountLamports,
         });
         params.onConfirmed?.(demoResult.signature, demoResult.slot);
-        return demoResult;
+        return {
+          signature: demoResult.signature,
+          slot: demoResult.slot,
+          error: null,
+        };
       }
 
       const id = `${params.instruction}-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
 
-      const runTx = async (): Promise<{ signature: string; slot?: number } | null> => {
+      const runTx = async (): Promise<ExecuteAnchorTransactionResult> => {
         setLiveActivities((prev) => [
           {
             id,
@@ -131,7 +216,7 @@ export function useAnchorExecutor({
           params.onConfirmed?.(signature, confirmedSlot);
           onTransactionConfirmedRefresh();
 
-          return { signature, slot: confirmedSlot };
+          return { signature, slot: confirmedSlot, error: null };
         } catch (err) {
           const errorMessage = formatSolanaError(err);
           setLiveActivities((prev) =>
@@ -148,7 +233,7 @@ export function useAnchorExecutor({
                 : item,
             ),
           );
-          return null;
+          return { signature: null, error: errorMessage };
         } finally {
           setTransactionInFlight?.(false);
         }
@@ -174,6 +259,7 @@ export function useAnchorExecutor({
   return {
     liveActivities,
     executeAnchorTransaction,
+    previewTransaction,
     clearLiveActivities,
   };
 }
