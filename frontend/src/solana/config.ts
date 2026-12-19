@@ -1,6 +1,41 @@
 import { PublicKey } from '@solana/web3.js';
+import type { RefObject } from 'react';
 
 export type SolanaNetworkId = 'devnet' | 'localnet' | 'custom';
+
+export type RpcEndpointStatus = 'unknown' | 'probing' | 'healthy' | 'degraded' | 'unreachable';
+
+export interface RpcEndpointHealth {
+  url: string;
+  label: string;
+  network: SolanaNetworkId;
+  source: 'env_primary' | 'env_fallback' | 'default' | 'custom';
+  status: RpcEndpointStatus;
+  slot: number | null;
+  latencyMs: number | null;
+  lastCheckedAt: number | null;
+  cooldownUntil: number | null;
+  lastError: string | null;
+}
+
+export interface RpcPoolState {
+  network: SolanaNetworkId;
+  activeEndpoint: string;
+  customEndpoint: string | null;
+  endpoints: RpcEndpointHealth[];
+  isFailoverBlocked: boolean;
+  lastFailoverAt: number | null;
+  lastFailoverReason: string | null;
+}
+
+export type DevnetOnboardingStep = 1 | 2 | 3;
+
+export interface DevnetOnboardingModalProps {
+  isOpen: boolean;
+  onClose: () => void;
+  initialStep?: DevnetOnboardingStep;
+  triggerRef?: RefObject<HTMLElement | null>;
+}
 
 export interface NetworkOption {
   id: SolanaNetworkId;
@@ -21,8 +56,8 @@ export const SOLANA_FAUCET_URL = 'https://faucet.solana.com/';
 export const SOLANA_NETWORK_STORAGE_KEY = 'arkhe.solana.network';
 export const SOLANA_CUSTOM_RPC_STORAGE_KEY = 'arkhe.solana.customRpcUrl';
 
-const DEFAULT_DEVNET_RPC = 'https://api.devnet.solana.com';
-const DEFAULT_LOCALNET_RPC = 'http://127.0.0.1:8899';
+export const DEFAULT_DEVNET_RPC = 'https://api.devnet.solana.com';
+export const DEFAULT_LOCALNET_RPC = 'http://127.0.0.1:8899';
 
 /**
  * Valid base58 default program ID matching `programs/arkhe-verify/src/lib.rs` (`declare_id!`)
@@ -149,10 +184,17 @@ export function getSolanaExplorerUrl(
   kind: 'tx' | 'address',
   value: string,
   network: SolanaNetworkId,
-  customRpcUrl?: string,
+  activeEndpoint?: string,
 ): string {
-  const options = getNetworkOptions(customRpcUrl);
-  const suffix = options[network].explorerClusterParam;
+  const options = getNetworkOptions(activeEndpoint);
+  const resolvedEndpoint = (activeEndpoint?.trim() || options[network].endpoint).replace(
+    /\/+$/,
+    '',
+  );
+  const suffix =
+    network === 'devnet' && resolvedEndpoint === DEFAULT_DEVNET_RPC
+      ? '?cluster=devnet'
+      : `?cluster=custom&customUrl=${encodeURIComponent(resolvedEndpoint)}`;
   return `https://explorer.solana.com/${kind}/${value}${suffix}`;
 }
 

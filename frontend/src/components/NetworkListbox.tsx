@@ -1,6 +1,6 @@
 import { Check, ChevronDown, Radio } from 'lucide-react';
 import { type KeyboardEvent, useEffect, useId, useRef, useState } from 'react';
-import type { NetworkOption, SolanaNetworkId } from '../solana/config';
+import type { NetworkOption, RpcEndpointHealth, SolanaNetworkId } from '../solana/config';
 import { resolveListboxKeyAction, resolveTriggerKeyAction } from './networkListboxKeyboard';
 
 export interface NetworkListboxProps {
@@ -11,6 +11,7 @@ export interface NetworkListboxProps {
   slotLabel: string;
   latencyMs: number | null;
   onSelect: (next: SolanaNetworkId) => void;
+  healthByNetwork?: Partial<Record<SolanaNetworkId, RpcEndpointHealth>>;
   defaultOpen?: boolean;
   disabled?: boolean;
 }
@@ -23,6 +24,7 @@ export function NetworkListbox({
   slotLabel,
   latencyMs,
   onSelect,
+  healthByNetwork,
   defaultOpen = false,
   disabled = false,
 }: NetworkListboxProps) {
@@ -188,6 +190,7 @@ export function NetworkListbox({
         >
           {options.map((opt, index) => {
             const selected = opt.id === network;
+            const health = healthByNetwork?.[opt.id];
             return (
               <button
                 key={opt.id}
@@ -210,11 +213,20 @@ export function NetworkListbox({
                   <div className="flex items-center gap-1.5 text-sm font-medium text-on-surface">
                     <Radio aria-hidden="true" className="w-3.5 h-3.5 text-tertiary shrink-0" />
                     <span>{opt.label}</span>
+                    {health && (
+                      <span className="px-1.5 py-0.5 rounded-full bg-surface-container text-[10px] text-on-surface-variant">
+                        {health.status === 'healthy'
+                          ? 'Saudável'
+                          : health.status === 'degraded'
+                            ? 'Degradado'
+                            : 'RPC'}
+                      </span>
+                    )}
                   </div>
                   <p className="font-code-sm text-[11px] text-on-surface-variant truncate mt-0.5">
                     {opt.isCustom && !opt.endpoint
                       ? 'Configurar endpoint HTTPS ou localhost'
-                      : opt.endpoint}
+                      : (health?.url ?? opt.endpoint)}
                   </p>
                 </div>
                 {selected && (

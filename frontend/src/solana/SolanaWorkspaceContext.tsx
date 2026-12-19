@@ -19,9 +19,12 @@ import {
 import { formatSolanaError, type MmrRootCheckpointAccount } from '../anchor/client';
 import {
   type CustomRpcValidationResult,
+  type DevnetOnboardingStep,
   getArkheProgramId,
   getNetworkOptions,
   type NetworkOption,
+  type RpcEndpointHealth,
+  type RpcPoolState,
   type SolanaNetworkId,
   validateCustomRpcUrl,
 } from './config';
@@ -43,6 +46,12 @@ import {
 } from './useLiveSolanaTelemetry';
 import { useWorkspaceModeSync } from './useWorkspaceModeSync';
 
+export type {
+  DevnetOnboardingModalProps,
+  DevnetOnboardingStep,
+  RpcEndpointHealth,
+  RpcPoolState,
+} from './config';
 export type { WorkspaceMode, WorkspaceWorkRecord } from './demoWorkspace';
 export type {
   ActivityItem,
@@ -80,13 +89,23 @@ export interface SolanaWorkspaceContextValue {
   networkOption: NetworkOption;
   setNetwork: (network: SolanaNetworkId) => void;
   customRpcUrl: string;
-  setCustomRpcUrl: (url: string) => CustomRpcValidationResult;
+  setCustomRpcUrl: (url: string | null) => CustomRpcValidationResult & { ok?: boolean };
   isCustomRpcEditorOpen: boolean;
   openCustomRpcEditor: () => void;
   closeCustomRpcEditor: () => void;
+  rpcPool?: RpcPoolState;
+  probeRpcEndpoint?: (endpoint?: string) => Promise<RpcEndpointHealth | null>;
+  failoverToNextHealthyRpc?: (reason?: string) => Promise<string | null>;
+  selectRpcEndpoint?: (endpoint: string) => void;
+  isTransactionInFlight?: boolean;
+  onboardingOpen?: boolean;
+  onboardingStep?: DevnetOnboardingStep;
+  openDevnetOnboarding?: (step?: DevnetOnboardingStep, trigger?: HTMLElement | null) => void;
+  closeDevnetOnboarding?: () => void;
   programId: string;
   telemetry: RpcTelemetry;
   refreshTelemetry: () => Promise<void>;
+  refreshBalance?: () => Promise<void>;
   balanceSol: number | null;
   airdropStatus: AirdropStatus;
   requestDevnetAirdrop: () => Promise<{ signature: string } | null>;
@@ -114,7 +133,19 @@ export interface SolanaWorkspaceProviderProps {
   network: SolanaNetworkId;
   setNetwork: (network: SolanaNetworkId) => void;
   customRpcUrl?: string;
-  setCustomRpcUrl?: (url: string) => CustomRpcValidationResult;
+  setCustomRpcUrl?: (url: string | null) => CustomRpcValidationResult & { ok?: boolean };
+  rpcPool?: RpcPoolState;
+  probeRpcEndpoint?: (endpoint?: string) => Promise<RpcEndpointHealth | null>;
+  failoverToNextHealthyRpc?: (reason?: string) => Promise<string | null>;
+  selectRpcEndpoint?: (endpoint: string) => void;
+  reportRpcSuccess?: (endpoint: string, slot: number, latencyMs: number) => void;
+  reportRpcFailure?: (
+    endpoint: string,
+    error: unknown,
+    autoFailover: boolean,
+  ) => Promise<string | null>;
+  isTransactionInFlight?: boolean;
+  setTransactionInFlight?: (inFlight: boolean) => void;
   children: ReactNode;
 }
 
@@ -133,6 +164,14 @@ function SolanaWorkspaceProviderInner({
   setNetwork,
   customRpcUrl = '',
   setCustomRpcUrl: setCustomRpcUrlProp,
+  rpcPool,
+  probeRpcEndpoint,
+  failoverToNextHealthyRpc,
+  selectRpcEndpoint,
+  reportRpcSuccess,
+  reportRpcFailure,
+  isTransactionInFlight = false,
+  setTransactionInFlight,
   children,
   routerLocation,
   routerNavigate,
@@ -140,11 +179,15 @@ function SolanaWorkspaceProviderInner({
   const { connection } = useConnection();
   const { publicKey, sendTransaction } = useWallet();
   const setCustomRpcUrl = useCallback(
-    (url: string): CustomRpcValidationResult => {
+    (url: string | null): CustomRpcValidationResult & { ok?: boolean } => {
       if (setCustomRpcUrlProp) {
         return setCustomRpcUrlProp(url);
       }
-      return validateCustomRpcUrl(url);
+      if (url === null || url.trim() === '') {
+        return { valid: true, ok: true };
+      }
+      const res = validateCustomRpcUrl(url);
+      return { ...res, ok: res.valid };
     },
     [setCustomRpcUrlProp],
   );
@@ -164,17 +207,44 @@ function SolanaWorkspaceProviderInner({
     onEnterLiveMode: handleEnterLiveMode,
   });
 
-  const networkOption = useMemo(
-    () => getNetworkOptions(customRpcUrl)[network],
-    [network, customRpcUrl],
-  );
+  const [onboardingOpen, setOnboardingOpen] = useState(false);
+  const [onboardingStep, setOnboardingStep] = useState<DevnetOnboardingStep>(1);
+
+  const openDevnetOnboarding = useCallback((step: DevnetOnboardingStep = 1) => {
+    setOnboardingStep(step);
+    setOnboardingOpen(true);
+  }, []);
+
+  const closeDevnetOnboarding = useCallback(() => {
+    setOnboardingOpen(false);
+  }, []);
+
+  const networkOption = useMemo(() => {
+    const base = getNetworkOptions(customRpcUrl)[network];
+    if (!rpcPool || rpcPool.activeEndpoint === base.endpoint) {
+      return base;
+    }
+    return {
+      ...base,
+      endpoint: rpcPool.activeEndpoint,
+      explorerClusterParam: `?cluster=custom&customUrl=${encodeURIComponent(rpcPool.activeEndpoint)}`,
+    };
+  }, [network, customRpcUrl, rpcPool]);
   const programIdObj = useMemo(() => getArkheProgramId(), []);
   const programId = programIdObj.toBase58();
 
-  const live = useLiveSolanaTelemetry({ mode, connection, publicKey, programIdObj });
+  const live = useLiveSolanaTelemetry({
+    mode,
+    connection,
+    publicKey,
+    programIdObj,
+    endpoint: networkOption.endpoint,
+    reportRpcSuccess,
+    reportRpcFailure,
+  });
   onEnterLiveModeRef.current = live.resetTelemetryForLive;
 
-  const demo = useDemoWorkspaceState(mode, network, customRpcUrl);
+  const demo = useDemoWorkspaceState(mode, network, networkOption.endpoint);
 
   const onTransactionConfirmedRefresh = useCallback(() => {
     void live.refreshBalance();
@@ -191,7 +261,24 @@ function SolanaWorkspaceProviderInner({
       sendTransaction,
       settleDemoRoyalty: demo.settleDemoRoyalty,
       onTransactionConfirmedRefresh,
+      setTransactionInFlight,
     });
+
+  const safeProbeRpcEndpoint = useCallback(
+    async (endpoint?: string): Promise<RpcEndpointHealth | null> => {
+      if (mode === 'demo' || !probeRpcEndpoint) return null;
+      return probeRpcEndpoint(endpoint);
+    },
+    [mode, probeRpcEndpoint],
+  );
+
+  const safeFailoverToNextHealthyRpc = useCallback(
+    async (reason?: string): Promise<string | null> => {
+      if (mode === 'demo' || !failoverToNextHealthyRpc) return null;
+      return failoverToNextHealthyRpc(reason);
+    },
+    [mode, failoverToNextHealthyRpc],
+  );
 
   const airdropScopeKey = `${mode}:${network}:${customRpcUrl}:${publicKey?.toBase58() ?? ''}`;
   const [prevAirdropScopeKey, setPrevAirdropScopeKey] = useState(airdropScopeKey);
@@ -271,9 +358,19 @@ function SolanaWorkspaceProviderInner({
       isCustomRpcEditorOpen: mode === 'demo' ? false : isCustomRpcEditorOpen,
       openCustomRpcEditor,
       closeCustomRpcEditor,
+      rpcPool,
+      probeRpcEndpoint: safeProbeRpcEndpoint,
+      failoverToNextHealthyRpc: safeFailoverToNextHealthyRpc,
+      selectRpcEndpoint,
+      isTransactionInFlight,
+      onboardingOpen,
+      onboardingStep,
+      openDevnetOnboarding,
+      closeDevnetOnboarding,
       programId,
       telemetry: mode === 'demo' ? PAUSED_TELEMETRY : live.liveTelemetry,
       refreshTelemetry: live.refreshTelemetry,
+      refreshBalance: live.refreshBalance,
       balanceSol: mode === 'demo' ? null : live.liveBalanceSol,
       airdropStatus: mode === 'demo' ? IDLE_AIRDROP_STATUS : airdropStatus,
       requestDevnetAirdrop,
@@ -308,9 +405,19 @@ function SolanaWorkspaceProviderInner({
       isCustomRpcEditorOpen,
       openCustomRpcEditor,
       closeCustomRpcEditor,
+      rpcPool,
+      safeProbeRpcEndpoint,
+      safeFailoverToNextHealthyRpc,
+      selectRpcEndpoint,
+      isTransactionInFlight,
+      onboardingOpen,
+      onboardingStep,
+      openDevnetOnboarding,
+      closeDevnetOnboarding,
       programId,
       live.liveTelemetry,
       live.refreshTelemetry,
+      live.refreshBalance,
       live.liveBalanceSol,
       airdropStatus,
       requestDevnetAirdrop,

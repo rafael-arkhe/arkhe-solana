@@ -807,7 +807,7 @@ describe('RoyaltiesSolanaBlinks guided 3-step settlement stepper', () => {
 
     await waitFor(() => {
       expect(screen.getByTestId('review-simulation-error-alert').textContent).toContain(
-        'RPC 503 temporariamente indisponível',
+        'Falha de comunicação ou tempo limite no RPC Solana',
       );
     });
 

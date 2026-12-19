@@ -10,11 +10,13 @@ import {
 import { describe, expect, it, vi } from 'vitest';
 import {
   DEFAULT_ARKHE_PROGRAM_ID,
+  DEFAULT_DEVNET_RPC,
   getSolanaExplorerUrl,
   SOLANA_FAUCET_URL,
   SPL_MEMO_PROGRAM_ID,
-  validateCustomRpcUrl,
+  validateCustomRpcUrl as validateConfigCustomRpcUrl,
 } from '../solana/config';
+import { validateCustomRpcUrl } from '../solana/rpcPool';
 import { IDL } from './arkhe_verify';
 import {
   ANCHOR_AUTH_DOMAIN,
@@ -28,6 +30,7 @@ import {
   buildSettleRoyaltyTx,
   buildSettleRoyaltyWithMmrProofTx,
   buildVerifyMmrInclusionTx,
+  classifySolanaError,
   computeAnchorDiscriminator,
   decodeMmrInclusionProofHex,
   decodeMmrRootCheckpointData,
@@ -810,6 +813,48 @@ describe('arkhe_verify SPL Memo & minimal Anchor client', () => {
     expect(() => decodeMmrInclusionProofHex(`${proofHex}00`)).toThrow(/bytes extras/i);
   });
 
+  it('classifies HTTP 429 and insufficient-funds errors into structured recovery categories', () => {
+    const rateLimited = classifySolanaError(new Error('429 Too Many Requests'));
+    expect(rateLimited.category).toBe('rate_limited');
+    expect(rateLimited.recoveryAction).toBe('failover_rpc');
+    expect(rateLimited.onboardingStep).toBe(1);
+    expect(formatSolanaError(new Error('429 Too Many Requests'))).toContain('429');
+
+    const insufficient = classifySolanaError(
+      new Error('Attempt to debit an account but found no record of a prior credit'),
+    );
+    expect(insufficient.category).toBe('insufficient_funds');
+    expect(insufficient.recoveryAction).toBe('open_faucet');
+    expect(insufficient.onboardingStep).toBe(3);
+
+    const unreachable = classifySolanaError(new Error('RPC request timed out'));
+    expect(unreachable.category).toBe('rpc_unreachable');
+    expect(unreachable.recoveryAction).toBe('failover_rpc');
+    expect(unreachable.onboardingStep).toBe(1);
+
+    const rejected = classifySolanaError(new Error('User rejected the request'));
+    expect(rejected.category).toBe('user_rejected');
+    expect(rejected.recoveryAction).toBe('none');
+
+    // Explorer URL emits ?cluster=custom&customUrl=... whenever endpoint differs from default Devnet
+    expect(getSolanaExplorerUrl('tx', 'sig123', 'devnet', DEFAULT_DEVNET_RPC)).toBe(
+      'https://explorer.solana.com/tx/sig123?cluster=devnet',
+    );
+    const customRpc = 'https://devnet.helius-rpc.com/?api-key=demo';
+    expect(getSolanaExplorerUrl('tx', 'sig123', 'devnet', customRpc)).toBe(
+      `https://explorer.solana.com/tx/sig123?cluster=custom&customUrl=${encodeURIComponent(customRpc)}`,
+    );
+
+    // Custom RPC URL validation accepts HTTPS / localhost and rejects insecure remote HTTP
+    expect(validateCustomRpcUrl('https://devnet.example.org/')).toEqual({
+      valid: true,
+      normalizedUrl: 'https://devnet.example.org',
+    });
+    expect(validateCustomRpcUrl('http://127.0.0.1:8899').valid).toBe(true);
+    expect(validateCustomRpcUrl('http://rpc.insecure.example').valid).toBe(false);
+    expect(validateCustomRpcUrl('javascript:alert(1)').valid).toBe(false);
+  });
+
   it('formats HTTP 429 rate-limit and insufficient-funds errors with recovery guidance in pt-BR', () => {
     const rateLimitMessage = formatSolanaError(
       new Error('429 Too Many Requests: Public Devnet RPC limit reached'),
@@ -825,15 +870,15 @@ describe('arkhe_verify SPL Memo & minimal Anchor client', () => {
     expect(insufficientMessage).toContain('Solicitar 1 SOL');
     expect(insufficientMessage).toContain(SOLANA_FAUCET_URL);
 
-    expect(validateCustomRpcUrl('https://devnet.helius-rpc.com/?api-key=demo')).toEqual({
+    expect(validateConfigCustomRpcUrl('https://devnet.helius-rpc.com/?api-key=demo')).toEqual({
       valid: true,
       normalizedUrl: 'https://devnet.helius-rpc.com/?api-key=demo',
     });
-    expect(validateCustomRpcUrl('http://127.0.0.1:8899').valid).toBe(true);
-    expect(validateCustomRpcUrl('http://localhost:8899').valid).toBe(true);
-    expect(validateCustomRpcUrl('javascript:alert(1)').valid).toBe(false);
-    expect(validateCustomRpcUrl('data:text/plain,rpc').valid).toBe(false);
-    expect(validateCustomRpcUrl('http://remote-rpc.example.com').valid).toBe(false);
+    expect(validateConfigCustomRpcUrl('http://127.0.0.1:8899').valid).toBe(true);
+    expect(validateConfigCustomRpcUrl('http://localhost:8899').valid).toBe(true);
+    expect(validateConfigCustomRpcUrl('javascript:alert(1)').valid).toBe(false);
+    expect(validateConfigCustomRpcUrl('data:text/plain,rpc').valid).toBe(false);
+    expect(validateConfigCustomRpcUrl('http://remote-rpc.example.com').valid).toBe(false);
 
     expect(
       getSolanaExplorerUrl('tx', '5xTestSignature', 'custom', 'https://rpc.arkhe.example'),
