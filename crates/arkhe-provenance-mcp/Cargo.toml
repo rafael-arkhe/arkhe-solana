@@ -17,6 +17,7 @@ bs58 = "0.5"
 chrono = { version = "0.4", features = ["serde"] }
 circle-gateway = { path = "../../bridge/circle-gateway" }
 ed25519-dalek = "2"
+futures-util = "0.3"
 hex = "0.4"
 hmac = "0.12"
 http = "1"

@@ -1767,9 +1767,16 @@ pub trait RoyaltyReceiptSource: Send + Sync {
     /// Batched receipt lookup for all candidate work keys (e.g., requested `work_id`,
     /// canonical `work_uuid`, and `blake3_hash`) in a single round-trip.
     async fn receipts_for_work_keys(&self, work_keys: &[String]) -> Vec<CrossChainReceipt> {
+        use futures_util::stream::{self, StreamExt};
+
         let mut receipts = Vec::new();
-        for key in work_keys {
-            receipts.extend(self.receipts_for_work(key).await);
+        let lookups: Vec<_> = work_keys
+            .iter()
+            .map(|key| self.receipts_for_work(key))
+            .collect();
+        let mut stream = stream::iter(lookups).buffer_unordered(4);
+        while let Some(batch) = stream.next().await {
+            receipts.extend(batch);
         }
         receipts
     }

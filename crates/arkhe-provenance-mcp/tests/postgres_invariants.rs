@@ -1253,3 +1253,141 @@ async fn usage_events_evidence_lookups_use_partial_indexes_without_seq_scan() ->
     postgres.stop().await?;
     Ok(())
 }
+
+#[tokio::test]
+async fn mcp_royalty_status_overlaps_rpc_and_receipt_lookup() -> anyhow::Result<()> {
+    use arkhe_provenance_mcp::settlement::{
+        CrossChainReceipt, OnChainRoyaltyAccount, PreparedSolanaAnchorTx, RoyaltyReceiptSource,
+        SolanaAnchorRequest, SolanaSettlementPort, VerifiedSolanaAnchor,
+    };
+    use chrono::Utc;
+    use std::time::Instant;
+
+    struct DelayedSolanaSettlement {
+        delay: Duration,
+        account: OnChainRoyaltyAccount,
+    }
+
+    #[async_trait]
+    impl SolanaSettlementPort for DelayedSolanaSettlement {
+        fn is_enabled(&self) -> bool {
+            true
+        }
+
+        async fn prepare_anchor_transaction(
+            &self,
+            _request: SolanaAnchorRequest,
+        ) -> Result<Option<PreparedSolanaAnchorTx>, SettlementError> {
+            Ok(None)
+        }
+
+        async fn verify_anchor_transaction(
+            &self,
+            _tx_signature: &str,
+            _record_hash: &str,
+        ) -> Result<VerifiedSolanaAnchor, SettlementError> {
+            Err(SettlementError::Rpc("unused in test".into()))
+        }
+
+        async fn get_royalty_settlement(
+            &self,
+            _work_key: &str,
+        ) -> Result<Option<OnChainRoyaltyAccount>, SettlementError> {
+            tokio::time::sleep(self.delay).await;
+            Ok(Some(self.account.clone()))
+        }
+    }
+
+    struct DelayedReceiptSource {
+        delay: Duration,
+        receipts: Vec<CrossChainReceipt>,
+    }
+
+    #[async_trait]
+    impl RoyaltyReceiptSource for DelayedReceiptSource {
+        async fn receipts_for_work(&self, work_id: &str) -> Vec<CrossChainReceipt> {
+            tokio::time::sleep(self.delay).await;
+            self.receipts
+                .iter()
+                .filter(|r| r.work_id == work_id)
+                .cloned()
+                .collect()
+        }
+    }
+
+    let (postgres, pool) = temporary_postgres().await?;
+    sqlx::raw_sql(include_str!(
+        "../../../database/migrations/008_tenant_rls.sql"
+    ))
+    .execute(&pool)
+    .await?;
+
+    let work_uuid = Uuid::new_v4();
+    let blake3_hash = "b".repeat(64);
+    sqlx::query("INSERT INTO works (uuid, tenant_id, blake3_hash) VALUES ($1, $2, $3)")
+        .bind(work_uuid)
+        .bind("tenant-overlap")
+        .bind(&blake3_hash)
+        .execute(&pool)
+        .await?;
+    sqlx::query(
+        "INSERT INTO royalty_status (work_uuid, state, currency, source) VALUES ($1, 'registered', 'USDC', 'indexer')",
+    )
+    .bind(work_uuid)
+    .execute(&pool)
+    .await?;
+
+    let delay = Duration::from_millis(50);
+    let settlement = Arc::new(DelayedSolanaSettlement {
+        delay,
+        account: OnChainRoyaltyAccount {
+            account_address: "So1anaRoyaltyAccount111111111111111111111111".into(),
+            work_key: blake3_hash.clone(),
+            state: "anchored".into(),
+            currency: Some("USDC".into()),
+            authority: Some("4fYNw3dojWmQ4dXtSGE9epjRGy9pFSx62YypT7avPYvA".into()),
+            metadata_uri: Some("https://arkhe.example/c2pa/work-overlap".into()),
+            anchored_at_slot: Some(312_440_500),
+            tx_signature: None,
+            slot: 312_440_500,
+        },
+    });
+    let receipt_source = Arc::new(DelayedReceiptSource {
+        delay,
+        receipts: vec![CrossChainReceipt {
+            receipt_id: "cctp-overlap-1".into(),
+            work_id: blake3_hash.clone(),
+            protocol: SettlementProtocol::CircleCctp,
+            status: "settled".into(),
+            amount_minor_units: 500_000,
+            currency: "USDC".into(),
+            solana_tx_signature: "sol_sig_overlap_1".into(),
+            source_tx_hash: Some("0xoverlap".into()),
+            recorded_at: Utc::now(),
+        }],
+    });
+
+    let store =
+        RoyaltyStore::with_settlement_and_receipts(pool.clone(), settlement, receipt_source);
+
+    let started = Instant::now();
+    let status = store.get(&work_uuid.to_string(), "tenant-overlap").await?;
+    let elapsed = started.elapsed();
+
+    assert!(
+        elapsed < Duration::from_millis(90),
+        "expected Solana RPC reconciliation and receipt lookups to overlap (<90ms), took {elapsed:?}"
+    );
+    assert!(status.found);
+    assert_eq!(status.work_uuid, Some(work_uuid));
+    assert!(status.onchain_settlement.is_some());
+    assert_eq!(status.bridge_receipts.len(), 1);
+    assert_eq!(status.reconciled_state.as_deref(), Some("settled"));
+    assert_eq!(status.reconciled_total_minor_units, 500_000);
+    assert!(status.discrepancy_detected);
+    assert_eq!(status.reconciliation, ReconciliationState::Drifted);
+
+    pool.close().await;
+    postgres.stop().await?;
+    Ok(())
+}
