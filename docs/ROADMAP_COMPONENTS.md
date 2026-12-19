@@ -8,7 +8,7 @@ Este documento cataloga os componentes ativos do repositório `arkhe-solana` e m
 
 ### Membros Ativos do Workspace Cargo (`Cargo.toml`)
 
-Os 5 crates abaixo são os únicos membros compilados e testados no workspace Rust raiz (`Cargo.toml`):
+Os 4 crates abaixo são os únicos membros compilados e testados no workspace Rust raiz (`Cargo.toml`):
 
 | Crate | Caminho | Status | Função |
 | --- | --- | --- | --- |
@@ -16,7 +16,6 @@ Os 5 crates abaixo são os únicos membros compilados e testados no workspace Ru
 | `arkhe-provenance-mcp` | `crates/arkhe-provenance-mcp` | `active` | Servidor MCP de proveniência, medição, preflight e royalties |
 | `arkhe-attestation` | `crates/arkhe-attestation` | `active` | Grafo de atestação, hashing e relatórios JUnit |
 | `arkhe-finance` | `crates/arkhe-finance` | `active` | Provas de ação, políticas financeiras e verificações temporais |
-| `arkhe-boot` | `crates/arkhe-boot` | `active` | Inicialização e seleção de backend |
 
 ### Componentes Ativos Fora do Workspace Raiz
 

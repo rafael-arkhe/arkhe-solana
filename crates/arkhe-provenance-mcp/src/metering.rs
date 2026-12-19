@@ -54,6 +54,12 @@ pub trait UsageLedgerPort: Send + Sync {
     ) -> Result<Option<ExistingUsage>, MeteringError>;
 
     async fn append(&self, event: UsageEvent) -> Result<(), MeteringError>;
+
+    async fn tenant_owns_evidence(
+        &self,
+        tenant_id: &str,
+        digest: &str,
+    ) -> Result<bool, MeteringError>;
 }
 
 #[derive(Clone)]
@@ -270,5 +276,13 @@ impl UsageLedgerPort for UsageLedger {
             .map_err(|e| MeteringError::Unavailable(e.to_string()))?;
 
         Ok(())
+    }
+
+    async fn tenant_owns_evidence(
+        &self,
+        tenant_id: &str,
+        digest: &str,
+    ) -> Result<bool, MeteringError> {
+        UsageLedger::tenant_owns_evidence(self, tenant_id, digest).await
     }
 }

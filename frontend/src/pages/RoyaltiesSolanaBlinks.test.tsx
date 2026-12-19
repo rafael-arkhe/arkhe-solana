@@ -1,10 +1,20 @@
 // @vitest-environment jsdom
 
-import { PublicKey } from '@solana/web3.js';
-import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { PublicKey, Transaction } from '@solana/web3.js';
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import RoyaltiesSolanaBlinks from './RoyaltiesSolanaBlinks';
+
+vi.mock('../anchor/client', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../anchor/client')>();
+  return {
+    ...actual,
+    buildSettleRoyaltyTx: vi.fn(async () => ({
+      transaction: new Transaction(),
+    })),
+  };
+});
 
 const CHECKPOINT_AUTHORITY = new PublicKey(new Uint8Array(32).fill(5)).toBase58();
 const OTHER_AUTHORITY = new PublicKey(new Uint8Array(32).fill(9)).toBase58();
@@ -16,7 +26,12 @@ const SIGNATURE_HEX = 'c3'.repeat(64);
 const CURRENT_SLOT = 532_876_487;
 
 const mockExecuteAnchorTransaction = vi.fn();
+const mockPreviewTransaction = vi.fn();
 const mockSettleDemoRoyalty = vi.fn();
+const mockGetRecordExplorerUrl = vi.fn(
+  ({ signature, isDemo }: { signature: string; isDemo?: boolean }) =>
+    isDemo ? null : `https://explorer.solana.com/tx/${signature}?cluster=devnet`,
+);
 
 const DEFAULT_MMR_CHECKPOINT = {
   pda: 'CheckpointPDA1111111111111111111111111111111',
@@ -58,10 +73,13 @@ const mockWorkspaceState: {
   };
   mmrCheckpoint: typeof DEFAULT_MMR_CHECKPOINT | null;
   programId: string;
+  balanceSol: number | null;
   isLoadingWorks: boolean;
   refreshWorks: ReturnType<typeof vi.fn>;
   refreshTelemetry: ReturnType<typeof vi.fn>;
+  getRecordExplorerUrl: ReturnType<typeof vi.fn>;
   executeAnchorTransaction: ReturnType<typeof vi.fn>;
+  previewTransaction?: ReturnType<typeof vi.fn>;
   settleDemoRoyalty: ReturnType<typeof vi.fn>;
 } = {
   mode: 'live',
@@ -95,10 +113,13 @@ const mockWorkspaceState: {
   },
   mmrCheckpoint: DEFAULT_MMR_CHECKPOINT,
   programId: '85bCURXZaXqGuFG6iwAUVnjexm5FwNZwUj9odzUAJwaY',
+  balanceSol: null,
   isLoadingWorks: false,
   refreshWorks: vi.fn(),
   refreshTelemetry: vi.fn(),
+  getRecordExplorerUrl: mockGetRecordExplorerUrl,
   executeAnchorTransaction: mockExecuteAnchorTransaction,
+  previewTransaction: undefined,
   settleDemoRoyalty: mockSettleDemoRoyalty,
 };
 
@@ -117,8 +138,12 @@ describe('RoyaltiesSolanaBlinks guided 3-step settlement stepper', () => {
   beforeEach(() => {
     mockWorkspaceState.mode = 'live';
     mockWorkspaceState.mmrCheckpoint = DEFAULT_MMR_CHECKPOINT;
+    mockWorkspaceState.balanceSol = null;
+    mockWorkspaceState.previewTransaction = undefined;
     mockExecuteAnchorTransaction.mockReset();
+    mockPreviewTransaction.mockReset();
     mockSettleDemoRoyalty.mockReset();
+    mockGetRecordExplorerUrl.mockClear();
   });
 
   afterEach(() => {
@@ -141,6 +166,7 @@ describe('RoyaltiesSolanaBlinks guided 3-step settlement stepper', () => {
 
     await user.click(screen.getByRole('button', { name: 'Continuar para Voucher' }));
     expect(screen.getByTestId('settlement-step-2')).toBeTruthy();
+    expect(screen.queryByLabelText(/Prova de Inclusão AKG-MMR-v2/i)).toBeNull();
 
     // Navigate back to Step 1 and verify entered data is preserved
     await user.click(screen.getByRole('button', { name: 'Voltar' }));
@@ -437,5 +463,234 @@ describe('RoyaltiesSolanaBlinks guided 3-step settlement stepper', () => {
     expect(activeStep2Badge?.className).toContain('border-primary');
     expect(activeStep2Badge?.className).toContain('text-on-primary');
     expect(activeStep2Badge?.className).not.toContain('bg-[#7c3aed]/20');
+  });
+
+  it('displays fee/rent preview, blocks insufficient balance before signing, surfaces normalized execution error, and links Solana Explorer on confirmation', async () => {
+    const user = userEvent.setup();
+    const validVoucherJson = JSON.stringify({
+      authority: CHECKPOINT_AUTHORITY,
+      settlementId: SETTLEMENT_ID,
+      expirySlot: CURRENT_SLOT + 142,
+      signature: SIGNATURE_HEX,
+    });
+
+    const advanceToStep3 = async () => {
+      await user.click(screen.getByRole('button', { name: 'Sinfonia Criptográfica #014' }));
+      await user.click(screen.getByRole('button', { name: 'Continuar para Voucher' }));
+      if (mockWorkspaceState.mode === 'live') {
+        fireEvent.paste(screen.getByTestId('voucher-dropzone'), {
+          clipboardData: { getData: () => validVoucherJson },
+        });
+      }
+      await user.click(screen.getByRole('button', { name: 'Continuar para Revisão' }));
+      expect(screen.getByTestId('settlement-step-3')).toBeTruthy();
+    };
+
+    // 1. Live mode with insufficient balance: shows fee, rent, total, balance and blocks signing
+    mockWorkspaceState.balanceSol = 0.01;
+    mockWorkspaceState.previewTransaction = mockPreviewTransaction;
+    mockPreviewTransaction.mockResolvedValue({
+      feeLamports: 5_000,
+      rentLamports: 1_956_240,
+      simulationError: null,
+    });
+
+    render(<RoyaltiesSolanaBlinks />);
+    await advanceToStep3();
+
+    await waitFor(() => {
+      expect(mockPreviewTransaction).toHaveBeenCalledTimes(1);
+      expect(screen.getByTestId('review-estimated-total').textContent).toBe('0,051961 SOL');
+    });
+
+    expect(mockPreviewTransaction).toHaveBeenCalledWith(expect.anything(), {
+      rentAccountDataLength: 153,
+    });
+    expect(screen.getByText('0,000005 SOL')).toBeTruthy();
+    expect(screen.getByText('0,001956 SOL')).toBeTruthy();
+    expect(screen.getByText('0,01 SOL')).toBeTruthy();
+
+    const balanceAlert = screen.getByTestId('review-insufficient-balance-alert');
+    expect(balanceAlert.getAttribute('role')).toBe('alert');
+    expect(balanceAlert.textContent).toMatch(/Saldo insuficiente em SOL/i);
+
+    const blockedSubmitBtn = screen.getByRole('button', {
+      name: 'Confirmar e Assinar Transferência',
+    }) as HTMLButtonElement;
+    expect(blockedSubmitBtn.disabled).toBe(true);
+    expect(mockExecuteAnchorTransaction).not.toHaveBeenCalled();
+
+    // 2. Pre-signature simulation failure blocks signing
+    cleanup();
+    mockWorkspaceState.balanceSol = 2.0;
+    mockPreviewTransaction.mockReset();
+    mockPreviewTransaction.mockResolvedValue({
+      feeLamports: 5_000,
+      rentLamports: 1_956_240,
+      simulationError: 'Voucher já utilizado on-chain.',
+    });
+
+    render(<RoyaltiesSolanaBlinks />);
+    await advanceToStep3();
+
+    await waitFor(() => {
+      expect(screen.getByTestId('review-simulation-error-alert').textContent).toContain(
+        'Voucher já utilizado on-chain.',
+      );
+    });
+    expect(
+      (
+        screen.getByRole('button', {
+          name: 'Confirmar e Assinar Transferência',
+        }) as HTMLButtonElement
+      ).disabled,
+    ).toBe(true);
+
+    // 3. Sufficient balance & clean simulation: surfaces normalized inline error, then Explorer link + copy
+    cleanup();
+    mockWorkspaceState.balanceSol = 2.0;
+    mockPreviewTransaction.mockReset();
+    mockPreviewTransaction.mockResolvedValue({
+      feeLamports: 5_000,
+      rentLamports: 1_956_240,
+      simulationError: null,
+    });
+
+    const normalizedError =
+      'Assinatura cancelada pelo usuário na carteira. Nenhuma transação foi enviada.';
+    mockExecuteAnchorTransaction.mockResolvedValueOnce({
+      signature: null,
+      error: normalizedError,
+    });
+
+    render(<RoyaltiesSolanaBlinks />);
+    await advanceToStep3();
+
+    const submitBtn = screen.getByRole('button', {
+      name: 'Confirmar e Assinar Transferência',
+    }) as HTMLButtonElement;
+    await waitFor(() => {
+      expect(submitBtn.disabled).toBe(false);
+    });
+
+    await user.click(submitBtn);
+    await waitFor(() => {
+      expect(screen.getByRole('alert').textContent).toBe(normalizedError);
+    });
+
+    // Successful execution renders Explorer link and copy button with aria-live feedback
+    const confirmedSig = '5xConfirmedSig123456';
+    mockExecuteAnchorTransaction.mockImplementationOnce(
+      async (opts: { onConfirmed?: (sig: string, slot?: number) => void }) => {
+        opts.onConfirmed?.(confirmedSig, CURRENT_SLOT + 1);
+        return { signature: confirmedSig, slot: CURRENT_SLOT + 1, error: null };
+      },
+    );
+
+    const writeTextMock = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, 'clipboard', {
+      configurable: true,
+      value: { writeText: writeTextMock },
+    });
+
+    await user.click(submitBtn);
+    await waitFor(() => {
+      expect(screen.getByText(confirmedSig)).toBeTruthy();
+    });
+
+    const explorerLink = screen.getByRole('link', {
+      name: /Ver no Solana Explorer/i,
+    }) as HTMLAnchorElement;
+    expect(explorerLink.getAttribute('href')).toBe(
+      `https://explorer.solana.com/tx/${confirmedSig}?cluster=devnet`,
+    );
+    expect(explorerLink.getAttribute('target')).toBe('_blank');
+
+    await user.click(screen.getByRole('button', { name: 'Copiar assinatura' }));
+    await waitFor(() => {
+      expect(writeTextMock).toHaveBeenCalledWith(confirmedSig);
+      expect(screen.getByTestId('copy-signature-status').textContent).toBe(
+        'Assinatura da transação copiada para a área de transferência.',
+      );
+    });
+    expect(screen.getByTestId('copy-signature-status').getAttribute('aria-live')).toBe('polite');
+
+    // 4. Demo mode skips RPC preview and never renders Explorer links
+    cleanup();
+    mockWorkspaceState.mode = 'demo';
+    mockWorkspaceState.balanceSol = null;
+    mockPreviewTransaction.mockReset();
+    mockSettleDemoRoyalty.mockReturnValue({
+      signature: 'DemoRoyaltySig1',
+      slot: 123,
+    });
+
+    render(<RoyaltiesSolanaBlinks />);
+    await advanceToStep3();
+
+    expect(mockPreviewTransaction).not.toHaveBeenCalled();
+    await user.click(screen.getByRole('button', { name: 'Simular Liquidação Local (Demo)' }));
+    await waitFor(() => {
+      expect(screen.getByText('DemoRoyaltySig1')).toBeTruthy();
+    });
+    expect(screen.queryByRole('link', { name: /Ver no Solana Explorer/i })).toBeNull();
+  });
+
+  it('retries_step3_simulation_after_rpc_error_and_hides_zero_fees', async () => {
+    const user = userEvent.setup();
+    const validVoucherJson = JSON.stringify({
+      authority: CHECKPOINT_AUTHORITY,
+      settlementId: SETTLEMENT_ID,
+      expirySlot: CURRENT_SLOT + 142,
+      signature: SIGNATURE_HEX,
+    });
+
+    mockWorkspaceState.balanceSol = 2.0;
+    mockWorkspaceState.previewTransaction = mockPreviewTransaction;
+    mockPreviewTransaction
+      .mockRejectedValueOnce(new Error('RPC 503 temporariamente indisponível'))
+      .mockResolvedValueOnce({
+        feeLamports: 5_000,
+        rentLamports: 1_956_240,
+        simulationError: null,
+      });
+
+    render(<RoyaltiesSolanaBlinks />);
+
+    await user.click(screen.getByRole('button', { name: 'Sinfonia Criptográfica #014' }));
+    await user.click(screen.getByRole('button', { name: 'Continuar para Voucher' }));
+    fireEvent.paste(screen.getByTestId('voucher-dropzone'), {
+      clipboardData: { getData: () => validVoucherJson },
+    });
+    await user.click(screen.getByRole('button', { name: 'Continuar para Revisão' }));
+    expect(screen.getByTestId('settlement-step-3')).toBeTruthy();
+
+    await waitFor(() => {
+      expect(screen.getByTestId('review-simulation-error-alert').textContent).toContain(
+        'RPC 503 temporariamente indisponível',
+      );
+    });
+
+    expect(screen.getByTestId('review-estimated-fee').textContent).toBe('—');
+    expect(screen.getByTestId('review-estimated-rent').textContent).toBe('—');
+    expect(screen.getByTestId('review-estimated-total').textContent).toBe('—');
+    expect(screen.queryByText('0,00 SOL')).toBeNull();
+
+    const submitBtn = screen.getByRole('button', {
+      name: 'Confirmar e Assinar Transferência',
+    }) as HTMLButtonElement;
+    expect(submitBtn.disabled).toBe(true);
+
+    const retryBtn = screen.getByRole('button', { name: 'Tentar simulação novamente' });
+    await user.click(retryBtn);
+
+    await waitFor(() => {
+      expect(mockPreviewTransaction).toHaveBeenCalledTimes(2);
+      expect(screen.queryByTestId('review-simulation-error-alert')).toBeNull();
+      expect(screen.getByTestId('review-estimated-fee').textContent).toBe('0,000005 SOL');
+      expect(screen.getByTestId('review-estimated-rent').textContent).toBe('0,001956 SOL');
+      expect(screen.getByTestId('review-estimated-total').textContent).toBe('0,051961 SOL');
+      expect(submitBtn.disabled).toBe(false);
+    });
   });
 });

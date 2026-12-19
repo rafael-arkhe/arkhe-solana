@@ -1,8 +1,9 @@
-use crate::auth::AuthenticatedTenant;
+use crate::auth::{AuthSource, AuthenticatedTenant, SCOPE_RUNTIME_EVIDENCE_READ};
 use crate::metering::{MeteringError, UsageEvent, UsageLedgerPort};
 use crate::preflight::{PreflightError, PreflightPort, PreflightRequest, VerifiedPreflight};
 use crate::runtime_client::{
-    NoopRuntimeEvidenceClient, RuntimeEvidenceEnvelope, RuntimeEvidenceError, RuntimeEvidencePort,
+    normalize_digest_hex, NoopRuntimeEvidenceClient, RuntimeEvidenceEnvelope, RuntimeEvidenceError,
+    RuntimeEvidencePort,
 };
 use crate::settlement::{
     AnchorSettlementInput, AnchorSettlementOutcome, BridgeDispatchSpec, NoopSettlementAnchor,
@@ -276,25 +277,62 @@ impl ProvenanceService {
         let evidence_hash = sha256_hex(&verified.raw_response);
 
         let runtime_evidence_verified = if self.runtime_evidence.is_enabled() {
-            let candidate_digest = request
+            let requested_digest = request
                 .runtime_evidence_digest
                 .as_deref()
                 .map(str::trim)
-                .filter(|value| !value.is_empty())
-                .or_else(|| {
-                    verified
-                        .evidence
-                        .envelope_hash
-                        .as_deref()
-                        .map(str::trim)
-                        .filter(|value| !value.is_empty())
-                });
+                .filter(|value| !value.is_empty());
+            let verified_envelope_digest = verified
+                .evidence
+                .envelope_hash
+                .as_deref()
+                .map(str::trim)
+                .filter(|value| !value.is_empty());
+            let candidate_digest = requested_digest.or(verified_envelope_digest);
 
             if let Some(digest) = candidate_digest {
-                let envelope = self
+                if auth.auth_source == AuthSource::BearerJwt
+                    && !auth.has_scope(SCOPE_RUNTIME_EVIDENCE_READ)
+                {
+                    return Err(ProvenanceError::Unauthorized(format!(
+                        "authorization denied: missing required scope {SCOPE_RUNTIME_EVIDENCE_READ}"
+                    )));
+                }
+
+                let normalized_digest = normalize_digest_hex(digest)?;
+                let derived_from_verified_artifact = verified.evidence.result == "PASS"
+                    && verified_envelope_digest
+                        .is_some_and(|value| value.eq_ignore_ascii_case(&normalized_digest));
+
+                if !derived_from_verified_artifact {
+                    let owns_evidence = self
+                        .ledger
+                        .tenant_owns_evidence(verified_tenant_id, &normalized_digest)
+                        .await?;
+                    if !owns_evidence {
+                        return Err(ProvenanceError::Unauthorized(
+                            "authorization denied: runtime evidence digest not owned by authenticated tenant".into(),
+                        ));
+                    }
+                }
+
+                let mut envelope = self
                     .runtime_evidence
-                    .get_evidence(verified_tenant_id, digest)
+                    .get_evidence(verified_tenant_id, &normalized_digest)
                     .await?;
+                if !envelope
+                    .record_hash
+                    .trim()
+                    .eq_ignore_ascii_case(&normalized_digest)
+                {
+                    return Err(ProvenanceError::RuntimeEvidence(
+                        RuntimeEvidenceError::InvalidResponse(
+                            "runtime evidence record_hash mismatch".into(),
+                        ),
+                    ));
+                }
+                envelope.record_hash = normalized_digest.clone();
+
                 let object_verified = if let Some(kind) = request
                     .runtime_object_kind
                     .as_deref()
@@ -303,7 +341,7 @@ impl ProvenanceService {
                 {
                     let _ = self
                         .runtime_evidence
-                        .get_object(verified_tenant_id, kind, digest)
+                        .get_object(verified_tenant_id, kind, &normalized_digest)
                         .await?;
                     true
                 } else {
@@ -1102,12 +1140,21 @@ mod tests {
     #[tokio::test]
     async fn runtime_evidence_verified_before_unsigned_tx_preparation_and_linked_in_usage_event() {
         let digest = "c".repeat(64);
+        let digest_for_ownership = digest.clone();
         let digest_for_ledger = digest.clone();
         let mut ledger = MockUsageLedgerPort::new();
         ledger
             .expect_find_idempotency()
             .times(1)
             .returning(|_, _| Ok(None));
+        ledger
+            .expect_tenant_owns_evidence()
+            .with(
+                predicate::eq("tenant-test".to_string()),
+                predicate::eq(digest_for_ownership),
+            )
+            .times(1)
+            .returning(|_, _| Ok(true));
         ledger
             .expect_append()
             .withf(move |event: &UsageEvent| {

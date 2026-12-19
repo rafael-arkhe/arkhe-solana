@@ -40,6 +40,23 @@ export function getConfiguredDevnetRpc(): string {
   return fromEnv && fromEnv.length > 0 ? fromEnv : DEFAULT_DEVNET_RPC;
 }
 
+/**
+ * Returns the configured HTTP issuer URL for `ARKHE-ANCHOR-V1` Ed25519
+ * pre-authorizations (`VITE_ARKHE_ANCHOR_ISSUER_URL`), or `null` when absent.
+ */
+export function getAnchorIssuerUrl(): string | null {
+  const fromEnv = import.meta.env.VITE_ARKHE_ANCHOR_ISSUER_URL?.trim();
+  return fromEnv && fromEnv.length > 0 ? fromEnv : null;
+}
+
+/**
+ * Explicit capability flag indicating whether live `anchor_record`
+ * pre-authorization issuance is configured in the current environment.
+ */
+export function isLiveAnchorIssuerConfigured(): boolean {
+  return getAnchorIssuerUrl() !== null;
+}
+
 export function validateCustomRpcUrl(rawUrl: string): CustomRpcValidationResult {
   const trimmed = rawUrl.trim();
   if (!trimmed) {
