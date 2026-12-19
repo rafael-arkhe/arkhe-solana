@@ -32,6 +32,7 @@ export interface RoyaltyReviewStepProps {
   formattedSol: string;
   lamportsPreview: bigint;
   programId: string;
+  settlementInstruction?: 'settleRoyalty' | 'settleRoyaltyWithMmrProof';
   voucherAuthorityInput: string;
   expirySlotInput: string;
   settlementIdInput: string;
@@ -62,6 +63,7 @@ export function RoyaltyReviewStep({
   formattedSol,
   lamportsPreview,
   programId,
+  settlementInstruction = 'settleRoyalty',
   voucherAuthorityInput,
   expirySlotInput,
   settlementIdInput,
@@ -305,7 +307,7 @@ export function RoyaltyReviewStep({
               <dt className="text-on-surface-variant">
                 {t('royalties.technicalInstructionLabel')}
               </dt>
-              <dd className="text-primary">settleRoyalty</dd>
+              <dd className="text-primary">{settlementInstruction}</dd>
             </div>
             <div className="flex flex-wrap justify-between gap-2">
               <dt className="text-on-surface-variant">{t('royalties.technicalProgramLabel')}</dt>

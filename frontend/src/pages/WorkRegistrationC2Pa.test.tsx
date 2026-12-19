@@ -1,12 +1,14 @@
 // @vitest-environment jsdom
 
-import { PublicKey } from '@solana/web3.js';
+import { PublicKey, Transaction } from '@solana/web3.js';
 import { cleanup, createEvent, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { hash as blake3WasmHash } from 'blake3-wasm-rs';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import * as anchorClient from '../anchor/client';
 import { resetBackendCache } from '../gpu/backend';
 import { disposeWebGPUHasher } from '../gpu/hash';
+import { DEFAULT_ARKHE_PROGRAM_ID } from '../solana/config';
 import WorkRegistrationC2Pa from './WorkRegistrationC2Pa';
 
 const mockSetMode = vi.fn();
@@ -18,24 +20,32 @@ const mockWalletState: {
   publicKey: null,
 };
 
+const mockExecuteAnchorTransaction = vi.fn();
+const mockRegisterDemoWork = vi.fn(() => ({ signature: 'demo-sig' }));
+const mockGetRecordExplorerUrl = vi.fn(() => null as string | null);
+
 const mockWorkspaceState: {
   mode: 'demo' | 'live';
-  setMode: ReturnType<typeof vi.fn>;
+  setMode: typeof mockSetMode;
   works: never[];
   network: 'devnet';
   programId: string;
-  executeAnchorTransaction: ReturnType<typeof vi.fn>;
-  registerDemoWork: ReturnType<typeof vi.fn>;
-  getRecordExplorerUrl: ReturnType<typeof vi.fn>;
+  mmrCheckpoint: { authority: string } | null;
+  telemetry: { slot: number | null };
+  executeAnchorTransaction: typeof mockExecuteAnchorTransaction;
+  registerDemoWork: typeof mockRegisterDemoWork;
+  getRecordExplorerUrl: typeof mockGetRecordExplorerUrl;
 } = {
   mode: 'demo',
   setMode: mockSetMode,
   works: [],
   network: 'devnet',
-  programId: '85bCURXZaXqGuFG6iwAUVnjexm5FwNZwUj9odzUAJwaY',
-  executeAnchorTransaction: vi.fn(),
-  registerDemoWork: vi.fn(() => ({ signature: 'demo-sig' })),
-  getRecordExplorerUrl: vi.fn(() => null),
+  programId: DEFAULT_ARKHE_PROGRAM_ID,
+  mmrCheckpoint: null,
+  telemetry: { slot: null },
+  executeAnchorTransaction: mockExecuteAnchorTransaction,
+  registerDemoWork: mockRegisterDemoWork,
+  getRecordExplorerUrl: mockGetRecordExplorerUrl,
 };
 
 vi.mock('@solana/wallet-adapter-react', () => ({
@@ -111,6 +121,16 @@ describe('WorkRegistrationC2Pa BLAKE3 consumer seam', () => {
   const originalWebAssembly = globalThis.WebAssembly;
 
   beforeEach(() => {
+    mockSetMode.mockClear();
+    mockWalletState.connected = false;
+    mockWalletState.publicKey = null;
+    mockWorkspaceState.mode = 'demo';
+    mockWorkspaceState.mmrCheckpoint = null;
+    mockWorkspaceState.telemetry = { slot: null };
+    mockExecuteAnchorTransaction.mockReset();
+    mockRegisterDemoWork.mockClear();
+    mockGetRecordExplorerUrl.mockReset();
+    mockGetRecordExplorerUrl.mockReturnValue(null);
     disposeWebGPUHasher();
     resetBackendCache();
     mockWorkspaceState.mode = 'demo';
@@ -303,6 +323,102 @@ describe('WorkRegistrationC2Pa BLAKE3 consumer seam', () => {
     });
 
     expect(screen.getByText(/Selecionado: obra-teste\.png/i)).toBeTruthy();
+  });
+
+  it('submits_live_anchor_record_with_authorization', async () => {
+    const creatorKey = new PublicKey(new Uint8Array(32).fill(4));
+    const checkpointAuthority = new PublicKey(new Uint8Array(32).fill(7));
+    const currentSlot = 500_000;
+    const fakeTx = new Transaction();
+    const buildAnchorRecordSpy = vi.spyOn(anchorClient, 'buildAnchorRecordTx').mockResolvedValue({
+      transaction: fakeTx,
+      checkpointPda: checkpointAuthority,
+      workPda: creatorKey,
+      bump: 255,
+      authorizationMessage: new Uint8Array(120),
+      memoPayload: {
+        v: 'arkhe-memo-v1',
+        record_hash: '00'.repeat(32),
+        metadata_uri: 'ipfs://bafybeigdyrzt5sfp7udm7hu76uh7y26nf3efuylqabf3oclgtqy55fbzdi',
+        authority: creatorKey.toBase58(),
+      },
+      memoSerialized: '{}',
+      memoBytes: new Uint8Array(2),
+    });
+
+    mockWalletState.connected = true;
+    mockWalletState.publicKey = creatorKey;
+    mockWorkspaceState.mode = 'live';
+    mockWorkspaceState.mmrCheckpoint = { authority: checkpointAuthority.toBase58() };
+    mockWorkspaceState.telemetry = { slot: currentSlot };
+
+    let builtTransaction: Transaction | null = null;
+    mockExecuteAnchorTransaction.mockImplementation(
+      async (opts: {
+        instruction: string;
+        buildTransaction: () => Promise<Transaction>;
+        onConfirmed?: (sig: string) => void;
+      }) => {
+        builtTransaction = await opts.buildTransaction();
+        opts.onConfirmed?.('live-anchor-sig-001');
+        return { signature: 'live-anchor-sig-001', slot: currentSlot + 1 };
+      },
+    );
+
+    const user = userEvent.setup();
+    render(<WorkRegistrationC2Pa />);
+
+    // Page copy reflects anchor_record + Work PDA (no contradictory SPL Memo v2 rent-free claim)
+    expect(screen.getAllByText(/anchor_record/i).length).toBeGreaterThanOrEqual(1);
+    expect(screen.queryByText(/SPL Memo v2/i)).toBeNull();
+
+    // Compute real BLAKE3 digest
+    const payload = 'obra-live-c2pa-001';
+    const expectedHash = blake3WasmHash(new TextEncoder().encode(payload));
+    await user.type(screen.getByLabelText(/calcule o resumo diretamente/i), payload);
+    await user.click(screen.getByRole('button', { name: /Calcular BLAKE3/i }));
+    await waitFor(() => {
+      expect(screen.getByText(`0x${bytesToHex(expectedHash)}`)).toBeTruthy();
+    });
+
+    const metadataUri = 'ipfs://bafybeigdyrzt5sfp7udm7hu76uh7y26nf3efuylqabf3oclgtqy55fbzdi';
+    await user.type(screen.getByLabelText(/URI de Metadados/i), metadataUri);
+
+    // Without ARKHE-ANCHOR-V1 pre-authorization, submit button is disabled and prior notice is shown
+    const submitButton = screen.getByRole('button', {
+      name: /Assinar e Registrar Obra/i,
+    }) as HTMLButtonElement;
+    expect(submitButton.disabled).toBe(true);
+    expect(screen.getByText(/O envio permanece desabilitado/i)).toBeTruthy();
+
+    // Paste valid ARKHE-ANCHOR-V1 JSON pre-authorization
+    const authJson = JSON.stringify({
+      domain: 'ARKHE-ANCHOR-V1',
+      authority: checkpointAuthority.toBase58(),
+      expiry: currentSlot + 500,
+      signature: 'ab'.repeat(64),
+    });
+    const authTextarea = screen.getByLabelText(/Pré-autorização ARKHE-ANCHOR-V1/i);
+    fireEvent.change(authTextarea, { target: { value: authJson } });
+
+    expect(submitButton.disabled).toBe(false);
+    await user.click(submitButton);
+
+    await waitFor(() => {
+      expect(screen.getByText('live-anchor-sig-001')).toBeTruthy();
+    });
+
+    expect(mockExecuteAnchorTransaction).toHaveBeenCalledTimes(1);
+    expect(mockExecuteAnchorTransaction.mock.calls[0][0].instruction).toBe('anchorRecord');
+    expect(buildAnchorRecordSpy).toHaveBeenCalledTimes(1);
+    const builderArgs = buildAnchorRecordSpy.mock.calls[0][0];
+    expect(builderArgs.authority.equals(creatorKey)).toBe(true);
+    expect(builderArgs.recordHash).toEqual(expectedHash);
+    expect(builderArgs.metadataUri).toBe(metadataUri);
+    expect(builderArgs.authorization.authority.equals(checkpointAuthority)).toBe(true);
+    expect(builderArgs.authorization.expirySlot).toBe(BigInt(currentSlot + 500));
+    expect(builderArgs.authorization.signature).toEqual(new Uint8Array(64).fill(0xab));
+    expect(builtTransaction).toBe(fakeTx);
   });
 
   it('discloses ARKHE-ANCHOR-V1 prerequisite upfront in Live mode, disables submit without issuer, offers Demo Offline CTA, and never advertises SPL Memo v2', async () => {

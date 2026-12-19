@@ -4,6 +4,8 @@ import { PublicKey, Transaction } from '@solana/web3.js';
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import * as anchorClient from '../anchor/client';
+import { bytesToHex } from '../solana/config';
 import RoyaltiesSolanaBlinks from './RoyaltiesSolanaBlinks';
 import {
   buildRoyaltyDeepLink,
@@ -149,6 +151,7 @@ describe('RoyaltiesSolanaBlinks guided 3-step settlement stepper', () => {
     mockPreviewTransaction.mockReset();
     mockSettleDemoRoyalty.mockReset();
     mockGetRecordExplorerUrl.mockClear();
+    vi.mocked(anchorClient.buildSettleRoyaltyTx).mockClear();
   });
 
   afterEach(() => {
@@ -172,7 +175,6 @@ describe('RoyaltiesSolanaBlinks guided 3-step settlement stepper', () => {
 
     await user.click(screen.getByRole('button', { name: 'Continuar para Voucher' }));
     expect(screen.getByTestId('settlement-step-2')).toBeTruthy();
-    expect(screen.queryByLabelText(/Prova de Inclusão AKG-MMR-v2/i)).toBeNull();
 
     // Navigate back to Step 1 and verify entered data is preserved
     await user.click(screen.getByRole('button', { name: 'Voltar' }));
@@ -505,6 +507,102 @@ describe('RoyaltiesSolanaBlinks guided 3-step settlement stepper', () => {
     expect(activeStep2Badge?.className).toContain('border-primary');
     expect(activeStep2Badge?.className).toContain('text-on-primary');
     expect(activeStep2Badge?.className).not.toContain('bg-[#7c3aed]/20');
+  });
+
+  it('uses_mmr_proof_builder_when_proof_hex_present', async () => {
+    const expectedSibling = new Uint8Array(32).fill(0x21);
+    const expectedLeftPeak = new Uint8Array(32).fill(0x31);
+    const encodedProof = anchorClient.encodeMmrInclusionProofArgs({
+      leafIndex: 1n,
+      totalLeaves: 4n,
+      siblings: [expectedSibling],
+      leftPeaks: [expectedLeftPeak],
+      rightPeaks: [],
+    });
+    const proofHex = bytesToHex(encodedProof);
+
+    const fakeTx = new Transaction();
+    const buildDirectSpy = vi.spyOn(anchorClient, 'buildSettleRoyaltyTx');
+    const buildMmrSpy = vi
+      .spyOn(anchorClient, 'buildSettleRoyaltyWithMmrProofTx')
+      .mockResolvedValue({
+        transaction: fakeTx,
+        checkpointPda: PAYER_KEY,
+        workPda: PAYER_KEY,
+        receiptPda: PAYER_KEY,
+        receiptBump: 255,
+        voucherMessage: new Uint8Array(161),
+      });
+
+    let builtTransaction: Transaction | null = null;
+    mockExecuteAnchorTransaction.mockImplementation(
+      async (opts: {
+        instruction: string;
+        buildTransaction: () => Promise<Transaction>;
+        onConfirmed?: (sig: string) => void;
+      }) => {
+        builtTransaction = await opts.buildTransaction();
+        opts.onConfirmed?.('settled-mmr-sig-999');
+        return { signature: 'settled-mmr-sig-999' };
+      },
+    );
+
+    try {
+      const user = userEvent.setup();
+      render(<RoyaltiesSolanaBlinks />);
+
+      // Step 1
+      await user.click(screen.getByRole('button', { name: 'Sinfonia Criptográfica #014' }));
+      await user.click(screen.getByRole('button', { name: 'Continuar para Voucher' }));
+
+      // Step 2: paste valid voucher and invalid hex first -> blocks before submission
+      const validVoucherJson = JSON.stringify({
+        authority: CHECKPOINT_AUTHORITY,
+        settlementId: SETTLEMENT_ID,
+        expirySlot: CURRENT_SLOT + 142,
+        signature: SIGNATURE_HEX,
+      });
+      fireEvent.paste(screen.getByTestId('voucher-dropzone'), {
+        clipboardData: { getData: () => validVoucherJson },
+      });
+
+      const proofTextarea = screen.getByLabelText(/Prova de Inclusão AKG-MMR-v2/i);
+      fireEvent.change(proofTextarea, { target: { value: 'zzz-not-hex' } });
+      await user.click(screen.getByRole('button', { name: 'Continuar para Revisão' }));
+      expect(screen.getByTestId('settlement-step-2')).toBeTruthy();
+      expect(screen.getByRole('alert').textContent).toMatch(/hexadecimal válido/i);
+      expect(mockExecuteAnchorTransaction).not.toHaveBeenCalled();
+
+      // Provide valid Borsh-encoded MMR proof hex and submit
+      fireEvent.change(proofTextarea, { target: { value: proofHex } });
+      await user.click(screen.getByRole('button', { name: 'Continuar para Revisão' }));
+      expect(screen.getByTestId('settlement-step-3')).toBeTruthy();
+
+      await user.click(screen.getByRole('button', { name: 'Detalhes técnicos' }));
+      expect(screen.getByTestId('step3-technical-details').textContent).toContain(
+        'settleRoyaltyWithMmrProof',
+      );
+
+      await user.click(screen.getByRole('button', { name: 'Confirmar e Assinar Transferência' }));
+
+      expect(screen.getByText('settled-mmr-sig-999')).toBeTruthy();
+      expect(mockExecuteAnchorTransaction).toHaveBeenCalledTimes(1);
+      expect(mockExecuteAnchorTransaction.mock.calls[0][0].instruction).toBe(
+        'settleRoyaltyWithMmrProof',
+      );
+      expect(buildDirectSpy).not.toHaveBeenCalled();
+      expect(buildMmrSpy).toHaveBeenCalledTimes(1);
+      const mmrArgs = buildMmrSpy.mock.calls[0][0];
+      expect(mmrArgs.proof.leafIndex).toBe(1n);
+      expect(mmrArgs.proof.totalLeaves).toBe(4n);
+      expect(mmrArgs.proof.siblings).toEqual([expectedSibling]);
+      expect(mmrArgs.proof.leftPeaks).toEqual([expectedLeftPeak]);
+      expect(mmrArgs.proof.rightPeaks).toEqual([]);
+      expect(builtTransaction).toBe(fakeTx);
+    } finally {
+      buildDirectSpy.mockRestore();
+      buildMmrSpy.mockRestore();
+    }
   });
 
   it('displays fee/rent preview, blocks insufficient balance before signing, surfaces normalized execution error, and links Solana Explorer on confirmation', async () => {

@@ -3,6 +3,8 @@ import { LAMPORTS_PER_SOL, PublicKey } from '@solana/web3.js';
 import { type FormEvent, useCallback, useEffect, useMemo, useState } from 'react';
 import {
   buildSettleRoyaltyTx,
+  buildSettleRoyaltyWithMmrProofTx,
+  decodeMmrInclusionProofHex,
   formatSolanaError,
   ROYALTY_RECEIPT_BYTE_LEN,
 } from '../../anchor/client';
@@ -21,6 +23,65 @@ import {
   parseRoyaltyDeepLink,
   type RoyaltyDeepLinkParseResult,
 } from './royaltyDeepLink';
+
+export type RoyaltySettlementBranch =
+  | {
+      mode: 'direct';
+      instruction: 'settleRoyalty';
+    }
+  | {
+      mode: 'mmr_proof';
+      instruction: 'settleRoyaltyWithMmrProof';
+      proofHex: string;
+    };
+
+export type ResolveSettlementBranchResult =
+  | {
+      ok: true;
+      branch: RoyaltySettlementBranch;
+    }
+  | {
+      ok: false;
+      error: string;
+    };
+
+/**
+ * Resolves the royalty settlement execution branch (`direct` vs `mmr_proof`)
+ * and validates hexadecimal formatting before submission when `proofHexInput` is provided.
+ */
+export function resolveRoyaltySettlementBranch(
+  proofHexInput: string,
+): ResolveSettlementBranchResult {
+  const trimmed = proofHexInput.trim();
+  if (!trimmed) {
+    return {
+      ok: true,
+      branch: {
+        mode: 'direct',
+        instruction: 'settleRoyalty',
+      },
+    };
+  }
+
+  try {
+    hexToBytes(trimmed);
+  } catch {
+    return {
+      ok: false,
+      error:
+        'A prova de inclusão AKG-MMR-v2 deve estar em formato hexadecimal válido (número par de caracteres 0-9, a-f).',
+    };
+  }
+
+  return {
+    ok: true,
+    branch: {
+      mode: 'mmr_proof',
+      instruction: 'settleRoyaltyWithMmrProof',
+      proofHex: trimmed,
+    },
+  };
+}
 
 export function useRoyaltySettlementFlow(initialStep: SettlementStep = 1) {
   const { connected, publicKey } = useWallet();
@@ -61,6 +122,7 @@ export function useRoyaltySettlementFlow(initialStep: SettlementStep = 1) {
   const [settlementIdInput, setSettlementIdInput] = useState('');
   const [expirySlotInput, setExpirySlotInput] = useState('');
   const [voucherSignatureInput, setVoucherSignatureInput] = useState('');
+  const [proofHexInput, setProofHexInput] = useState('');
   const [voucherFileName, setVoucherFileName] = useState<string | null>(null);
   const [voucherParseError, setVoucherParseError] = useState<string | null>(null);
 
@@ -79,6 +141,7 @@ export function useRoyaltySettlementFlow(initialStep: SettlementStep = 1) {
     settlementIdInput,
     expirySlotInput,
     voucherSignatureInput,
+    proofHexInput,
   ]);
   const [lastSig, setLastSig] = useInputBoundResult<string>(settlementInputKey);
 
@@ -167,6 +230,10 @@ export function useRoyaltySettlementFlow(initialStep: SettlementStep = 1) {
           'Anexe um voucher JSON válido antes de avançar para a revisão.',
       };
     }
+    const branchCheck = resolveRoyaltySettlementBranch(proofHexInput);
+    if (!branchCheck.ok) {
+      return { ok: false, error: branchCheck.error };
+    }
     return { ok: true };
   };
 
@@ -185,6 +252,15 @@ export function useRoyaltySettlementFlow(initialStep: SettlementStep = 1) {
     setSettlementIdInput(parsed.fields.settlementId);
     setExpirySlotInput(parsed.fields.expirySlot);
     setVoucherSignatureInput(parsed.fields.signature);
+    try {
+      const rawObj = JSON.parse(rawJson) as Record<string, unknown>;
+      const maybeProof = rawObj.inclusionProof ?? rawObj.inclusion_proof ?? rawObj.proof;
+      if (typeof maybeProof === 'string' && maybeProof.trim().length > 0) {
+        setProofHexInput(maybeProof.trim());
+      }
+    } catch {
+      // Optional inclusionProof field; already validated JSON above
+    }
     setVoucherFileName(sourceFileName ?? null);
   };
 
@@ -267,6 +343,12 @@ export function useRoyaltySettlementFlow(initialStep: SettlementStep = 1) {
       return;
     }
 
+    const branchResult = resolveRoyaltySettlementBranch(proofHexInput);
+    if (!branchResult.ok) {
+      setTxPreview(null);
+      return;
+    }
+
     let cancelled = false;
     setTxPreview({
       isLoading: true,
@@ -277,13 +359,27 @@ export function useRoyaltySettlementFlow(initialStep: SettlementStep = 1) {
 
     void (async () => {
       try {
-        const { transaction } = await buildSettleRoyaltyTx({
-          recordHash,
-          payer: publicKey,
-          recipient,
-          amountLamports: lamportsPreview,
-          voucher: parsedVoucher,
-        });
+        const transaction =
+          branchResult.branch.mode === 'mmr_proof'
+            ? (
+                await buildSettleRoyaltyWithMmrProofTx({
+                  recordHash,
+                  payer: publicKey,
+                  recipient,
+                  amountLamports: lamportsPreview,
+                  voucher: parsedVoucher,
+                  proof: decodeMmrInclusionProofHex(branchResult.branch.proofHex),
+                })
+              ).transaction
+            : (
+                await buildSettleRoyaltyTx({
+                  recordHash,
+                  payer: publicKey,
+                  recipient,
+                  amountLamports: lamportsPreview,
+                  voucher: parsedVoucher,
+                })
+              ).transaction;
         const preview = await previewTransaction(transaction, {
           rentAccountDataLength: ROYALTY_RECEIPT_BYTE_LEN,
         });
@@ -319,6 +415,7 @@ export function useRoyaltySettlementFlow(initialStep: SettlementStep = 1) {
     recordHashInput,
     recipientInput,
     lamportsPreview,
+    proofHexInput,
     voucherValidation.isValid,
     voucherValidation.parsedVoucher,
     previewAttempt,
@@ -381,6 +478,13 @@ export function useRoyaltySettlementFlow(initialStep: SettlementStep = 1) {
       return;
     }
 
+    const branchResult = resolveRoyaltySettlementBranch(proofHexInput);
+    if (!branchResult.ok) {
+      setFormError(branchResult.error);
+      setCurrentStep(2);
+      return;
+    }
+
     if (hasInsufficientBalance && typeof balanceSol === 'number') {
       const formatSol = (value: number) =>
         value.toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 6 });
@@ -403,14 +507,27 @@ export function useRoyaltySettlementFlow(initialStep: SettlementStep = 1) {
     }
 
     const parsedVoucher = voucherValidation.parsedVoucher;
+    const settlementBranch = branchResult.branch;
 
     setIsSubmitting(true);
     try {
       const result = await executeAnchorTransaction({
-        instruction: 'settleRoyalty',
+        instruction: settlementBranch.instruction,
         summary: `Liquidação de ${formattedSol} SOL para ${truncateAddress(recipient.toBase58(), 6, 4)}`,
         amountLamports: lamportsPreview.toString(),
         buildTransaction: async () => {
+          if (settlementBranch.mode === 'mmr_proof') {
+            const proof = decodeMmrInclusionProofHex(settlementBranch.proofHex);
+            const { transaction } = await buildSettleRoyaltyWithMmrProofTx({
+              recordHash,
+              payer: publicKey,
+              recipient,
+              amountLamports: lamportsPreview,
+              voucher: parsedVoucher,
+              proof,
+            });
+            return transaction;
+          }
           const { transaction } = await buildSettleRoyaltyTx({
             recordHash,
             payer: publicKey,
@@ -467,6 +584,11 @@ export function useRoyaltySettlementFlow(initialStep: SettlementStep = 1) {
     settlementIdInput,
     expirySlotInput,
     voucherSignatureInput,
+    proofHexInput,
+    setProofHexInput,
+    settlementInstruction: (proofHexInput.trim() ? 'settleRoyaltyWithMmrProof' : 'settleRoyalty') as
+      | 'settleRoyalty'
+      | 'settleRoyaltyWithMmrProof',
     voucherFileName,
     voucherParseError,
     voucherValidation,

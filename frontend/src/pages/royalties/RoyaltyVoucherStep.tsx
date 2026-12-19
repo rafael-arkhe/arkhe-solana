@@ -23,6 +23,7 @@ export interface RoyaltyVoucherStepProps {
   settlementIdInput: string;
   expirySlotInput: string;
   voucherSignatureInput: string;
+  proofHexInput: string;
   voucherFileName: string | null;
   voucherParseError: string | null;
   formError: string | null;
@@ -32,6 +33,7 @@ export interface RoyaltyVoucherStepProps {
   onSettlementIdChange: (value: string) => void;
   onExpirySlotChange: (value: string) => void;
   onSignatureChange: (value: string) => void;
+  onProofHexChange: (value: string) => void;
   onClearFormError: () => void;
   onBack: () => void;
   onContinue: () => void;
@@ -45,6 +47,7 @@ export function RoyaltyVoucherStep({
   settlementIdInput,
   expirySlotInput,
   voucherSignatureInput,
+  proofHexInput,
   voucherFileName,
   voucherParseError,
   formError,
@@ -54,6 +57,7 @@ export function RoyaltyVoucherStep({
   onSettlementIdChange,
   onExpirySlotChange,
   onSignatureChange,
+  onProofHexChange,
   onClearFormError,
   onBack,
   onContinue,
@@ -335,6 +339,24 @@ export function RoyaltyVoucherStep({
           </div>
         </StatusBanner>
       )}
+
+      {/* AKG-MMR-v2 Serialized Inclusion Proof */}
+      <FormField
+        id="royalty-mmr-proof"
+        label="Prova de Inclusão AKG-MMR-v2 Serializada (hexadecimal)"
+      >
+        <textarea
+          id="royalty-mmr-proof"
+          rows={3}
+          value={proofHexInput}
+          onChange={(e) => onProofHexChange(e.target.value)}
+          placeholder="Bytes hexadecimais da prova Borsh vinculando (record_hash, recipient)..."
+          className={getFormControlClassName(
+            'primary',
+            'w-full px-3.5 py-2.5 text-xs font-code-sm',
+          )}
+        />
+      </FormField>
 
       {/* Secondary Disclosure for Manual Overrides */}
       <div>

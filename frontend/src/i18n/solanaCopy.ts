@@ -166,10 +166,10 @@ export const SOLANA_APP_CATALOG = {
   // Work registration page (/registration)
   'registration.title': 'Registrar Obra e Comprovar Autoria',
   'registration.subtitle':
-    'Calcule a impressão digital criptográfica BLAKE3 localmente no navegador e prepare o registro de autoria via anchor_record na rede Solana ou simule localmente no Modo Demo Offline.',
+    'Calcule a impressão digital criptográfica BLAKE3 localmente no navegador e registre a autoria da sua obra na conta PDA Work via anchor_record com pré-autorização Ed25519 ARKHE-ANCHOR-V1.',
   'registration.liveIssuerMissingTitle': 'Emissor ARKHE-ANCHOR-V1 não configurado neste ambiente',
   'registration.liveIssuerMissingDescription':
-    'A ancoragem on-chain (anchor_record) exige uma pré-autorização Ed25519 ARKHE-ANCHOR-V1 assinada por checkpoint.authority (configure VITE_ARKHE_ANCHOR_ISSUER_URL). Enquanto o emissor não estiver disponível, o envio Live permanece desabilitado — alterne para o Modo Demo Offline para testar o fluxo localmente.',
+    'A ancoragem on-chain (anchor_record) exige uma pré-autorização Ed25519 ARKHE-ANCHOR-V1 assinada por checkpoint.authority (configure VITE_ARKHE_ANCHOR_ISSUER_URL ou importe/cole uma pré-autorização abaixo). Enquanto nenhuma pré-autorização válida for informada, o envio Live permanece desabilitado — ou alterne para o Modo Demo Offline para testar localmente.',
   'registration.switchToDemoCta': 'Alternar para Demo Offline',
   'registration.walletActionLabel': 'assinar e registrar obras na Solana',
   'registration.step1Heading': '1. Cálculo Local da Impressão Digital (BLAKE3)',

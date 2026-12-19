@@ -118,6 +118,7 @@ export default function RoyaltiesSolanaBlinks({
                 settlementIdInput={flow.settlementIdInput}
                 expirySlotInput={flow.expirySlotInput}
                 voucherSignatureInput={flow.voucherSignatureInput}
+                proofHexInput={flow.proofHexInput}
                 voucherFileName={flow.voucherFileName}
                 voucherParseError={flow.voucherParseError}
                 formError={flow.formError}
@@ -127,6 +128,7 @@ export default function RoyaltiesSolanaBlinks({
                 onSettlementIdChange={flow.handleSettlementIdChange}
                 onExpirySlotChange={flow.handleExpirySlotChange}
                 onSignatureChange={flow.handleSignatureChange}
+                onProofHexChange={flow.setProofHexInput}
                 onClearFormError={() => flow.setFormError(null)}
                 onBack={() => {
                   flow.setFormError(null);
@@ -147,6 +149,7 @@ export default function RoyaltiesSolanaBlinks({
                 formattedSol={flow.formattedSol}
                 lamportsPreview={flow.lamportsPreview}
                 programId={flow.programId}
+                settlementInstruction={flow.settlementInstruction}
                 voucherAuthorityInput={flow.voucherAuthorityInput}
                 expirySlotInput={flow.expirySlotInput}
                 settlementIdInput={flow.settlementIdInput}

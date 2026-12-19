@@ -32,6 +32,7 @@ import {
   buildVerifyMmrInclusionTx,
   classifySolanaError,
   computeAnchorDiscriminator,
+  decodeMmrInclusionProofHex,
   decodeMmrRootCheckpointData,
   deriveMmrRootPda,
   deriveRoyaltyReceiptPda,
@@ -50,6 +51,7 @@ import {
   MAX_VERIFY_MMR_SINGLE_TX_HASHES,
   MAX_WORK_METADATA_URI_BYTES,
   MMR_ROOT_CHECKPOINT_BYTE_LEN,
+  parseAnchorAuthorization,
   parseArkheMemoPayload,
   ROYALTY_SETTLEMENT_MODE_DIRECT,
   ROYALTY_SETTLEMENT_MODE_MMR,
@@ -714,6 +716,101 @@ describe('arkhe_verify SPL Memo & minimal Anchor client', () => {
       'Assinatura cancelada',
     );
     expect(formatSolanaError(new Error('Failed to fetch'))).toContain('Falha de comunicação');
+  });
+
+  it('parses and validates ARKHE-ANCHOR-V1 pre-authorizations from JSON and base64', () => {
+    const checkpointAuthority = Keypair.generate().publicKey;
+    const otherAuthority = Keypair.generate().publicKey;
+    const sigBytes = new Uint8Array(64).fill(0xab);
+    const sigHex = 'ab'.repeat(64);
+    const sigBase64 = Buffer.from(sigBytes).toString('base64');
+
+    const jsonPayload = JSON.stringify({
+      domain: ANCHOR_AUTH_DOMAIN,
+      authority: checkpointAuthority.toBase58(),
+      expiry: 900_000,
+      signature: sigHex,
+    });
+    const parsedJson = parseAnchorAuthorization(jsonPayload, {
+      expectedCheckpointAuthority: checkpointAuthority.toBase58(),
+      currentSlot: 899_000,
+    });
+    expect(parsedJson.ok).toBe(true);
+    if (parsedJson.ok) {
+      expect(parsedJson.domain).toBe(ANCHOR_AUTH_DOMAIN);
+      expect(parsedJson.authorization.authority.equals(checkpointAuthority)).toBe(true);
+      expect(parsedJson.authorization.expirySlot).toBe(900_000n);
+      expect(parsedJson.authorization.signature).toEqual(sigBytes);
+    }
+
+    const base64Payload = Buffer.from(
+      JSON.stringify({
+        checkpoint_authority: checkpointAuthority.toBase58(),
+        expiry_slot: '910000',
+        signature: sigBase64,
+      }),
+      'utf8',
+    ).toString('base64');
+    const parsedBase64 = parseAnchorAuthorization(base64Payload, {
+      expectedCheckpointAuthority: checkpointAuthority.toBase58(),
+      currentSlot: 900_000,
+    });
+    expect(parsedBase64.ok).toBe(true);
+    if (parsedBase64.ok) {
+      expect(parsedBase64.authorization.expirySlot).toBe(910_000n);
+      expect(parsedBase64.authorization.signature).toEqual(sigBytes);
+    }
+
+    const mismatch = parseAnchorAuthorization(jsonPayload, {
+      expectedCheckpointAuthority: otherAuthority.toBase58(),
+      currentSlot: 899_000,
+    });
+    expect(mismatch.ok).toBe(false);
+    if (!mismatch.ok) {
+      expect(mismatch.error).toMatch(/checkpoint\.authority/i);
+    }
+
+    const expired = parseAnchorAuthorization(jsonPayload, {
+      expectedCheckpointAuthority: checkpointAuthority.toBase58(),
+      currentSlot: 900_001,
+    });
+    expect(expired.ok).toBe(false);
+    if (!expired.ok) {
+      expect(expired.error).toMatch(/expirada/i);
+    }
+
+    const wrongDomain = parseAnchorAuthorization(
+      JSON.stringify({
+        domain: 'WRONG-DOMAIN',
+        authority: checkpointAuthority.toBase58(),
+        expiry: 900_000,
+        signature: sigHex,
+      }),
+    );
+    expect(wrongDomain.ok).toBe(false);
+  });
+
+  it('decodes Borsh-serialized MmrInclusionProofArgs hex and rejects malformed proofs', () => {
+    const proof = {
+      leafIndex: 2n,
+      totalLeaves: 7n,
+      siblings: [new Uint8Array(32).fill(0x11)],
+      leftPeaks: [new Uint8Array(32).fill(0x22)],
+      rightPeaks: [new Uint8Array(32).fill(0x33)],
+    };
+    const encoded = encodeMmrInclusionProofArgs(proof, MAX_SETTLE_MMR_SINGLE_TX_HASHES);
+    const proofHex = Buffer.from(encoded).toString('hex');
+
+    const decoded = decodeMmrInclusionProofHex(proofHex);
+    expect(decoded.leafIndex).toBe(2n);
+    expect(decoded.totalLeaves).toBe(7n);
+    expect(decoded.siblings).toEqual(proof.siblings);
+    expect(decoded.leftPeaks).toEqual(proof.leftPeaks);
+    expect(decoded.rightPeaks).toEqual(proof.rightPeaks);
+
+    expect(() => decodeMmrInclusionProofHex('not-hex')).toThrow(/hexadecimal inválido/i);
+    expect(() => decodeMmrInclusionProofHex('aa'.repeat(10))).toThrow(/truncada/i);
+    expect(() => decodeMmrInclusionProofHex(`${proofHex}00`)).toThrow(/bytes extras/i);
   });
 
   it('classifies HTTP 429 and insufficient-funds errors into structured recovery categories', () => {

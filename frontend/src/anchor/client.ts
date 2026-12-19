@@ -108,6 +108,22 @@ export interface SignedAnchorAuthorization {
   signature: Uint8Array;
 }
 
+export interface ParseAnchorAuthorizationOptions {
+  expectedCheckpointAuthority?: string | null;
+  currentSlot?: number | null;
+}
+
+export type AnchorAuthorizationParseResult =
+  | {
+      ok: true;
+      authorization: SignedAnchorAuthorization;
+      domain: typeof ANCHOR_AUTH_DOMAIN;
+    }
+  | {
+      ok: false;
+      error: string;
+    };
+
 export interface MmrInclusionProofArgs {
   leafIndex: bigint;
   totalLeaves: bigint;
@@ -301,6 +317,72 @@ export function encodeMmrInclusionProofArgs(
   ]);
 }
 
+function decodeHashVec(
+  bytes: Uint8Array,
+  view: DataView,
+  offset: number,
+  label: string,
+): { hashes: Uint8Array[]; nextOffset: number } {
+  if (offset + 4 > bytes.length) {
+    throw new Error(`Prova MMR truncada ao ler o tamanho de ${label}.`);
+  }
+  const count = view.getUint32(offset, true);
+  const start = offset + 4;
+  const maxEntries = label === 'siblings' ? MAX_MMR_PROOF_DEPTH : MAX_MMR_PEAKS;
+  if (count > maxEntries) {
+    throw new Error(`A lista ${label} da prova MMR excede o limite on-chain (${maxEntries}).`);
+  }
+  const byteLen = count * 32;
+  if (start + byteLen > bytes.length) {
+    throw new Error(`Prova MMR truncada ao ler os hashes de ${label}.`);
+  }
+  const hashes: Uint8Array[] = [];
+  for (let i = 0; i < count; i++) {
+    const itemStart = start + i * 32;
+    hashes.push(bytes.slice(itemStart, itemStart + 32));
+  }
+  return { hashes, nextOffset: start + byteLen };
+}
+
+/**
+ * Decodes and validates a Borsh-serialized `MmrInclusionProofArgs` hexadecimal string
+ * matching `encodeMmrInclusionProofArgs` and `programs/arkhe-verify/src/lib.rs`.
+ */
+export function decodeMmrInclusionProofHex(
+  proofHex: string,
+  maxHashes: number = MAX_SETTLE_MMR_SINGLE_TX_HASHES,
+): MmrInclusionProofArgs {
+  const bytes = hexToBytes(proofHex);
+  if (bytes.length < 28) {
+    throw new Error(
+      'A prova de inclusão AKG-MMR-v2 em hexadecimal está truncada (mínimo de 28 bytes Borsh).',
+    );
+  }
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  const leafIndex = view.getBigUint64(0, true);
+  const totalLeaves = view.getBigUint64(8, true);
+
+  const siblingsRes = decodeHashVec(bytes, view, 16, 'siblings');
+  const leftPeaksRes = decodeHashVec(bytes, view, siblingsRes.nextOffset, 'leftPeaks');
+  const rightPeaksRes = decodeHashVec(bytes, view, leftPeaksRes.nextOffset, 'rightPeaks');
+
+  if (rightPeaksRes.nextOffset !== bytes.length) {
+    throw new Error(
+      'A prova de inclusão AKG-MMR-v2 contém bytes extras não esperados após a estrutura Borsh.',
+    );
+  }
+
+  const proof: MmrInclusionProofArgs = {
+    leafIndex,
+    totalLeaves,
+    siblings: siblingsRes.hashes,
+    leftPeaks: leftPeaksRes.hashes,
+    rightPeaks: rightPeaksRes.hashes,
+  };
+  encodeMmrInclusionProofArgs(proof, maxHashes);
+  return proof;
+}
+
 function isAllZero(bytes: Uint8Array): boolean {
   for (let i = 0; i < bytes.length; i++) {
     if (bytes[i] !== 0) return false;
@@ -439,6 +521,217 @@ function encodeU32LE(value: number): Uint8Array {
   const view = new DataView(buf);
   view.setUint32(0, value, true);
   return new Uint8Array(buf);
+}
+
+function decodeBase64Strict(raw: string): Uint8Array | null {
+  const compact = raw.replace(/\s+/g, '');
+  if (!compact || !/^[A-Za-z0-9+/=_-]+$/.test(compact)) {
+    return null;
+  }
+  const standard = compact.replace(/-/g, '+').replace(/_/g, '/');
+  const padding = standard.length % 4;
+  if (padding === 1) return null;
+  const padded = padding === 0 ? standard : standard + '='.repeat(4 - padding);
+  try {
+    const decoded = Buffer.from(padded, 'base64');
+    if (decoded.length === 0) return null;
+    return new Uint8Array(decoded);
+  } catch {
+    return null;
+  }
+}
+
+function readAuthStringField(obj: Record<string, unknown>, keys: readonly string[]): string | null {
+  for (const key of keys) {
+    const val = obj[key];
+    if (typeof val === 'string' && val.trim().length > 0) {
+      return val.trim();
+    }
+  }
+  return null;
+}
+
+function readAuthExpiryField(obj: Record<string, unknown>): bigint | null {
+  const keys = ['expirySlot', 'expiry_slot', 'expiry'] as const;
+  for (const key of keys) {
+    const val = obj[key];
+    if (typeof val === 'bigint') {
+      return val >= 0n ? val : null;
+    }
+    if (typeof val === 'number') {
+      return Number.isSafeInteger(val) && val >= 0 ? BigInt(val) : null;
+    }
+    if (typeof val === 'string' && /^\d+$/.test(val.trim())) {
+      return BigInt(val.trim());
+    }
+  }
+  return null;
+}
+
+function decodeAuthSignature(raw: unknown): Uint8Array | null {
+  if (typeof raw === 'string') {
+    const trimmed = raw.trim();
+    if (!trimmed) return null;
+    if (/^(0x)?[0-9a-fA-F]{128}$/.test(trimmed)) {
+      return hexToBytes(trimmed);
+    }
+    const decoded = decodeBase64Strict(trimmed);
+    if (decoded && decoded.length === 64) {
+      return decoded;
+    }
+    return null;
+  }
+  if (Array.isArray(raw) && raw.length === 64) {
+    const out = new Uint8Array(64);
+    for (let i = 0; i < 64; i++) {
+      const item = raw[i];
+      if (typeof item !== 'number' || !Number.isInteger(item) || item < 0 || item > 255) {
+        return null;
+      }
+      out[i] = item;
+    }
+    return out;
+  }
+  return null;
+}
+
+/**
+ * Parses and validates an Ed25519 `ARKHE-ANCHOR-V1` pre-authorization payload
+ * provided as JSON or base64-encoded JSON (`authority`, `signature`, `expiry` / `expirySlot`),
+ * compatible with `buildAnchorRecordTx`.
+ */
+export function parseAnchorAuthorization(
+  rawInput: string,
+  options?: ParseAnchorAuthorizationOptions,
+): AnchorAuthorizationParseResult {
+  const trimmed = rawInput.trim();
+  if (!trimmed) {
+    return {
+      ok: false,
+      error:
+        'Informe ou importe a pré-autorização Ed25519 ARKHE-ANCHOR-V1 (JSON ou base64) antes de ancorar.',
+    };
+  }
+
+  let jsonText = trimmed;
+  if (!trimmed.startsWith('{')) {
+    const decodedBytes = decodeBase64Strict(trimmed);
+    if (!decodedBytes) {
+      return {
+        ok: false,
+        error:
+          'Formato de pré-autorização ARKHE-ANCHOR-V1 inválido. Cole um objeto JSON ou uma string base64 válida.',
+      };
+    }
+    try {
+      jsonText = textDecoder.decode(decodedBytes).trim();
+    } catch {
+      return {
+        ok: false,
+        error: 'O conteúdo base64 da pré-autorização ARKHE-ANCHOR-V1 não contém UTF-8 válido.',
+      };
+    }
+  }
+
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(jsonText);
+  } catch {
+    return {
+      ok: false,
+      error:
+        'A pré-autorização ARKHE-ANCHOR-V1 está malformada. Verifique o JSON ou o payload base64.',
+    };
+  }
+
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    return {
+      ok: false,
+      error:
+        'A pré-autorização ARKHE-ANCHOR-V1 deve ser um objeto JSON contendo authority, signature e expiry.',
+    };
+  }
+
+  const record = parsed as Record<string, unknown>;
+  if (record.domain !== undefined && record.domain !== ANCHOR_AUTH_DOMAIN) {
+    return {
+      ok: false,
+      error: `Domínio de pré-autorização inválido. Esperado "${ANCHOR_AUTH_DOMAIN}".`,
+    };
+  }
+
+  const authorityRaw = readAuthStringField(record, [
+    'authority',
+    'checkpointAuthority',
+    'checkpoint_authority',
+  ]);
+  if (!authorityRaw) {
+    return {
+      ok: false,
+      error: 'Campo obrigatório "authority" ausente na pré-autorização ARKHE-ANCHOR-V1.',
+    };
+  }
+
+  let authority: PublicKey;
+  try {
+    authority = new PublicKey(authorityRaw);
+  } catch {
+    return {
+      ok: false,
+      error: 'A chave pública "authority" da pré-autorização ARKHE-ANCHOR-V1 é inválida.',
+    };
+  }
+
+  if (
+    options?.expectedCheckpointAuthority &&
+    authority.toBase58() !== options.expectedCheckpointAuthority
+  ) {
+    return {
+      ok: false,
+      error:
+        'A autoridade da pré-autorização ARKHE-ANCHOR-V1 não corresponde ao checkpoint.authority ativo.',
+    };
+  }
+
+  const expirySlot = readAuthExpiryField(record);
+  if (expirySlot === null) {
+    return {
+      ok: false,
+      error:
+        'Campo obrigatório "expiry" (ou "expirySlot") ausente ou inválido na pré-autorização ARKHE-ANCHOR-V1.',
+    };
+  }
+
+  if (
+    options?.currentSlot !== null &&
+    options?.currentSlot !== undefined &&
+    expirySlot < BigInt(options.currentSlot)
+  ) {
+    return {
+      ok: false,
+      error: `Pré-autorização ARKHE-ANCHOR-V1 expirada no slot ${expirySlot.toLocaleString('pt-BR')} (slot atual: ${options.currentSlot.toLocaleString('pt-BR')}).`,
+    };
+  }
+
+  const signatureRaw = record.signature ?? record.anchorSignature ?? record.anchor_signature;
+  const signature = decodeAuthSignature(signatureRaw);
+  if (!signature) {
+    return {
+      ok: false,
+      error:
+        'A assinatura Ed25519 "signature" da pré-autorização ARKHE-ANCHOR-V1 deve ter exatamente 64 bytes (128 caracteres hexadecimais ou base64).',
+    };
+  }
+
+  return {
+    ok: true,
+    domain: ANCHOR_AUTH_DOMAIN,
+    authorization: {
+      authority,
+      expirySlot,
+      signature,
+    },
+  };
 }
 
 /**
