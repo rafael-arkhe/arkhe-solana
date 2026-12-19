@@ -119,6 +119,7 @@ export default function RoyaltiesSolanaBlinks({
                 explorerUrl={flow.explorerUrl}
                 formError={flow.formError}
                 lastSig={flow.lastSig}
+                onRetryPreview={flow.retryPreview}
                 onBack={() => {
                   flow.setFormError(null);
                   flow.setCurrentStep(2);

@@ -70,6 +70,7 @@ export const SOLANA_APP_CATALOG = {
   'royalties.reviewInsufficientBalance':
     'Saldo insuficiente em SOL ({balance} SOL disponível; total estimado de {total} SOL incluindo taxa de rede e depósito de rent).',
   'royalties.reviewSimulationFailed': 'A simulação pré-assinatura falhou: {reason}',
+  'royalties.reviewRetrySimulation': 'Tentar simulação novamente',
   'royalties.reviewVoucherLabel': 'Status do voucher',
   'royalties.reviewVoucherDemo': 'Simulação local (Demo Offline)',
   'royalties.technicalDetailsToggle': 'Detalhes técnicos',

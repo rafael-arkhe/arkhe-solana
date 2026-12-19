@@ -1,5 +1,14 @@
 import { LAMPORTS_PER_SOL } from '@solana/web3.js';
-import { Check, ChevronDown, ChevronUp, Copy, ExternalLink, Loader2, Send } from 'lucide-react';
+import {
+  Check,
+  ChevronDown,
+  ChevronUp,
+  Copy,
+  ExternalLink,
+  Loader2,
+  RotateCcw,
+  Send,
+} from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { StatusBanner } from '../../components/StatusBanner';
 import { useSolanaCopy } from '../../i18n/solanaCopy';
@@ -32,6 +41,7 @@ export interface RoyaltyReviewStepProps {
   explorerUrl?: string | null;
   formError: string | null;
   lastSig: string | null;
+  onRetryPreview?: () => void;
   onBack: () => void;
 }
 
@@ -61,6 +71,7 @@ export function RoyaltyReviewStep({
   explorerUrl,
   formError,
   lastSig,
+  onRetryPreview,
   onBack,
 }: RoyaltyReviewStepProps) {
   const { t } = useSolanaCopy();
@@ -86,19 +97,28 @@ export function RoyaltyReviewStep({
 
   const showLivePreview =
     !isDemo && connected && (txPreview != null || typeof balanceSol === 'number');
-  const feeLamports = txPreview?.feeLamports ?? 0;
-  const rentLamports = txPreview?.rentLamports ?? 0;
-  const estimatedTotalLamports = lamportsPreview + BigInt(feeLamports) + BigInt(rentLamports);
-  const estimatedTotalSol = Number(estimatedTotalLamports) / LAMPORTS_PER_SOL;
+  const feeLamports = txPreview?.feeLamports ?? null;
+  const rentLamports = txPreview?.rentLamports ?? null;
+  const hasSimulationError = Boolean(txPreview?.simulationError);
+  const isFeeEstimateUnavailable =
+    feeLamports == null || rentLamports == null || hasSimulationError;
+  const estimatedTotalLamports = isFeeEstimateUnavailable
+    ? null
+    : lamportsPreview + BigInt(feeLamports) + BigInt(rentLamports);
+  const estimatedTotalSol =
+    estimatedTotalLamports !== null ? Number(estimatedTotalLamports) / LAMPORTS_PER_SOL : null;
   const hasBalance = typeof balanceSol === 'number' && Number.isFinite(balanceSol);
   const balanceLamports = hasBalance ? BigInt(Math.floor(balanceSol * LAMPORTS_PER_SOL)) : null;
   const hasInsufficientBalance =
-    !isDemo && balanceLamports !== null && estimatedTotalLamports > balanceLamports;
+    !isDemo &&
+    balanceLamports !== null &&
+    estimatedTotalLamports !== null &&
+    estimatedTotalLamports > balanceLamports;
   const isSubmitBlocked =
     (!isDemo && !connected) ||
     isSubmitting ||
     hasInsufficientBalance ||
-    Boolean(txPreview?.simulationError) ||
+    hasSimulationError ||
     Boolean(txPreview?.isLoading);
 
   const handleCopySignature = async () => {
@@ -155,12 +175,17 @@ export function RoyaltyReviewStep({
           <>
             <div className="px-4 py-3 flex flex-wrap items-center justify-between gap-2">
               <dt className="text-on-surface-variant">{t('royalties.reviewFeeLabel')}</dt>
-              <dd className="font-code-sm text-on-surface tabular-nums text-right">
+              <dd
+                data-testid="review-estimated-fee"
+                className="font-code-sm text-on-surface tabular-nums text-right"
+              >
                 {txPreview?.isLoading ? (
                   <span className="inline-flex items-center gap-1.5 text-on-surface-variant">
                     <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />
                     {t('royalties.reviewPreviewLoading')}
                   </span>
+                ) : isFeeEstimateUnavailable ? (
+                  '—'
                 ) : (
                   `${formatSolAmount(feeLamports / LAMPORTS_PER_SOL)} SOL`
                 )}
@@ -168,8 +193,11 @@ export function RoyaltyReviewStep({
             </div>
             <div className="px-4 py-3 flex flex-wrap items-center justify-between gap-2">
               <dt className="text-on-surface-variant">{t('royalties.reviewRentLabel')}</dt>
-              <dd className="font-code-sm text-on-surface tabular-nums text-right">
-                {txPreview?.isLoading
+              <dd
+                data-testid="review-estimated-rent"
+                className="font-code-sm text-on-surface tabular-nums text-right"
+              >
+                {txPreview?.isLoading || isFeeEstimateUnavailable
                   ? '—'
                   : `${formatSolAmount(rentLamports / LAMPORTS_PER_SOL)} SOL`}
               </dd>
@@ -180,7 +208,9 @@ export function RoyaltyReviewStep({
                 data-testid="review-estimated-total"
                 className="font-semibold text-on-surface tabular-nums text-right"
               >
-                {txPreview?.isLoading ? '—' : `${formatSolAmount(estimatedTotalSol)} SOL`}
+                {txPreview?.isLoading || estimatedTotalSol === null
+                  ? '—'
+                  : `${formatSolAmount(estimatedTotalSol)} SOL`}
               </dd>
             </div>
             {hasBalance && (
@@ -211,7 +241,7 @@ export function RoyaltyReviewStep({
         </div>
       </dl>
 
-      {hasInsufficientBalance && hasBalance && (
+      {hasInsufficientBalance && hasBalance && estimatedTotalSol !== null && (
         <StatusBanner variant="error" dataTestId="review-insufficient-balance-alert">
           <span>
             {t('royalties.reviewInsufficientBalance', {
@@ -223,7 +253,23 @@ export function RoyaltyReviewStep({
       )}
 
       {txPreview?.simulationError && (
-        <StatusBanner variant="error" dataTestId="review-simulation-error-alert">
+        <StatusBanner
+          variant="error"
+          dataTestId="review-simulation-error-alert"
+          action={
+            onRetryPreview ? (
+              <button
+                type="button"
+                onClick={onRetryPreview}
+                disabled={txPreview.isLoading}
+                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md border border-error/40 hover:bg-error/15 disabled:opacity-50 disabled:cursor-not-allowed text-xs font-medium text-error transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-tertiary"
+              >
+                <RotateCcw className="w-3.5 h-3.5" aria-hidden="true" />
+                <span>{t('royalties.reviewRetrySimulation')}</span>
+              </button>
+            ) : undefined
+          }
+        >
           <span>
             {t('royalties.reviewSimulationFailed', {
               reason: txPreview.simulationError,
