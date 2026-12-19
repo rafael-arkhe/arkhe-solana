@@ -16,6 +16,11 @@ import {
 import { useInputBoundResult } from '../../solana/useInputBoundResult';
 import type { RoyaltyTxPreviewState } from './RoyaltyReviewStep';
 import type { SettlementStep } from './RoyaltyStepperHeader';
+import {
+  DEFAULT_ROYALTY_AMOUNT_SOL,
+  parseRoyaltyDeepLink,
+  type RoyaltyDeepLinkParseResult,
+} from './royaltyDeepLink';
 
 export function useRoyaltySettlementFlow(initialStep: SettlementStep = 1) {
   const { connected, publicKey } = useWallet();
@@ -35,10 +40,21 @@ export function useRoyaltySettlementFlow(initialStep: SettlementStep = 1) {
   const { t } = useSolanaCopy();
   const isDemo = mode === 'demo';
 
+  const deepLinkState = useMemo<RoyaltyDeepLinkParseResult>(
+    () => parseRoyaltyDeepLink(typeof window !== 'undefined' ? window.location.search : ''),
+    [],
+  );
+
   const [currentStep, setCurrentStep] = useState<SettlementStep>(initialStep);
-  const [recordHashInput, setRecordHashInput] = useState('');
-  const [recipientInput, setRecipientInput] = useState('');
-  const [amountSol, setAmountSol] = useState('0.05');
+  const [recordHashInput, setRecordHashInput] = useState(
+    deepLinkState.status === 'valid' ? (deepLinkState.data.recordHash ?? '') : '',
+  );
+  const [recipientInput, setRecipientInput] = useState(
+    deepLinkState.status === 'valid' ? deepLinkState.data.recipient : '',
+  );
+  const [amountSol, setAmountSol] = useState(
+    deepLinkState.status === 'valid' ? deepLinkState.data.amount : DEFAULT_ROYALTY_AMOUNT_SOL,
+  );
 
   const [voucherAuthorityInput, setVoucherAuthorityInput] = useState('');
   const [authorityTouched, setAuthorityTouched] = useState(false);
@@ -426,6 +442,7 @@ export function useRoyaltySettlementFlow(initialStep: SettlementStep = 1) {
     works,
     currentSlot: telemetry.slot,
     programId,
+    deepLinkState,
     currentStep,
     setCurrentStep,
     recordHashInput,

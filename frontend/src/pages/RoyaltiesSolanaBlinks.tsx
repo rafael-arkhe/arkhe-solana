@@ -1,5 +1,6 @@
 import { ShieldCheck } from 'lucide-react';
 import { ActivityFeedPanel } from '../components/ActivityFeedPanel';
+import { StatusBanner } from '../components/StatusBanner';
 import { ConnectWalletBanner } from '../components/WalletPromptBanner';
 import { useSolanaCopy } from '../i18n/solanaCopy';
 import { RoyaltyReviewStep } from './royalties/RoyaltyReviewStep';
@@ -40,6 +41,42 @@ export default function RoyaltiesSolanaBlinks({
             {t('royalties.devnetNoticeSuffix')}
           </p>
         </div>
+
+        {flow.deepLinkState.status === 'valid' && (
+          <StatusBanner
+            variant="info"
+            title={t('royalties.deepLinkHydratedTitle')}
+            dataTestId="royalty-deeplink-banner"
+          >
+            <p className="leading-relaxed">{t('royalties.deepLinkHydratedDescription')}</p>
+            <div className="mt-1.5 flex flex-wrap items-center gap-x-4 gap-y-1 text-[11px] text-on-surface-variant">
+              <span>
+                {t('royalties.deepLinkClusterLabel')}{' '}
+                <code className="font-code-sm text-on-surface">
+                  {flow.deepLinkState.data.cluster}
+                </code>
+              </span>
+              {flow.deepLinkState.data.memo && (
+                <span>
+                  {t('royalties.deepLinkMemoLabel')}{' '}
+                  <strong className="text-on-surface font-medium">
+                    {flow.deepLinkState.data.memo}
+                  </strong>
+                </span>
+              )}
+            </div>
+          </StatusBanner>
+        )}
+
+        {flow.deepLinkState.status === 'invalid' && (
+          <StatusBanner
+            variant="error"
+            title={t('royalties.deepLinkInvalidTitle')}
+            dataTestId="royalty-deeplink-error"
+          >
+            <span>{flow.deepLinkState.error}</span>
+          </StatusBanner>
+        )}
 
         {!flow.isDemo && !flow.connected && (
           <ConnectWalletBanner actionLabel={t('royalties.walletActionLabel')} />
