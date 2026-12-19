@@ -2,6 +2,11 @@ import type { WalletContextState } from '@solana/wallet-adapter-react';
 import type { Connection, PublicKey, Transaction } from '@solana/web3.js';
 import { useCallback, useState } from 'react';
 import { type AnchorInstructionName, formatSolanaError } from '../anchor/client';
+import {
+  type ChainRecoveryUiState,
+  formatSafeHoldBlockMessage,
+  isOnChainMutationBlocked,
+} from './chainRecoveryState';
 import type { WorkspaceMode } from './demoWorkspace';
 
 export type ActivityStatus = 'pending' | 'confirmed' | 'error';
@@ -40,6 +45,7 @@ export interface UseAnchorExecutorOptions {
   }) => { signature: string; slot: number };
   onTransactionConfirmedRefresh: () => void;
   setTransactionInFlight?: (inFlight: boolean) => void;
+  chainRecovery?: ChainRecoveryUiState;
 }
 
 export interface ExecuteAnchorTransactionResult {
@@ -78,6 +84,7 @@ export function useAnchorExecutor({
   settleDemoRoyalty,
   onTransactionConfirmedRefresh,
   setTransactionInFlight,
+  chainRecovery,
 }: UseAnchorExecutorOptions): UseAnchorExecutorResult {
   const [liveActivities, setLiveActivities] = useState<ActivityItem[]>([]);
 
@@ -157,6 +164,24 @@ export function useAnchorExecutor({
           slot: demoResult.slot,
           error: null,
         };
+      }
+
+      if (chainRecovery && isOnChainMutationBlocked(chainRecovery)) {
+        const errorMessage = formatSafeHoldBlockMessage(chainRecovery);
+        const blockedId = `${params.instruction}-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+        setLiveActivities((prev) => [
+          {
+            id: blockedId,
+            instruction: params.instruction,
+            status: 'error',
+            summary: params.summary,
+            amountLamports: params.amountLamports,
+            errorMessage,
+            timestamp: Date.now(),
+          },
+          ...prev,
+        ]);
+        return { signature: null, error: errorMessage };
       }
 
       const id = `${params.instruction}-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
@@ -249,6 +274,7 @@ export function useAnchorExecutor({
       sendTransaction,
       onTransactionConfirmedRefresh,
       setTransactionInFlight,
+      chainRecovery,
     ],
   );
 
