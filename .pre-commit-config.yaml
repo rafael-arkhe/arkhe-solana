@@ -63,6 +63,12 @@ repos:
         language: system
         files: '^frontend/.*\.(ts|tsx|js|jsx|mjs|cjs)$'
         pass_filenames: false
+      - id: frontend-typecheck
+        name: TypeScript typecheck (frontend)
+        entry: npm --prefix frontend run typecheck
+        language: system
+        files: '^frontend/.*\.(ts|tsx|json)$'
+        pass_filenames: false
       - id: preflight-verifier-lint
         name: Preflight verifier lint (arkhe-preflight-verifier)
         entry: npm --prefix arkhe-preflight-verifier run lint
