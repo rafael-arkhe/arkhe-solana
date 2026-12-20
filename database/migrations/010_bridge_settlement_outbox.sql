@@ -6,7 +6,7 @@
 CREATE TABLE IF NOT EXISTS bridge_settlement_outbox (
     idempotency_key TEXT NOT NULL,
     protocol TEXT NOT NULL CHECK (protocol IN ('circle_cctp', 'wormhole_ntt')),
-    status TEXT NOT NULL DEFAULT 'queued' CHECK (status IN ('queued', 'in_flight', 'settled', 'dead_letter')),
+    status TEXT NOT NULL DEFAULT 'queued' CHECK (status IN ('queued', 'in_flight', 'settled', 'dead_letter', 'reconciliation_required')),
     work_id TEXT NOT NULL,
     content_hash TEXT NOT NULL,
     evidence_hash TEXT NOT NULL,

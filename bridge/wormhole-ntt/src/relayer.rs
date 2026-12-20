@@ -25,6 +25,12 @@ pub trait VaaReplayStore: Send + Sync {
     async fn try_reserve(&self, vaa_hash: &str) -> Result<(), WormholeNttError>;
     async fn record(&self, receipt: NttSettlementReceipt) -> Result<(), WormholeNttError>;
     async fn release(&self, vaa_hash: &str);
+    async fn mark_reconciliation_required(
+        &self,
+        vaa_hash: &str,
+        solana_tx_signature: Option<&str>,
+        reason: &str,
+    ) -> Result<(), WormholeNttError>;
 }
 
 /// Persistent PostgreSQL VAA replay store backed by `sqlx` with transactional
@@ -57,7 +63,7 @@ impl PostgresVaaStore {
             r#"
             CREATE TABLE IF NOT EXISTS wormhole_ntt_vaas (
                 vaa_hash TEXT PRIMARY KEY,
-                status TEXT NOT NULL CHECK (status IN ('in_flight', 'settled')),
+                status TEXT NOT NULL CHECK (status IN ('in_flight', 'settled', 'reconciliation_required')),
                 lease_expires_at TIMESTAMPTZ NOT NULL,
                 reserved_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
                 settled_at TIMESTAMPTZ,
@@ -200,6 +206,26 @@ impl VaaReplayStore for PostgresVaaStore {
         if reclaimed.rows_affected() == 1 {
             Ok(())
         } else {
+            let existing = sqlx::query(
+                "SELECT status, solana_tx_signature FROM wormhole_ntt_vaas WHERE vaa_hash = $1",
+            )
+            .bind(vaa_hash)
+            .fetch_optional(&self.pool)
+            .await
+            .map_err(|e| WormholeNttError::Storage(e.to_string()))?;
+
+            if let Some(row) = existing {
+                let status: String = row.try_get("status").unwrap_or_default();
+                if status == "reconciliation_required" {
+                    let sig: Option<String> = row.try_get("solana_tx_signature").ok().flatten();
+                    return Err(WormholeNttError::ReconciliationRequired {
+                        solana_tx_signature: sig,
+                        reason: format!(
+                            "VAA {vaa_hash} is locked in reconciliation_required; reconcile on-chain status before retry"
+                        ),
+                    });
+                }
+            }
             Err(WormholeNttError::VaaAlreadyConsumed {
                 vaa_hash: vaa_hash.to_owned(),
             })
@@ -239,7 +265,7 @@ impl VaaReplayStore for PostgresVaaStore {
                 recipient = EXCLUDED.recipient,
                 ntt_mode = EXCLUDED.ntt_mode,
                 solana_tx_signature = EXCLUDED.solana_tx_signature
-            WHERE wormhole_ntt_vaas.status = 'in_flight'
+            WHERE wormhole_ntt_vaas.status IN ('in_flight', 'reconciliation_required')
             "#,
         )
         .bind(&receipt.vaa_hash)
@@ -277,12 +303,39 @@ impl VaaReplayStore for PostgresVaaStore {
             tracing::warn!(vaa_hash, error = %err, "failed to release in-flight VAA reservation");
         }
     }
+
+    async fn mark_reconciliation_required(
+        &self,
+        vaa_hash: &str,
+        solana_tx_signature: Option<&str>,
+        _reason: &str,
+    ) -> Result<(), WormholeNttError> {
+        sqlx::query(
+            r#"
+            INSERT INTO wormhole_ntt_vaas (
+                vaa_hash, status, lease_expires_at, reserved_at, solana_tx_signature
+            )
+            VALUES ($1, 'reconciliation_required', NOW(), NOW(), $2)
+            ON CONFLICT (vaa_hash) DO UPDATE
+            SET status = 'reconciliation_required',
+                solana_tx_signature = COALESCE(EXCLUDED.solana_tx_signature, wormhole_ntt_vaas.solana_tx_signature)
+            WHERE wormhole_ntt_vaas.status <> 'settled'
+            "#,
+        )
+        .bind(vaa_hash)
+        .bind(solana_tx_signature)
+        .execute(&self.pool)
+        .await
+        .map_err(|e| WormholeNttError::Storage(e.to_string()))?;
+        Ok(())
+    }
 }
 
 #[cfg(any(test, feature = "in-memory-store"))]
 #[derive(Default)]
 struct InMemoryVaaState {
     in_flight: std::collections::HashSet<String>,
+    reconciliation_required: HashMap<String, (Option<String>, String)>,
     settled: HashMap<String, NttSettlementReceipt>,
 }
 
@@ -302,6 +355,12 @@ impl VaaReplayStore for InMemoryVaaStore {
 
     async fn try_reserve(&self, vaa_hash: &str) -> Result<(), WormholeNttError> {
         let mut guard = self.state.write().await;
+        if let Some((sig, reason)) = guard.reconciliation_required.get(vaa_hash) {
+            return Err(WormholeNttError::ReconciliationRequired {
+                solana_tx_signature: sig.clone(),
+                reason: reason.clone(),
+            });
+        }
         if guard.settled.contains_key(vaa_hash) || guard.in_flight.contains(vaa_hash) {
             return Err(WormholeNttError::VaaAlreadyConsumed {
                 vaa_hash: vaa_hash.to_owned(),
@@ -314,6 +373,7 @@ impl VaaReplayStore for InMemoryVaaStore {
     async fn record(&self, receipt: NttSettlementReceipt) -> Result<(), WormholeNttError> {
         let mut guard = self.state.write().await;
         guard.in_flight.remove(&receipt.vaa_hash);
+        guard.reconciliation_required.remove(&receipt.vaa_hash);
         guard.settled.insert(receipt.vaa_hash.clone(), receipt);
         Ok(())
     }
@@ -321,6 +381,28 @@ impl VaaReplayStore for InMemoryVaaStore {
     async fn release(&self, vaa_hash: &str) {
         let mut guard = self.state.write().await;
         guard.in_flight.remove(vaa_hash);
+    }
+
+    async fn mark_reconciliation_required(
+        &self,
+        vaa_hash: &str,
+        solana_tx_signature: Option<&str>,
+        reason: &str,
+    ) -> Result<(), WormholeNttError> {
+        let mut guard = self.state.write().await;
+        if guard.settled.contains_key(vaa_hash) {
+            return Ok(());
+        }
+        guard.in_flight.remove(vaa_hash);
+        let existing_sig = guard
+            .reconciliation_required
+            .get(vaa_hash)
+            .and_then(|(s, _)| s.clone());
+        let sig = solana_tx_signature.map(ToOwned::to_owned).or(existing_sig);
+        guard
+            .reconciliation_required
+            .insert(vaa_hash.to_owned(), (sig, reason.to_owned()));
+        Ok(())
     }
 }
 
@@ -444,11 +526,41 @@ impl WormholeNttRelayer {
                     solana_tx_signature,
                     settled_at: Utc::now(),
                 };
-                self.store.record(receipt.clone()).await?;
+                if let Err(record_err) = self.store.record(receipt.clone()).await {
+                    let _ = self
+                        .store
+                        .mark_reconciliation_required(
+                            &receipt.vaa_hash,
+                            Some(&receipt.solana_tx_signature),
+                            &format!(
+                                "settled on-chain but failed to persist receipt: {record_err}"
+                            ),
+                        )
+                        .await;
+                    return Err(record_err);
+                }
                 Ok(receipt)
             }
             Err(err) => {
-                self.store.release(&verified.vaa_hash).await;
+                if err.requires_reconciliation() {
+                    if let Err(store_err) = self
+                        .store
+                        .mark_reconciliation_required(
+                            &verified.vaa_hash,
+                            err.reconciliation_signature(),
+                            &err.to_string(),
+                        )
+                        .await
+                    {
+                        tracing::error!(
+                            vaa_hash = %verified.vaa_hash,
+                            error = %store_err,
+                            "failed to transition VAA reservation to reconciliation_required"
+                        );
+                    }
+                } else {
+                    self.store.release(&verified.vaa_hash).await;
+                }
                 Err(err)
             }
         }
@@ -578,25 +690,34 @@ impl ManagedWormholeExecutorPort {
                 .json(&rpc_body)
                 .send()
                 .await
-                .map_err(|e| {
-                    WormholeNttError::Transport(format!("Solana RPC confirmation error: {e}"))
+                .map_err(|e| WormholeNttError::ReconciliationRequired {
+                    solana_tx_signature: Some(signature.to_owned()),
+                    reason: format!("Solana RPC confirmation error: {e}"),
                 })?;
 
             if !resp.status().is_success() {
-                return Err(WormholeNttError::SolanaDispatch(format!(
-                    "Solana RPC getSignatureStatuses returned HTTP {}",
-                    resp.status()
-                )));
+                return Err(WormholeNttError::ReconciliationRequired {
+                    solana_tx_signature: Some(signature.to_owned()),
+                    reason: format!(
+                        "Solana RPC getSignatureStatuses returned HTTP {}",
+                        resp.status()
+                    ),
+                });
             }
 
-            let body: serde_json::Value = resp.json().await.map_err(|e| {
-                WormholeNttError::Transport(format!("invalid Solana RPC JSON: {e}"))
-            })?;
+            let body: serde_json::Value =
+                resp.json()
+                    .await
+                    .map_err(|e| WormholeNttError::ReconciliationRequired {
+                        solana_tx_signature: Some(signature.to_owned()),
+                        reason: format!("invalid Solana RPC JSON: {e}"),
+                    })?;
 
             if let Some(err) = body.get("error") {
-                return Err(WormholeNttError::SolanaDispatch(format!(
-                    "Solana RPC error confirming {signature}: {err}"
-                )));
+                return Err(WormholeNttError::ReconciliationRequired {
+                    solana_tx_signature: Some(signature.to_owned()),
+                    reason: format!("Solana RPC error confirming {signature}: {err}"),
+                });
             }
 
             if let Some(status_entry) = body.pointer("/result/value/0") {
@@ -625,9 +746,12 @@ impl ManagedWormholeExecutorPort {
             }
         }
 
-        Err(WormholeNttError::SolanaDispatch(format!(
-            "timed out waiting for Solana confirmation of NTT signature {signature}"
-        )))
+        Err(WormholeNttError::ReconciliationRequired {
+            solana_tx_signature: Some(signature.to_owned()),
+            reason: format!(
+                "timed out waiting for Solana confirmation of NTT signature {signature}"
+            ),
+        })
     }
 
     async fn verify_ntt_state_account(&self, account: &str) -> Result<(), WormholeNttError> {
@@ -709,26 +833,41 @@ impl SolanaNttPort for ManagedWormholeExecutorPort {
             req = req.bearer_auth(key);
         }
 
-        let resp = req.send().await.map_err(|e| {
-            WormholeNttError::Transport(format!("managed Wormhole executor error: {e}"))
-        })?;
+        let resp = req
+            .send()
+            .await
+            .map_err(|e| WormholeNttError::ReconciliationRequired {
+                solana_tx_signature: None,
+                reason: format!("managed Wormhole executor transport error: {e}"),
+            })?;
 
         if !resp.status().is_success() {
             let status = resp.status();
             let err_text = resp.text().await.unwrap_or_default();
+            if status.is_server_error() {
+                return Err(WormholeNttError::ReconciliationRequired {
+                    solana_tx_signature: None,
+                    reason: format!("managed Wormhole executor returned HTTP {status}: {err_text}"),
+                });
+            }
             return Err(WormholeNttError::SolanaDispatch(format!(
                 "managed Wormhole executor returned HTTP {status}: {err_text}"
             )));
         }
 
-        let executed: ManagedNttExecuteResponse = resp.json().await.map_err(|e| {
-            WormholeNttError::Transport(format!("invalid managed Wormhole executor response: {e}"))
-        })?;
+        let executed: ManagedNttExecuteResponse =
+            resp.json()
+                .await
+                .map_err(|e| WormholeNttError::ReconciliationRequired {
+                    solana_tx_signature: None,
+                    reason: format!("invalid managed Wormhole executor response: {e}"),
+                })?;
 
         if executed.solana_tx_signature.trim().is_empty() {
-            return Err(WormholeNttError::SolanaDispatch(
-                "managed Wormhole executor returned empty solana_tx_signature".into(),
-            ));
+            return Err(WormholeNttError::ReconciliationRequired {
+                solana_tx_signature: None,
+                reason: "managed Wormhole executor returned empty solana_tx_signature".into(),
+            });
         }
 
         self.confirm_signature(&executed.solana_tx_signature)
@@ -738,7 +877,12 @@ impl SolanaNttPort for ManagedWormholeExecutorPort {
             .as_deref()
             .filter(|s| !s.trim().is_empty())
         {
-            self.verify_ntt_state_account(account).await?;
+            self.verify_ntt_state_account(account).await.map_err(|e| {
+                WormholeNttError::ReconciliationRequired {
+                    solana_tx_signature: Some(executed.solana_tx_signature.clone()),
+                    reason: e.to_string(),
+                }
+            })?;
         }
         Ok(executed.solana_tx_signature)
     }

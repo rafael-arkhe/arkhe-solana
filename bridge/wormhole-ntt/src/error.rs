@@ -55,6 +55,32 @@ pub enum WormholeNttError {
     #[error("solana NTT settlement failed: {0}")]
     SolanaDispatch(String),
 
+    #[error("solana NTT settlement requires reconciliation (signature={solana_tx_signature:?}): {reason}")]
+    ReconciliationRequired {
+        solana_tx_signature: Option<String>,
+        reason: String,
+    },
+
     #[error("wormhole NTT settlement disabled: {0}")]
     SettlementDisabled(String),
+}
+
+impl WormholeNttError {
+    /// Returns `true` when the failure occurred after Solana dispatch (or with an ambiguous
+    /// post-dispatch outcome) and the replay lock must transition fail-closed to
+    /// `reconciliation_required` instead of being deleted.
+    pub fn requires_reconciliation(&self) -> bool {
+        matches!(self, Self::ReconciliationRequired { .. })
+    }
+
+    /// Returns the known Solana transaction signature if this error requires reconciliation.
+    pub fn reconciliation_signature(&self) -> Option<&str> {
+        match self {
+            Self::ReconciliationRequired {
+                solana_tx_signature,
+                ..
+            } => solana_tx_signature.as_deref(),
+            _ => None,
+        }
+    }
 }

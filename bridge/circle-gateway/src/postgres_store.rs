@@ -8,7 +8,7 @@ use sqlx::{PgPool, Row};
 const CREATE_CCTP_NONCES_TABLE_SQL: &str = r#"
 CREATE TABLE IF NOT EXISTS cctp_settlement_nonces (
     deterministic_nonce TEXT PRIMARY KEY,
-    status TEXT NOT NULL CHECK (status IN ('in_flight', 'settled')),
+    status TEXT NOT NULL CHECK (status IN ('in_flight', 'settled', 'reconciliation_required')),
     work_id TEXT,
     provenance_hash TEXT,
     source_domain INTEGER,
@@ -117,6 +117,26 @@ impl SettlementNonceStore for PostgresNonceStore {
         .map_err(|e| CctpError::Storage(format!("failed to reserve nonce {nonce}: {e}")))?;
 
         if result.rows_affected() == 0 {
+            let existing = sqlx::query(
+                "SELECT status, solana_tx_signature FROM cctp_settlement_nonces WHERE deterministic_nonce = $1",
+            )
+            .bind(nonce)
+            .fetch_optional(&self.pool)
+            .await
+            .map_err(|e| CctpError::Storage(format!("failed to inspect nonce {nonce}: {e}")))?;
+
+            if let Some(row) = existing {
+                let status: String = row.try_get("status").unwrap_or_default();
+                if status == "reconciliation_required" {
+                    let sig: Option<String> = row.try_get("solana_tx_signature").ok().flatten();
+                    return Err(CctpError::ReconciliationRequired {
+                        solana_tx_signature: sig,
+                        reason: format!(
+                            "CCTP nonce {nonce} is locked in reconciliation_required; reconcile on-chain status before retry"
+                        ),
+                    });
+                }
+            }
             return Err(CctpError::DuplicateNonce {
                 nonce: nonce.to_owned(),
             });
@@ -204,5 +224,36 @@ impl SettlementNonceStore for PostgresNonceStore {
         {
             tracing::error!(error = %err, nonce = %nonce, "failed to release in-flight CCTP nonce");
         }
+    }
+
+    async fn mark_reconciliation_required(
+        &self,
+        nonce: &str,
+        solana_tx_signature: Option<&str>,
+        _reason: &str,
+    ) -> Result<(), CctpError> {
+        sqlx::query(
+            r#"
+            INSERT INTO cctp_settlement_nonces (
+                deterministic_nonce, status, solana_tx_signature, updated_at
+            )
+            VALUES ($1, 'reconciliation_required', $2, NOW())
+            ON CONFLICT (deterministic_nonce) DO UPDATE
+            SET status = 'reconciliation_required',
+                solana_tx_signature = COALESCE(EXCLUDED.solana_tx_signature, cctp_settlement_nonces.solana_tx_signature),
+                updated_at = NOW()
+            WHERE cctp_settlement_nonces.status <> 'settled'
+            "#,
+        )
+        .bind(nonce)
+        .bind(solana_tx_signature)
+        .execute(&self.pool)
+        .await
+        .map_err(|e| {
+            CctpError::Storage(format!(
+                "failed to mark CCTP nonce {nonce} reconciliation_required: {e}"
+            ))
+        })?;
+        Ok(())
     }
 }

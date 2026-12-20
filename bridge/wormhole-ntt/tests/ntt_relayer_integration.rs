@@ -590,3 +590,83 @@ async fn wormholescan_client_times_out_on_stalled_socket() {
 
     server.abort();
 }
+
+#[derive(Default)]
+struct TimeoutAfterDispatchSolanaNtt {
+    calls: AtomicUsize,
+}
+
+#[async_trait]
+impl SolanaNttPort for TimeoutAfterDispatchSolanaNtt {
+    async fn complete_ntt_settlement(
+        &self,
+        _vaa: &VerifiedVaa,
+        _deterministic_nonce: &str,
+    ) -> Result<String, WormholeNttError> {
+        self.calls.fetch_add(1, Ordering::SeqCst);
+        Err(WormholeNttError::ReconciliationRequired {
+            solana_tx_signature: Some("sol_ntt_sig_timeout_001".into()),
+            reason: "timed out waiting for Solana confirmation".into(),
+        })
+    }
+}
+
+#[tokio::test]
+async fn relayer_post_dispatch_timeout_enters_reconciliation_required_and_blocks_replay() {
+    let (keys, guardian_set) = deterministic_guardian_keys(4);
+    let provider = Arc::new(StaticGuardianSetProvider::new([guardian_set]));
+
+    let mut trusted = HashMap::new();
+    trusted.insert(WormholeChainId::Ethereum.id(), hex::encode(emitter_bytes()));
+
+    let solana = Arc::new(TimeoutAfterDispatchSolanaNtt::default());
+    let store = Arc::new(InMemoryVaaStore::default());
+    let relayer = WormholeNttRelayer::new(solana.clone(), store, provider, trusted, 3)
+        .with_settlement_enabled(true);
+
+    let payload = sample_payload();
+    let params = VaaEnvelopeParams {
+        guardian_set_index: 4,
+        signature_count: 3,
+        timestamp: 1_700_000_000,
+        nonce: 9,
+        emitter_chain: WormholeChainId::Ethereum.id(),
+        emitter_address_32: emitter_bytes(),
+        sequence: 88,
+        consistency_level: 15,
+    };
+    let signers: Vec<(u8, &SigningKey)> = keys
+        .iter()
+        .take(3)
+        .enumerate()
+        .map(|(idx, sk)| (idx as u8, sk))
+        .collect();
+    let vaa = sign_vaa(&params, &payload, &signers).unwrap();
+
+    let first_err = relayer
+        .relay_vaa(&vaa, &payload.work_id, &payload.provenance_hash)
+        .await
+        .unwrap_err();
+    assert!(matches!(
+        first_err,
+        WormholeNttError::ReconciliationRequired {
+            solana_tx_signature: Some(ref sig),
+            ..
+        } if sig == "sol_ntt_sig_timeout_001"
+    ));
+    assert_eq!(solana.calls.load(Ordering::SeqCst), 1);
+
+    // Second attempt must fail closed with ReconciliationRequired and NEVER re-dispatch
+    let second_err = relayer
+        .relay_vaa(&vaa, &payload.work_id, &payload.provenance_hash)
+        .await
+        .unwrap_err();
+    assert!(matches!(
+        second_err,
+        WormholeNttError::ReconciliationRequired {
+            solana_tx_signature: Some(ref sig),
+            ..
+        } if sig == "sol_ntt_sig_timeout_001"
+    ));
+    assert_eq!(solana.calls.load(Ordering::SeqCst), 1);
+}

@@ -1745,3 +1745,335 @@ async fn stale_in_flight_replay_row_is_reclaimed_after_lease_expiry() -> anyhow:
     pg.stop().await?;
     Ok(())
 }
+
+#[tokio::test]
+async fn outbox_timeout_after_dispatch_enters_reconciliation_required_and_blocks_duplicate_submit(
+) -> anyhow::Result<()> {
+    use arkhe_bridge_relayer::{OutboxStepOutcome, OutboxWorkerConfig, PgBridgeOutboxWorker};
+
+    let (pg, pool) = temporary_postgres().await?;
+    sqlx::raw_sql(include_str!(
+        "../../../database/migrations/005_durable_bridge_settlement.sql"
+    ))
+    .execute(&pool)
+    .await?;
+    sqlx::raw_sql(include_str!(
+        "../../../database/migrations/010_bridge_settlement_outbox.sql"
+    ))
+    .execute(&pool)
+    .await?;
+
+    // Drop confirmation on the first 2 sends (1 CCTP + 1 Wormhole NTT) so sendTransaction succeeds
+    // and emits a signature, while getSignatureStatuses times out before confirmation.
+    let (rpc_url, rpc_state) = start_mock_solana_validator(2).await;
+
+    let (guardian_keys, guardian_set) = deterministic_guardian_set(7, 0x55, 4);
+    let guardians = Arc::new(StaticGuardianSetProvider::new([guardian_set]));
+    let store = Arc::new(PgBridgeReplayStore::new(pool.clone()));
+
+    let submitter = Arc::new(
+        SolanaTxSubmitter::new(
+            SolanaSubmitterConfig {
+                rpc_url,
+                commitment: "confirmed".into(),
+                compute_unit_limit: 250_000,
+                min_priority_fee_microlamports: 5_000,
+                max_priority_fee_microlamports: 200_000,
+                priority_fee_escalation_step: 20_000,
+                max_submit_attempts: 1,
+                confirmation_poll_interval: Duration::from_millis(20),
+                confirmation_timeout_per_attempt: Duration::from_millis(60),
+                request_timeout: Duration::from_secs(5),
+                skip_preflight: false,
+            },
+            [99u8; 32],
+        )
+        .unwrap(),
+    );
+
+    let service = UnifiedBridgeRelayerService::new(
+        submitter.clone(),
+        store.clone(),
+        Arc::new(ReadyAttestations),
+        cctp_config(),
+        guardians.clone(),
+        ntt_config(),
+        trusted_emitters(),
+        3,
+    )?;
+    let worker = PgBridgeOutboxWorker::new(
+        pool.clone(),
+        service,
+        OutboxWorkerConfig {
+            poll_interval: Duration::from_millis(20),
+            retry_backoff: Duration::from_millis(5),
+        },
+    );
+
+    // 1. Circle CCTP: enqueue outbox job with max_attempts = 3
+    let cctp_work_id = "arkhe:work:reconcile-cctp-001";
+    let cctp_prov = "a".repeat(64);
+    let cctp_msg_hash = format!("0x{}", "2".repeat(64));
+    let cctp_payload = json!({
+        "work_id": cctp_work_id,
+        "amount_minor_units": 2_500_000u64,
+        "currency": "USDC",
+        "source_chain_id": CctpDomain::Ethereum.id(),
+        "destination_chain_id": CctpDomain::Solana.id(),
+        "recipient": SolanaPubkey([9u8; 32]).to_base58(),
+        "source_tx_hash": format!("0x{}", "1".repeat(64)),
+        "bridge_nonce": 404u64,
+        "message_hash": cctp_msg_hash,
+        "message_bytes_hex": "0x010203040506",
+        "provenance_hash": cctp_prov,
+    });
+    sqlx::query(
+        r#"
+        INSERT INTO bridge_settlement_outbox (
+            idempotency_key, protocol, status, work_id, content_hash, evidence_hash,
+            provenance_hash, payload, attempt_count, max_attempts
+        )
+        VALUES ('idem-reconcile-cctp', 'circle_cctp', 'queued', $1, $2, $2, $2, $3, 0, 3)
+        "#,
+    )
+    .bind(cctp_work_id)
+    .bind(&cctp_prov)
+    .bind(&cctp_payload)
+    .execute(&pool)
+    .await?;
+
+    let cctp_step = worker.process_one(BridgeProtocol::CircleCctp).await?;
+    let cctp_sig = match cctp_step {
+        OutboxStepOutcome::ReconciliationRequired {
+            solana_tx_signature: Some(sig),
+            ..
+        } => sig,
+        other => panic!("expected ReconciliationRequired with signature for CCTP, got {other:?}"),
+    };
+    assert_eq!(rpc_state.send_calls.load(Ordering::SeqCst), 1);
+
+    // Verify replay row and outbox row are both persisted in reconciliation_required with signature
+    let cctp_replay_row = sqlx::query(
+        r#"
+        SELECT status, solana_tx_signature
+        FROM bridge_settlement_replay
+        WHERE protocol = 'circle_cctp'
+        "#,
+    )
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(
+        cctp_replay_row.try_get::<String, _>("status")?,
+        "reconciliation_required"
+    );
+    assert_eq!(
+        cctp_replay_row
+            .try_get::<Option<String>, _>("solana_tx_signature")?
+            .as_deref(),
+        Some(cctp_sig.as_str())
+    );
+
+    let cctp_outbox_row = sqlx::query(
+        "SELECT status, solana_tx_signature FROM bridge_settlement_outbox WHERE idempotency_key = 'idem-reconcile-cctp'",
+    )
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(
+        cctp_outbox_row.try_get::<String, _>("status")?,
+        "reconciliation_required"
+    );
+    assert_eq!(
+        cctp_outbox_row
+            .try_get::<Option<String>, _>("solana_tx_signature")?
+            .as_deref(),
+        Some(cctp_sig.as_str())
+    );
+
+    // Next outbox poll must NOT claim or re-dispatch the job
+    assert_eq!(
+        worker.process_one(BridgeProtocol::CircleCctp).await?,
+        OutboxStepOutcome::Empty
+    );
+    assert_eq!(rpc_state.send_calls.load(Ordering::SeqCst), 1);
+
+    // Even if the outbox row is forcefully reset to 'queued', replay lock MUST block duplicate submit
+    sqlx::query(
+        "UPDATE bridge_settlement_outbox SET status = 'queued', next_attempt_at = NOW() WHERE idempotency_key = 'idem-reconcile-cctp'",
+    )
+    .execute(&pool)
+    .await?;
+    let blocked_cctp = worker.process_one(BridgeProtocol::CircleCctp).await?;
+    assert!(matches!(
+        blocked_cctp,
+        OutboxStepOutcome::ReconciliationRequired { .. }
+    ));
+    assert_eq!(
+        rpc_state.send_calls.load(Ordering::SeqCst),
+        1,
+        "reconciliation_required lock must block duplicate Solana sendTransaction"
+    );
+
+    // Reconciliation via getSignatureStatuses while still unconfirmed stays fail-closed
+    let pending_reconcile = worker.reconcile_one(BridgeProtocol::CircleCctp).await?;
+    assert!(matches!(
+        pending_reconcile,
+        OutboxStepOutcome::ReconciliationRequired { .. }
+    ));
+    assert_eq!(rpc_state.send_calls.load(Ordering::SeqCst), 1);
+
+    // Once the original signature confirms on-chain, reconcile_one settles WITHOUT a second submit
+    rpc_state
+        .confirmed_signatures
+        .write()
+        .await
+        .insert(cctp_sig.clone());
+    let settled_cctp = worker.reconcile_one(BridgeProtocol::CircleCctp).await?;
+    match settled_cctp {
+        OutboxStepOutcome::Settled {
+            solana_tx_signature,
+            ..
+        } => assert_eq!(solana_tx_signature, cctp_sig),
+        other => panic!("expected Settled after getSignatureStatuses confirmation, got {other:?}"),
+    }
+    assert_eq!(
+        rpc_state.send_calls.load(Ordering::SeqCst),
+        1,
+        "reconciliation must finalize settled state with zero duplicate Solana submissions"
+    );
+
+    // 2. Wormhole NTT: same fail-closed reconciliation_required behavior after dispatch timeout
+    let ntt_work_id = "arkhe:work:reconcile-ntt-001";
+    let (raw_vaa, ntt_payload_obj) = build_signed_vaa(7, &guardian_keys, 3, 707, ntt_work_id);
+    let ntt_payload = json!({
+        "work_id": ntt_work_id,
+        "amount_minor_units": ntt_payload_obj.amount_minor_units,
+        "currency": "ARKHE",
+        "source_chain_id": u32::from(WormholeChainId::Ethereum.id()),
+        "destination_chain_id": u32::from(WormholeChainId::Solana.id()),
+        "recipient": ntt_payload_obj.recipient,
+        "raw_vaa_base64": BASE64_STANDARD.encode(&raw_vaa),
+        "provenance_hash": ntt_payload_obj.provenance_hash,
+    });
+    sqlx::query(
+        r#"
+        INSERT INTO bridge_settlement_outbox (
+            idempotency_key, protocol, status, work_id, content_hash, evidence_hash,
+            provenance_hash, payload, attempt_count, max_attempts
+        )
+        VALUES ('idem-reconcile-ntt', 'wormhole_ntt', 'queued', $1, $2, $2, $2, $3, 0, 3)
+        "#,
+    )
+    .bind(ntt_work_id)
+    .bind(&ntt_payload_obj.provenance_hash)
+    .bind(&ntt_payload)
+    .execute(&pool)
+    .await?;
+
+    let ntt_step = worker.process_one(BridgeProtocol::WormholeNtt).await?;
+    let ntt_sig = match ntt_step {
+        OutboxStepOutcome::ReconciliationRequired {
+            solana_tx_signature: Some(sig),
+            ..
+        } => sig,
+        other => panic!("expected ReconciliationRequired with signature for NTT, got {other:?}"),
+    };
+    assert_eq!(rpc_state.send_calls.load(Ordering::SeqCst), 2);
+
+    // Force requeue to verify replay table blocks duplicate Wormhole NTT submit
+    sqlx::query(
+        "UPDATE bridge_settlement_outbox SET status = 'queued', next_attempt_at = NOW() WHERE idempotency_key = 'idem-reconcile-ntt'",
+    )
+    .execute(&pool)
+    .await?;
+    let blocked_ntt = worker.process_one(BridgeProtocol::WormholeNtt).await?;
+    assert!(matches!(
+        blocked_ntt,
+        OutboxStepOutcome::ReconciliationRequired { .. }
+    ));
+    assert_eq!(
+        rpc_state.send_calls.load(Ordering::SeqCst),
+        2,
+        "Wormhole NTT reconciliation_required lock must block duplicate Solana sendTransaction"
+    );
+
+    // Delayed confirmation settles via getSignatureStatuses without duplicate submit
+    rpc_state
+        .confirmed_signatures
+        .write()
+        .await
+        .insert(ntt_sig.clone());
+    let settled_ntt = worker.reconcile_one(BridgeProtocol::WormholeNtt).await?;
+    match settled_ntt {
+        OutboxStepOutcome::Settled {
+            solana_tx_signature,
+            ..
+        } => assert_eq!(solana_tx_signature, ntt_sig),
+        other => panic!("expected Settled for reconciled NTT job, got {other:?}"),
+    }
+    assert_eq!(rpc_state.send_calls.load(Ordering::SeqCst), 2);
+
+    // 3. Pre-dispatch failure (Circle Iris attestation failure) MUST still release in_flight for retry
+    let pre_dispatch_service = UnifiedBridgeRelayerService::new(
+        submitter,
+        store,
+        Arc::new(FailingAttestations),
+        cctp_config(),
+        guardians,
+        ntt_config(),
+        trusted_emitters(),
+        3,
+    )?;
+    let pre_dispatch_worker = PgBridgeOutboxWorker::new(
+        pool.clone(),
+        pre_dispatch_service,
+        OutboxWorkerConfig {
+            poll_interval: Duration::from_millis(20),
+            retry_backoff: Duration::from_millis(5),
+        },
+    );
+    let pre_payload = json!({
+        "work_id": "arkhe:work:pre-dispatch-retry",
+        "amount_minor_units": 1_000_000u64,
+        "currency": "USDC",
+        "source_chain_id": CctpDomain::Ethereum.id(),
+        "destination_chain_id": CctpDomain::Solana.id(),
+        "recipient": SolanaPubkey([9u8; 32]).to_base58(),
+        "source_tx_hash": format!("0x{}", "3".repeat(64)),
+        "bridge_nonce": 405u64,
+        "message_hash": format!("0x{}", "4".repeat(64)),
+        "message_bytes_hex": "0x01020304",
+        "provenance_hash": cctp_prov,
+    });
+    sqlx::query(
+        r#"
+        INSERT INTO bridge_settlement_outbox (
+            idempotency_key, protocol, status, work_id, content_hash, evidence_hash,
+            provenance_hash, payload, attempt_count, max_attempts
+        )
+        VALUES ('idem-pre-dispatch', 'circle_cctp', 'queued', 'arkhe:work:pre-dispatch-retry', $1, $1, $1, $2, 0, 3)
+        "#,
+    )
+    .bind(&cctp_prov)
+    .bind(&pre_payload)
+    .execute(&pool)
+    .await?;
+
+    let pre_step = pre_dispatch_worker
+        .process_one(BridgeProtocol::CircleCctp)
+        .await?;
+    assert!(
+        matches!(pre_step, OutboxStepOutcome::Retried { .. }),
+        "pre-dispatch attestation error must requeue for normal retry, got {pre_step:?}"
+    );
+    let stuck_count: i64 = sqlx::query(
+        "SELECT COUNT(*) AS count FROM bridge_settlement_replay WHERE status = 'reconciliation_required'",
+    )
+    .fetch_one(&pool)
+    .await?
+    .try_get("count")?;
+    assert_eq!(stuck_count, 0);
+
+    pool.close().await;
+    pg.stop().await?;
+    Ok(())
+}

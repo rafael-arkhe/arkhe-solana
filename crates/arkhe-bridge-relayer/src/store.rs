@@ -121,7 +121,7 @@ impl PgBridgeReplayStore {
                 last_error = EXCLUDED.last_error,
                 dead_lettered_at = NOW(),
                 updated_at = NOW()
-            WHERE bridge_settlement_replay.status <> 'settled'
+            WHERE bridge_settlement_replay.status NOT IN ('settled', 'reconciliation_required')
             "#,
         )
         .bind(protocol.as_str())
@@ -320,10 +320,37 @@ impl PgBridgeReplayStore {
         protocol: BridgeProtocol,
         deterministic_nonce: &str,
     ) -> Result<(), BridgeRelayerError> {
+        // Fail-closed: if a Solana transaction signature was already recorded on this row,
+        // never delete the lock — transition to `reconciliation_required` instead.
+        let transitioned = sqlx::query(
+            r#"
+            UPDATE bridge_settlement_replay
+            SET status = 'reconciliation_required',
+                last_error = COALESCE(last_error, 'release requested after solana_tx_signature recorded'),
+                updated_at = NOW()
+            WHERE protocol = $1
+              AND deterministic_nonce = $2
+              AND status = 'in_flight'
+              AND solana_tx_signature IS NOT NULL
+            "#,
+        )
+        .bind(protocol.as_str())
+        .bind(deterministic_nonce)
+        .execute(&self.pool)
+        .await
+        .map_err(|e| BridgeRelayerError::Database(e.to_string()))?;
+
+        if transitioned.rows_affected() > 0 {
+            return Ok(());
+        }
+
         sqlx::query(
             r#"
             DELETE FROM bridge_settlement_replay
-            WHERE protocol = $1 AND deterministic_nonce = $2 AND status = 'in_flight'
+            WHERE protocol = $1
+              AND deterministic_nonce = $2
+              AND status = 'in_flight'
+              AND solana_tx_signature IS NULL
             "#,
         )
         .bind(protocol.as_str())
@@ -332,6 +359,147 @@ impl PgBridgeReplayStore {
         .await
         .map_err(|e| BridgeRelayerError::Database(e.to_string()))?;
         Ok(())
+    }
+
+    /// Transitions a replay row fail-closed to `reconciliation_required` so `try_reserve`
+    /// blocks duplicate submissions until on-chain status is verified via `getSignatureStatuses`.
+    pub async fn mark_reconciliation_required_row(
+        &self,
+        protocol: BridgeProtocol,
+        deterministic_nonce: &str,
+        solana_tx_signature: Option<&str>,
+        error_message: &str,
+    ) -> Result<(), BridgeRelayerError> {
+        sqlx::query(
+            r#"
+            INSERT INTO bridge_settlement_replay (
+                protocol, deterministic_nonce, status, solana_tx_signature,
+                attempt_count, last_error, updated_at
+            )
+            VALUES ($1, $2, 'reconciliation_required', $3, 1, $4, NOW())
+            ON CONFLICT (protocol, deterministic_nonce) DO UPDATE
+            SET status = 'reconciliation_required',
+                solana_tx_signature = COALESCE(EXCLUDED.solana_tx_signature, bridge_settlement_replay.solana_tx_signature),
+                last_error = EXCLUDED.last_error,
+                updated_at = NOW()
+            WHERE bridge_settlement_replay.status <> 'settled'
+            "#,
+        )
+        .bind(protocol.as_str())
+        .bind(deterministic_nonce)
+        .bind(solana_tx_signature)
+        .bind(error_message)
+        .execute(&self.pool)
+        .await
+        .map_err(|e| BridgeRelayerError::Database(e.to_string()))?;
+        Ok(())
+    }
+
+    /// Inspects whether a replay row is currently locked in `reconciliation_required` and returns
+    /// `(solana_tx_signature, last_error)` when present.
+    pub async fn get_reconciliation_required_row(
+        &self,
+        protocol: BridgeProtocol,
+        deterministic_nonce: &str,
+    ) -> Result<Option<(Option<String>, Option<String>)>, BridgeRelayerError> {
+        let row = sqlx::query(
+            r#"
+            SELECT solana_tx_signature, last_error
+            FROM bridge_settlement_replay
+            WHERE protocol = $1
+              AND deterministic_nonce = $2
+              AND status = 'reconciliation_required'
+            "#,
+        )
+        .bind(protocol.as_str())
+        .bind(deterministic_nonce)
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(|e| BridgeRelayerError::Database(e.to_string()))?;
+
+        match row {
+            Some(row) => Ok(Some((
+                row.try_get("solana_tx_signature")
+                    .map_err(|e| BridgeRelayerError::Database(e.to_string()))?,
+                row.try_get("last_error")
+                    .map_err(|e| BridgeRelayerError::Database(e.to_string()))?,
+            ))),
+            None => Ok(None),
+        }
+    }
+
+    /// Finalizes a `reconciliation_required` row as `settled` once `getSignatureStatuses`
+    /// confirms the already-dispatched transaction landed on-chain.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn finalize_reconciled_settlement(
+        &self,
+        protocol: BridgeProtocol,
+        deterministic_nonce: &str,
+        work_id: &str,
+        provenance_hash: &str,
+        amount_minor_units: u64,
+        currency: &str,
+        solana_tx_signature: &str,
+        source_tx_hash: Option<&str>,
+    ) -> Result<(), BridgeRelayerError> {
+        let amount_i64 = i64::try_from(amount_minor_units)
+            .map_err(|e| BridgeRelayerError::Database(format!("amount overflow: {e}")))?;
+        sqlx::query(
+            r#"
+            INSERT INTO bridge_settlement_replay (
+                protocol, deterministic_nonce, status, work_id, provenance_hash,
+                amount_minor_units, currency, solana_tx_signature, source_tx_hash,
+                settled_at, updated_at, last_error
+            )
+            VALUES ($1, $2, 'settled', $3, $4, $5, $6, $7, $8, NOW(), NOW(), NULL)
+            ON CONFLICT (protocol, deterministic_nonce) DO UPDATE
+            SET status = 'settled',
+                work_id = COALESCE(EXCLUDED.work_id, bridge_settlement_replay.work_id),
+                provenance_hash = COALESCE(EXCLUDED.provenance_hash, bridge_settlement_replay.provenance_hash),
+                amount_minor_units = COALESCE(EXCLUDED.amount_minor_units, bridge_settlement_replay.amount_minor_units),
+                currency = COALESCE(EXCLUDED.currency, bridge_settlement_replay.currency),
+                solana_tx_signature = EXCLUDED.solana_tx_signature,
+                source_tx_hash = COALESCE(EXCLUDED.source_tx_hash, bridge_settlement_replay.source_tx_hash),
+                settled_at = COALESCE(bridge_settlement_replay.settled_at, NOW()),
+                updated_at = NOW(),
+                last_error = NULL
+            "#,
+        )
+        .bind(protocol.as_str())
+        .bind(deterministic_nonce)
+        .bind(work_id)
+        .bind(provenance_hash)
+        .bind(amount_i64)
+        .bind(currency)
+        .bind(solana_tx_signature)
+        .bind(source_tx_hash)
+        .execute(&self.pool)
+        .await
+        .map_err(|e| BridgeRelayerError::Database(e.to_string()))?;
+        Ok(())
+    }
+
+    /// Removes a `reconciliation_required` row ONLY after `getSignatureStatuses` confirms the
+    /// previously submitted transaction failed on-chain (`err != null`), making retry safe.
+    pub async fn clear_reconciliation_for_retry(
+        &self,
+        protocol: BridgeProtocol,
+        deterministic_nonce: &str,
+    ) -> Result<bool, BridgeRelayerError> {
+        let res = sqlx::query(
+            r#"
+            DELETE FROM bridge_settlement_replay
+            WHERE protocol = $1
+              AND deterministic_nonce = $2
+              AND status = 'reconciliation_required'
+            "#,
+        )
+        .bind(protocol.as_str())
+        .bind(deterministic_nonce)
+        .execute(&self.pool)
+        .await
+        .map_err(|e| BridgeRelayerError::Database(e.to_string()))?;
+        Ok(res.rows_affected() > 0)
     }
 }
 
@@ -400,6 +568,20 @@ impl SettlementNonceStore for PgBridgeReplayStore {
             .await
             .map_err(|e| CctpError::SolanaDispatch(format!("replay ledger error: {e}")))?;
         if !inserted {
+            if let Some((sig, last_err)) = self
+                .get_reconciliation_required_row(BridgeProtocol::CircleCctp, nonce)
+                .await
+                .map_err(|e| CctpError::Storage(format!("replay ledger error: {e}")))?
+            {
+                return Err(CctpError::ReconciliationRequired {
+                    solana_tx_signature: sig,
+                    reason: last_err.unwrap_or_else(|| {
+                        format!(
+                            "CCTP nonce {nonce} is locked in reconciliation_required; reconcile on-chain status before retry"
+                        )
+                    }),
+                });
+            }
             return Err(CctpError::DuplicateNonce {
                 nonce: nonce.to_owned(),
             });
@@ -462,6 +644,24 @@ impl SettlementNonceStore for PgBridgeReplayStore {
             tracing::error!(nonce, error = %err, "failed to release in-flight CCTP nonce");
         }
     }
+
+    async fn mark_reconciliation_required(
+        &self,
+        nonce: &str,
+        solana_tx_signature: Option<&str>,
+        reason: &str,
+    ) -> Result<(), CctpError> {
+        self.mark_reconciliation_required_row(
+            BridgeProtocol::CircleCctp,
+            nonce,
+            solana_tx_signature,
+            reason,
+        )
+        .await
+        .map_err(|e| {
+            CctpError::Storage(format!("failed to mark CCTP reconciliation_required: {e}"))
+        })
+    }
 }
 
 #[async_trait]
@@ -489,6 +689,20 @@ impl VaaReplayStore for PgBridgeReplayStore {
             .await
             .map_err(|e| WormholeNttError::SolanaDispatch(format!("replay ledger error: {e}")))?;
         if !inserted {
+            if let Some((sig, last_err)) = self
+                .get_reconciliation_required_row(BridgeProtocol::WormholeNtt, vaa_hash)
+                .await
+                .map_err(|e| WormholeNttError::Storage(format!("replay ledger error: {e}")))?
+            {
+                return Err(WormholeNttError::ReconciliationRequired {
+                    solana_tx_signature: sig,
+                    reason: last_err.unwrap_or_else(|| {
+                        format!(
+                            "VAA {vaa_hash} is locked in reconciliation_required; reconcile on-chain status before retry"
+                        )
+                    }),
+                });
+            }
             return Err(WormholeNttError::VaaAlreadyConsumed {
                 vaa_hash: vaa_hash.to_owned(),
             });
@@ -557,5 +771,23 @@ impl VaaReplayStore for PgBridgeReplayStore {
         {
             tracing::error!(vaa_hash, error = %err, "failed to release in-flight VAA hash");
         }
+    }
+
+    async fn mark_reconciliation_required(
+        &self,
+        vaa_hash: &str,
+        solana_tx_signature: Option<&str>,
+        reason: &str,
+    ) -> Result<(), WormholeNttError> {
+        self.mark_reconciliation_required_row(
+            BridgeProtocol::WormholeNtt,
+            vaa_hash,
+            solana_tx_signature,
+            reason,
+        )
+        .await
+        .map_err(|e| {
+            WormholeNttError::Storage(format!("failed to mark NTT reconciliation_required: {e}"))
+        })
     }
 }

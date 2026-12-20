@@ -108,11 +108,28 @@ impl SolanaSettlementPort for SolanaCctpAdapter {
             deterministic_nonce,
         )?;
 
-        let submitted = self
-            .submitter
-            .submit_instructions(vec![ix])
-            .await
-            .map_err(|e| CctpError::SolanaDispatch(e.to_string()))?;
+        let submitted =
+            self.submitter
+                .submit_instructions(vec![ix])
+                .await
+                .map_err(|e| match e {
+                    BridgeRelayerError::ReconciliationRequired {
+                        solana_tx_signature,
+                        reason,
+                    } => CctpError::ReconciliationRequired {
+                        solana_tx_signature,
+                        reason,
+                    },
+                    BridgeRelayerError::ConfirmationExhausted { attempts } => {
+                        CctpError::ReconciliationRequired {
+                            solana_tx_signature: None,
+                            reason: format!(
+                            "solana transaction confirmation exhausted after {attempts} attempts"
+                        ),
+                        }
+                    }
+                    other => CctpError::SolanaDispatch(other.to_string()),
+                })?;
 
         Ok(submitted.signature)
     }
