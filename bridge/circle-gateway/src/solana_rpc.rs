@@ -117,24 +117,34 @@ impl ManagedCctpSolanaPort {
                 .json(&rpc_body)
                 .send()
                 .await
-                .map_err(|e| CctpError::Transport(format!("Solana RPC confirmation error: {e}")))?;
+                .map_err(|e| CctpError::ReconciliationRequired {
+                    solana_tx_signature: Some(signature.to_owned()),
+                    reason: format!("Solana RPC confirmation error: {e}"),
+                })?;
 
             if !resp.status().is_success() {
-                return Err(CctpError::SolanaDispatch(format!(
-                    "Solana RPC getSignatureStatuses returned HTTP {}",
-                    resp.status()
-                )));
+                return Err(CctpError::ReconciliationRequired {
+                    solana_tx_signature: Some(signature.to_owned()),
+                    reason: format!(
+                        "Solana RPC getSignatureStatuses returned HTTP {}",
+                        resp.status()
+                    ),
+                });
             }
 
             let body: Value = resp
                 .json()
                 .await
-                .map_err(|e| CctpError::Transport(format!("invalid Solana RPC JSON: {e}")))?;
+                .map_err(|e| CctpError::ReconciliationRequired {
+                    solana_tx_signature: Some(signature.to_owned()),
+                    reason: format!("invalid Solana RPC JSON: {e}"),
+                })?;
 
             if let Some(err) = body.get("error") {
-                return Err(CctpError::SolanaDispatch(format!(
-                    "Solana RPC error confirming {signature}: {err}"
-                )));
+                return Err(CctpError::ReconciliationRequired {
+                    solana_tx_signature: Some(signature.to_owned()),
+                    reason: format!("Solana RPC error confirming {signature}: {err}"),
+                });
             }
 
             if let Some(status_entry) = body.pointer("/result/value/0") {
@@ -163,9 +173,12 @@ impl ManagedCctpSolanaPort {
             }
         }
 
-        Err(CctpError::SolanaDispatch(format!(
-            "timed out waiting for Solana confirmation of CCTP signature {signature}"
-        )))
+        Err(CctpError::ReconciliationRequired {
+            solana_tx_signature: Some(signature.to_owned()),
+            reason: format!(
+                "timed out waiting for Solana confirmation of CCTP signature {signature}"
+            ),
+        })
     }
 }
 
@@ -201,25 +214,38 @@ impl SolanaSettlementPort for ManagedCctpSolanaPort {
         let resp = req
             .send()
             .await
-            .map_err(|e| CctpError::Transport(format!("managed CCTP executor error: {e}")))?;
+            .map_err(|e| CctpError::ReconciliationRequired {
+                solana_tx_signature: None,
+                reason: format!("managed CCTP executor transport error: {e}"),
+            })?;
 
         if !resp.status().is_success() {
             let status = resp.status();
             let err_text = resp.text().await.unwrap_or_default();
+            if status.is_server_error() {
+                return Err(CctpError::ReconciliationRequired {
+                    solana_tx_signature: None,
+                    reason: format!("managed CCTP executor returned HTTP {status}: {err_text}"),
+                });
+            }
             return Err(CctpError::SolanaDispatch(format!(
                 "managed CCTP executor returned HTTP {status}: {err_text}"
             )));
         }
 
-        let executed: ManagedCctpExecuteResponse = resp
-            .json()
-            .await
-            .map_err(|e| CctpError::Transport(format!("invalid managed CCTP response: {e}")))?;
+        let executed: ManagedCctpExecuteResponse =
+            resp.json()
+                .await
+                .map_err(|e| CctpError::ReconciliationRequired {
+                    solana_tx_signature: None,
+                    reason: format!("invalid managed CCTP response: {e}"),
+                })?;
 
         if executed.solana_tx_signature.trim().is_empty() {
-            return Err(CctpError::SolanaDispatch(
-                "managed CCTP executor returned empty solana_tx_signature".into(),
-            ));
+            return Err(CctpError::ReconciliationRequired {
+                solana_tx_signature: None,
+                reason: "managed CCTP executor returned empty solana_tx_signature".into(),
+            });
         }
 
         self.confirm_signature(&executed.solana_tx_signature)

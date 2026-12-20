@@ -2,7 +2,7 @@
 
 CREATE TABLE IF NOT EXISTS cctp_settlement_nonces (
     deterministic_nonce TEXT PRIMARY KEY,
-    status TEXT NOT NULL CHECK (status IN ('reserved', 'settled')),
+    status TEXT NOT NULL CHECK (status IN ('reserved', 'settled', 'reconciliation_required')),
     work_id TEXT,
     provenance_hash TEXT,
     source_domain INTEGER,
@@ -23,7 +23,7 @@ CREATE INDEX IF NOT EXISTS cctp_settlement_nonces_work_id_idx
 
 CREATE TABLE IF NOT EXISTS wormhole_consumed_vaas (
     vaa_hash TEXT PRIMARY KEY,
-    status TEXT NOT NULL CHECK (status IN ('reserved', 'settled')),
+    status TEXT NOT NULL CHECK (status IN ('reserved', 'settled', 'reconciliation_required')),
     deterministic_nonce TEXT UNIQUE,
     work_id TEXT,
     provenance_hash TEXT,

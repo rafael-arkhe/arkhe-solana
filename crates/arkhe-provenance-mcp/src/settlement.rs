@@ -2071,6 +2071,25 @@ impl SettlementNonceStore for PgSettlementNonceStore {
             .map_err(|e| CctpError::Transport(format!("postgres commit failed: {e}")))?;
 
         if reserved.is_none() {
+            let existing = sqlx::query(
+                "SELECT status, solana_tx_signature FROM cctp_settlement_nonces WHERE deterministic_nonce = $1",
+            )
+            .bind(nonce)
+            .fetch_optional(&self.pool)
+            .await
+            .map_err(|e| CctpError::Transport(format!("postgres inspect nonce failed: {e}")))?;
+            if let Some(row) = existing {
+                let status: String = row.try_get("status").unwrap_or_default();
+                if status == "reconciliation_required" {
+                    let sig: Option<String> = row.try_get("solana_tx_signature").ok().flatten();
+                    return Err(CctpError::ReconciliationRequired {
+                        solana_tx_signature: sig,
+                        reason: format!(
+                            "CCTP nonce {nonce} is locked in reconciliation_required; reconcile on-chain status before retry"
+                        ),
+                    });
+                }
+            }
             return Err(CctpError::DuplicateNonce {
                 nonce: nonce.to_owned(),
             });
@@ -2159,6 +2178,34 @@ impl SettlementNonceStore for PgSettlementNonceStore {
         .bind(nonce)
         .execute(&self.pool)
         .await;
+    }
+
+    async fn mark_reconciliation_required(
+        &self,
+        nonce: &str,
+        solana_tx_signature: Option<&str>,
+        _reason: &str,
+    ) -> Result<(), CctpError> {
+        sqlx::query(
+            r#"
+            INSERT INTO cctp_settlement_nonces (deterministic_nonce, status, solana_tx_signature)
+            VALUES ($1, 'reconciliation_required', $2)
+            ON CONFLICT (deterministic_nonce) DO UPDATE
+            SET status = 'reconciliation_required',
+                solana_tx_signature = COALESCE(EXCLUDED.solana_tx_signature, cctp_settlement_nonces.solana_tx_signature)
+            WHERE cctp_settlement_nonces.status <> 'settled'
+            "#,
+        )
+        .bind(nonce)
+        .bind(solana_tx_signature)
+        .execute(&self.pool)
+        .await
+        .map_err(|e| {
+            CctpError::Storage(format!(
+                "postgres mark reconciliation_required failed for nonce {nonce}: {e}"
+            ))
+        })?;
+        Ok(())
     }
 }
 
@@ -2258,6 +2305,25 @@ impl VaaReplayStore for PgVaaReplayStore {
             .map_err(|e| WormholeNttError::Transport(format!("postgres commit failed: {e}")))?;
 
         if reserved.is_none() {
+            let existing = sqlx::query(
+                "SELECT status, solana_tx_signature FROM wormhole_consumed_vaas WHERE vaa_hash = $1",
+            )
+            .bind(vaa_hash)
+            .fetch_optional(&self.pool)
+            .await
+            .map_err(|e| WormholeNttError::Transport(format!("postgres inspect vaa failed: {e}")))?;
+            if let Some(row) = existing {
+                let status: String = row.try_get("status").unwrap_or_default();
+                if status == "reconciliation_required" {
+                    let sig: Option<String> = row.try_get("solana_tx_signature").ok().flatten();
+                    return Err(WormholeNttError::ReconciliationRequired {
+                        solana_tx_signature: sig,
+                        reason: format!(
+                            "VAA {vaa_hash} is locked in reconciliation_required; reconcile on-chain status before retry"
+                        ),
+                    });
+                }
+            }
             return Err(WormholeNttError::VaaAlreadyConsumed {
                 vaa_hash: vaa_hash.to_owned(),
             });
@@ -2347,6 +2413,34 @@ impl VaaReplayStore for PgVaaReplayStore {
         .bind(vaa_hash)
         .execute(&self.pool)
         .await;
+    }
+
+    async fn mark_reconciliation_required(
+        &self,
+        vaa_hash: &str,
+        solana_tx_signature: Option<&str>,
+        _reason: &str,
+    ) -> Result<(), WormholeNttError> {
+        sqlx::query(
+            r#"
+            INSERT INTO wormhole_consumed_vaas (vaa_hash, status, solana_tx_signature)
+            VALUES ($1, 'reconciliation_required', $2)
+            ON CONFLICT (vaa_hash) DO UPDATE
+            SET status = 'reconciliation_required',
+                solana_tx_signature = COALESCE(EXCLUDED.solana_tx_signature, wormhole_consumed_vaas.solana_tx_signature)
+            WHERE wormhole_consumed_vaas.status <> 'settled'
+            "#,
+        )
+        .bind(vaa_hash)
+        .bind(solana_tx_signature)
+        .execute(&self.pool)
+        .await
+        .map_err(|e| {
+            WormholeNttError::Storage(format!(
+                "postgres mark reconciliation_required failed for vaa {vaa_hash}: {e}"
+            ))
+        })?;
+        Ok(())
     }
 }
 

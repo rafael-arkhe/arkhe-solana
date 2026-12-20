@@ -4,7 +4,7 @@
 CREATE TABLE IF NOT EXISTS bridge_settlement_replay (
     protocol TEXT NOT NULL CHECK (protocol IN ('circle_cctp', 'wormhole_ntt')),
     deterministic_nonce TEXT NOT NULL,
-    status TEXT NOT NULL CHECK (status IN ('in_flight', 'settled', 'dead_letter')),
+    status TEXT NOT NULL CHECK (status IN ('in_flight', 'settled', 'dead_letter', 'reconciliation_required')),
     work_id TEXT,
     provenance_hash TEXT,
     amount_minor_units BIGINT CHECK (amount_minor_units IS NULL OR amount_minor_units > 0),

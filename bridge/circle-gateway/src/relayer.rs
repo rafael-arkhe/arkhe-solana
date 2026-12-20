@@ -29,14 +29,10 @@ pub trait SettlementNonceStore: Send + Sync {
     async fn release(&self, nonce: &str);
     async fn mark_reconciliation_required(
         &self,
-        _nonce: &str,
-        _solana_tx_signature: Option<&str>,
-        _reason: &str,
-    ) -> Result<(), CctpError> {
-        Err(CctpError::Storage(
-            "mark_reconciliation_required not implemented".into(),
-        ))
-    }
+        nonce: &str,
+        solana_tx_signature: Option<&str>,
+        reason: &str,
+    ) -> Result<(), CctpError>;
 }
 
 /// Persistent PostgreSQL settlement nonce replay store backed by `sqlx` with transactional
@@ -69,7 +65,7 @@ impl PostgresNonceStore {
             r#"
             CREATE TABLE IF NOT EXISTS cctp_settlement_nonces (
                 deterministic_nonce TEXT PRIMARY KEY,
-                status TEXT NOT NULL CHECK (status IN ('in_flight', 'settled')),
+                status TEXT NOT NULL CHECK (status IN ('in_flight', 'settled', 'reconciliation_required')),
                 lease_expires_at TIMESTAMPTZ NOT NULL,
                 reserved_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
                 settled_at TIMESTAMPTZ,
@@ -206,6 +202,26 @@ impl SettlementNonceStore for PostgresNonceStore {
         if reclaimed.rows_affected() == 1 {
             Ok(())
         } else {
+            let existing = sqlx::query(
+                "SELECT status, solana_tx_signature FROM cctp_settlement_nonces WHERE deterministic_nonce = $1",
+            )
+            .bind(nonce)
+            .fetch_optional(&self.pool)
+            .await
+            .map_err(|e| CctpError::Storage(e.to_string()))?;
+
+            if let Some(row) = existing {
+                let status: String = row.try_get("status").unwrap_or_default();
+                if status == "reconciliation_required" {
+                    let sig: Option<String> = row.try_get("solana_tx_signature").ok().flatten();
+                    return Err(CctpError::ReconciliationRequired {
+                        solana_tx_signature: sig,
+                        reason: format!(
+                            "CCTP nonce {nonce} is locked in reconciliation_required; reconcile on-chain status before retry"
+                        ),
+                    });
+                }
+            }
             Err(CctpError::DuplicateNonce {
                 nonce: nonce.to_owned(),
             })
@@ -242,7 +258,7 @@ impl SettlementNonceStore for PostgresNonceStore {
                 attestation_hex = EXCLUDED.attestation_hex,
                 solana_tx_signature = EXCLUDED.solana_tx_signature,
                 amount_minor_units = EXCLUDED.amount_minor_units
-            WHERE cctp_settlement_nonces.status = 'in_flight'
+            WHERE cctp_settlement_nonces.status IN ('in_flight', 'reconciliation_required')
             "#,
         )
         .bind(&receipt.deterministic_nonce)
@@ -280,12 +296,39 @@ impl SettlementNonceStore for PostgresNonceStore {
             tracing::warn!(nonce, error = %err, "failed to release in-flight CCTP nonce reservation");
         }
     }
+
+    async fn mark_reconciliation_required(
+        &self,
+        nonce: &str,
+        solana_tx_signature: Option<&str>,
+        _reason: &str,
+    ) -> Result<(), CctpError> {
+        sqlx::query(
+            r#"
+            INSERT INTO cctp_settlement_nonces (
+                deterministic_nonce, status, lease_expires_at, reserved_at, solana_tx_signature
+            )
+            VALUES ($1, 'reconciliation_required', NOW(), NOW(), $2)
+            ON CONFLICT (deterministic_nonce) DO UPDATE
+            SET status = 'reconciliation_required',
+                solana_tx_signature = COALESCE(EXCLUDED.solana_tx_signature, cctp_settlement_nonces.solana_tx_signature)
+            WHERE cctp_settlement_nonces.status <> 'settled'
+            "#,
+        )
+        .bind(nonce)
+        .bind(solana_tx_signature)
+        .execute(&self.pool)
+        .await
+        .map_err(|e| CctpError::Storage(e.to_string()))?;
+        Ok(())
+    }
 }
 
 #[cfg(any(test, feature = "in-memory-store"))]
 #[derive(Default)]
 struct InMemoryState {
     in_flight: std::collections::HashSet<String>,
+    reconciliation_required: std::collections::HashMap<String, (Option<String>, String)>,
     settled: std::collections::HashMap<String, CctpSettlementReceipt>,
 }
 
@@ -305,6 +348,12 @@ impl SettlementNonceStore for InMemoryNonceStore {
 
     async fn try_reserve(&self, nonce: &str) -> Result<(), CctpError> {
         let mut guard = self.state.write().await;
+        if let Some((sig, reason)) = guard.reconciliation_required.get(nonce) {
+            return Err(CctpError::ReconciliationRequired {
+                solana_tx_signature: sig.clone(),
+                reason: reason.clone(),
+            });
+        }
         if guard.settled.contains_key(nonce) || guard.in_flight.contains(nonce) {
             return Err(CctpError::DuplicateNonce {
                 nonce: nonce.to_owned(),
@@ -318,6 +367,9 @@ impl SettlementNonceStore for InMemoryNonceStore {
         let mut guard = self.state.write().await;
         guard.in_flight.remove(&receipt.deterministic_nonce);
         guard
+            .reconciliation_required
+            .remove(&receipt.deterministic_nonce);
+        guard
             .settled
             .insert(receipt.deterministic_nonce.clone(), receipt);
         Ok(())
@@ -326,6 +378,28 @@ impl SettlementNonceStore for InMemoryNonceStore {
     async fn release(&self, nonce: &str) {
         let mut guard = self.state.write().await;
         guard.in_flight.remove(nonce);
+    }
+
+    async fn mark_reconciliation_required(
+        &self,
+        nonce: &str,
+        solana_tx_signature: Option<&str>,
+        reason: &str,
+    ) -> Result<(), CctpError> {
+        let mut guard = self.state.write().await;
+        if guard.settled.contains_key(nonce) {
+            return Ok(());
+        }
+        guard.in_flight.remove(nonce);
+        let existing_sig = guard
+            .reconciliation_required
+            .get(nonce)
+            .and_then(|(s, _)| s.clone());
+        let sig = solana_tx_signature.map(ToOwned::to_owned).or(existing_sig);
+        guard
+            .reconciliation_required
+            .insert(nonce.to_owned(), (sig, reason.to_owned()));
+        Ok(())
     }
 }
 
@@ -394,11 +468,41 @@ impl CctpRelayer {
         let result = self.execute_relay(event, &nonce).await;
         match result {
             Ok(receipt) => {
-                self.store.record(receipt.clone()).await?;
+                if let Err(record_err) = self.store.record(receipt.clone()).await {
+                    let _ = self
+                        .store
+                        .mark_reconciliation_required(
+                            &nonce,
+                            Some(&receipt.solana_tx_signature),
+                            &format!(
+                                "settled on-chain but failed to persist receipt: {record_err}"
+                            ),
+                        )
+                        .await;
+                    return Err(record_err);
+                }
                 Ok(receipt)
             }
             Err(err) => {
-                self.store.release(&nonce).await;
+                if err.requires_reconciliation() {
+                    if let Err(store_err) = self
+                        .store
+                        .mark_reconciliation_required(
+                            &nonce,
+                            err.reconciliation_signature(),
+                            &err.to_string(),
+                        )
+                        .await
+                    {
+                        tracing::error!(
+                            nonce = %nonce,
+                            error = %store_err,
+                            "failed to transition CCTP nonce reservation to reconciliation_required"
+                        );
+                    }
+                } else {
+                    self.store.release(&nonce).await;
+                }
                 Err(err)
             }
         }

@@ -115,6 +115,18 @@ pub struct SubmittedSolanaTx {
     pub blockhash: String,
 }
 
+/// On-chain reconciliation verdict returned by `SolanaTxSubmitter::check_signature_status`
+/// via Solana JSON-RPC `getSignatureStatuses`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SignatureReconciliationStatus {
+    /// Transaction reached the configured confirmation commitment without error.
+    Confirmed { slot: Option<u64> },
+    /// Transaction landed on-chain and definitively failed (`err != null`).
+    FailedOnChain { reason: String },
+    /// Transaction is still unconfirmed or not yet visible on RPC; unsafe to re-dispatch.
+    PendingOrUnknown,
+}
+
 /// Shared Solana transaction submission engine handling blockhash refresh, dynamic priority fees,
 /// Ed25519 signing, wire encoding, confirmation polling, and congestion retries.
 #[derive(Clone)]
@@ -177,9 +189,23 @@ impl SolanaTxSubmitter {
 
         let base_fee = self.estimate_priority_fee().await;
         let compute_budget_program = SolanaPubkey::from_base58(COMPUTE_BUDGET_PROGRAM_ID)?;
+        let mut last_submitted_signature: Option<String> = None;
 
         for attempt in 1..=self.config.max_submit_attempts {
-            let blockhash_str = self.fetch_latest_blockhash().await?;
+            let blockhash_str = match self.fetch_latest_blockhash().await {
+                Ok(bh) => bh,
+                Err(err) => {
+                    if let Some(sig) = last_submitted_signature {
+                        return Err(BridgeRelayerError::ReconciliationRequired {
+                            solana_tx_signature: Some(sig),
+                            reason: format!(
+                                "failed to refresh blockhash after prior dispatch: {err}"
+                            ),
+                        });
+                    }
+                    return Err(err);
+                }
+            };
             let blockhash_bytes = decode_blockhash(&blockhash_str)?;
 
             let priority_fee = base_fee
@@ -221,10 +247,34 @@ impl SolanaTxSubmitter {
                 )
                 .await
             {
-                Ok(val) => val
-                    .as_str()
-                    .map(ToOwned::to_owned)
-                    .unwrap_or_else(|| expected_sig.clone()),
+                Ok(val) => {
+                    let sig = val
+                        .as_str()
+                        .map(ToOwned::to_owned)
+                        .unwrap_or_else(|| expected_sig.clone());
+                    last_submitted_signature = Some(sig.clone());
+                    sig
+                }
+                Err(BridgeRelayerError::SolanaTransport(msg)) => {
+                    last_submitted_signature = Some(expected_sig.clone());
+                    tracing::warn!(
+                        attempt,
+                        max_attempts = self.config.max_submit_attempts,
+                        signature = %expected_sig,
+                        error = %msg,
+                        "sendTransaction encountered ambiguous transport error"
+                    );
+                    if attempt == self.config.max_submit_attempts {
+                        return Err(BridgeRelayerError::ReconciliationRequired {
+                            solana_tx_signature: last_submitted_signature,
+                            reason: format!(
+                                "ambiguous transport error during sendTransaction: {msg}"
+                            ),
+                        });
+                    }
+                    tokio::time::sleep(self.config.confirmation_poll_interval).await;
+                    continue;
+                }
                 Err(err) => {
                     tracing::warn!(
                         attempt,
@@ -233,6 +283,14 @@ impl SolanaTxSubmitter {
                         "sendTransaction failed; retrying with fresh blockhash"
                     );
                     if attempt == self.config.max_submit_attempts {
+                        if let Some(sig) = last_submitted_signature {
+                            return Err(BridgeRelayerError::ReconciliationRequired {
+                                solana_tx_signature: Some(sig),
+                                reason: format!(
+                                    "sendTransaction failed after prior dispatch: {err}"
+                                ),
+                            });
+                        }
                         return Err(err);
                     }
                     tokio::time::sleep(self.config.confirmation_poll_interval).await;
@@ -240,8 +298,8 @@ impl SolanaTxSubmitter {
                 }
             };
 
-            match self.poll_confirmation(&rpc_sig).await? {
-                ConfirmationPollOutcome::Confirmed { slot } => {
+            match self.poll_confirmation(&rpc_sig).await {
+                Ok(ConfirmationPollOutcome::Confirmed { slot }) => {
                     return Ok(SubmittedSolanaTx {
                         signature: rpc_sig,
                         slot,
@@ -250,7 +308,7 @@ impl SolanaTxSubmitter {
                         blockhash: blockhash_str,
                     });
                 }
-                ConfirmationPollOutcome::NotConfirmed => {
+                Ok(ConfirmationPollOutcome::NotConfirmed) => {
                     tracing::warn!(
                         attempt,
                         signature = %rpc_sig,
@@ -258,12 +316,66 @@ impl SolanaTxSubmitter {
                         "transaction not confirmed before timeout; refreshing blockhash and escalating fee"
                     );
                 }
+                Err(err @ BridgeRelayerError::SolanaTxFailed { .. }) => {
+                    return Err(err);
+                }
+                Err(err) => {
+                    return Err(BridgeRelayerError::ReconciliationRequired {
+                        solana_tx_signature: Some(rpc_sig),
+                        reason: format!("confirmation polling failed after dispatch: {err}"),
+                    });
+                }
             }
         }
 
-        Err(BridgeRelayerError::ConfirmationExhausted {
-            attempts: self.config.max_submit_attempts,
+        Err(BridgeRelayerError::ReconciliationRequired {
+            solana_tx_signature: last_submitted_signature,
+            reason: format!(
+                "solana transaction confirmation exhausted after {} attempts",
+                self.config.max_submit_attempts
+            ),
         })
+    }
+
+    /// Queries Solana JSON-RPC `getSignatureStatuses` once to reconcile a previously dispatched
+    /// transaction before allowing any retry or finalizing settlement.
+    pub async fn check_signature_status(
+        &self,
+        signature: &str,
+    ) -> Result<SignatureReconciliationStatus, BridgeRelayerError> {
+        let result = self
+            .rpc_call(
+                "getSignatureStatuses",
+                json!([[signature], { "searchTransactionHistory": true }]),
+            )
+            .await?;
+
+        if let Some(status_obj) = result.pointer("/value/0").filter(|value| !value.is_null()) {
+            if let Some(tx_err) = status_obj.get("err").filter(|value| !value.is_null()) {
+                return Ok(SignatureReconciliationStatus::FailedOnChain {
+                    reason: tx_err.to_string(),
+                });
+            }
+
+            let confirmation_status = status_obj
+                .get("confirmationStatus")
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            let is_confirmed = match self.config.commitment.as_str() {
+                "finalized" => confirmation_status == "finalized",
+                "processed" => {
+                    matches!(confirmation_status, "processed" | "confirmed" | "finalized")
+                }
+                _ => matches!(confirmation_status, "confirmed" | "finalized"),
+            };
+
+            if is_confirmed {
+                let slot = status_obj.get("slot").and_then(Value::as_u64);
+                return Ok(SignatureReconciliationStatus::Confirmed { slot });
+            }
+        }
+
+        Ok(SignatureReconciliationStatus::PendingOrUnknown)
     }
 
     async fn fetch_latest_blockhash(&self) -> Result<String, BridgeRelayerError> {

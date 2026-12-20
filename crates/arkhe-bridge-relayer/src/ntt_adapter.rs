@@ -126,11 +126,28 @@ impl SolanaNttPort for SolanaNttAdapter {
             deterministic_nonce,
         )?;
 
-        let submitted = self
-            .submitter
-            .submit_instructions(vec![ix])
-            .await
-            .map_err(|e| WormholeNttError::SolanaDispatch(e.to_string()))?;
+        let submitted =
+            self.submitter
+                .submit_instructions(vec![ix])
+                .await
+                .map_err(|e| match e {
+                    BridgeRelayerError::ReconciliationRequired {
+                        solana_tx_signature,
+                        reason,
+                    } => WormholeNttError::ReconciliationRequired {
+                        solana_tx_signature,
+                        reason,
+                    },
+                    BridgeRelayerError::ConfirmationExhausted { attempts } => {
+                        WormholeNttError::ReconciliationRequired {
+                            solana_tx_signature: None,
+                            reason: format!(
+                            "solana transaction confirmation exhausted after {attempts} attempts"
+                        ),
+                        }
+                    }
+                    other => WormholeNttError::SolanaDispatch(other.to_string()),
+                })?;
 
         Ok(submitted.signature)
     }

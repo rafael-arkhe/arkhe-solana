@@ -17,8 +17,9 @@ pub use ntt_adapter::{NttInstructionBuilder, NttSolanaConfig, SolanaNttAdapter};
 pub use outbox::{OutboxJob, OutboxStepOutcome, OutboxWorkerConfig, PgBridgeOutboxWorker};
 pub use service::UnifiedBridgeRelayerService;
 pub use solana::{
-    SolanaAccountMeta, SolanaInstruction, SolanaPubkey, SolanaSubmitterConfig, SolanaTxSubmitter,
-    SubmittedSolanaTx, COMPUTE_BUDGET_PROGRAM_ID, SOLANA_TX_PACKET_LIMIT_BYTES,
+    SignatureReconciliationStatus, SolanaAccountMeta, SolanaInstruction, SolanaPubkey,
+    SolanaSubmitterConfig, SolanaTxSubmitter, SubmittedSolanaTx, COMPUTE_BUDGET_PROGRAM_ID,
+    SOLANA_TX_PACKET_LIMIT_BYTES,
 };
 pub use store::{BridgeProtocol, DeadLetterEntry, PgBridgeReplayStore, ReconciliationReceipt};
 pub use wormhole_ntt::{build_bridge_http_client, BridgeHttpConfig};
