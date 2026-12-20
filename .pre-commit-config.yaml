@@ -67,7 +67,7 @@ repos:
         name: TypeScript typecheck (frontend)
         entry: npm --prefix frontend run typecheck
         language: system
-        files: '^frontend/.*\.(ts|tsx)$'
+        files: '^frontend/.*\.(ts|tsx|json)$'
         pass_filenames: false
       - id: preflight-verifier-lint
         name: Preflight verifier lint (arkhe-preflight-verifier)

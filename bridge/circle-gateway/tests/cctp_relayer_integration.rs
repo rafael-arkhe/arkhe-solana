@@ -329,3 +329,57 @@ async fn circle_iris_client_times_out_on_stalled_socket() {
 
     server.abort();
 }
+
+#[derive(Default)]
+struct TimeoutAfterDispatchSolanaCctp {
+    calls: AtomicUsize,
+}
+
+#[async_trait]
+impl SolanaSettlementPort for TimeoutAfterDispatchSolanaCctp {
+    async fn mint_and_settle(
+        &self,
+        _event: &CctpBurnEvent,
+        _attestation_hex: &str,
+        _deterministic_nonce: &str,
+    ) -> Result<String, CctpError> {
+        self.calls.fetch_add(1, Ordering::SeqCst);
+        Err(CctpError::ReconciliationRequired {
+            solana_tx_signature: Some("sol_cctp_sig_timeout_001".into()),
+            reason: "timed out waiting for Solana confirmation".into(),
+        })
+    }
+}
+
+#[tokio::test]
+async fn relayer_post_dispatch_timeout_enters_reconciliation_required_and_blocks_replay() {
+    let attestations = Arc::new(MockAttestations {
+        status: "complete".into(),
+        attestation: Some(format!("0x{}", "c".repeat(130))),
+    });
+    let solana = Arc::new(TimeoutAfterDispatchSolanaCctp::default());
+    let store = Arc::new(InMemoryNonceStore::default());
+    let relayer = CctpRelayer::new(attestations, solana.clone(), store);
+
+    let event = sample_event();
+    let first_err = relayer.relay_burn_event(&event).await.unwrap_err();
+    assert!(matches!(
+        first_err,
+        CctpError::ReconciliationRequired {
+            solana_tx_signature: Some(ref sig),
+            ..
+        } if sig == "sol_cctp_sig_timeout_001"
+    ));
+    assert_eq!(solana.calls.load(Ordering::SeqCst), 1);
+
+    // Second attempt must fail closed with ReconciliationRequired and NEVER re-dispatch
+    let second_err = relayer.relay_burn_event(&event).await.unwrap_err();
+    assert!(matches!(
+        second_err,
+        CctpError::ReconciliationRequired {
+            solana_tx_signature: Some(ref sig),
+            ..
+        } if sig == "sol_cctp_sig_timeout_001"
+    ));
+    assert_eq!(solana.calls.load(Ordering::SeqCst), 1);
+}

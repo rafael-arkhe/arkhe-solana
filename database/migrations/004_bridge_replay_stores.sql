@@ -2,7 +2,7 @@ BEGIN;
 
 CREATE TABLE IF NOT EXISTS cctp_settlement_nonces (
     deterministic_nonce TEXT PRIMARY KEY,
-    status TEXT NOT NULL CHECK (status IN ('reserved', 'in_flight', 'settled')),
+    status TEXT NOT NULL CHECK (status IN ('reserved', 'in_flight', 'settled', 'reconciliation_required')),
     lease_expires_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     reserved_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     settled_at TIMESTAMPTZ,
@@ -28,7 +28,7 @@ CREATE INDEX IF NOT EXISTS cctp_settlement_nonces_status_idx
 
 CREATE TABLE IF NOT EXISTS wormhole_ntt_vaas (
     vaa_hash TEXT PRIMARY KEY,
-    status TEXT NOT NULL CHECK (status IN ('in_flight', 'settled')),
+    status TEXT NOT NULL CHECK (status IN ('in_flight', 'settled', 'reconciliation_required')),
     lease_expires_at TIMESTAMPTZ NOT NULL,
     reserved_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     settled_at TIMESTAMPTZ,

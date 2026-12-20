@@ -1,9 +1,10 @@
 use crate::error::BridgeRelayerError;
 use crate::service::UnifiedBridgeRelayerService;
+use crate::solana::SignatureReconciliationStatus;
 use crate::store::BridgeProtocol;
 use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
 use base64::Engine as _;
-use circle_gateway::CctpBurnEvent;
+use circle_gateway::{deterministic_settlement_nonce, CctpBurnEvent};
 use serde::Deserialize;
 use sqlx::{PgPool, Row};
 use std::time::Duration;
@@ -60,6 +61,13 @@ pub enum OutboxStepOutcome {
         idempotency_key: String,
         protocol: BridgeProtocol,
         attempt_count: i32,
+        error: String,
+    },
+    ReconciliationRequired {
+        idempotency_key: String,
+        protocol: BridgeProtocol,
+        attempt_count: i32,
+        solana_tx_signature: Option<String>,
         error: String,
     },
 }
@@ -215,6 +223,24 @@ impl PgBridgeOutboxWorker {
             }
             Err(err) => {
                 let err_msg = err.to_string();
+                if err.requires_reconciliation() {
+                    let sig = err.reconciliation_signature().map(ToOwned::to_owned);
+                    let replay_key = extract_replay_key(&job).ok();
+                    self.mark_reconciliation_required(
+                        &job,
+                        replay_key.as_deref(),
+                        sig.as_deref(),
+                        &err_msg,
+                    )
+                    .await?;
+                    return Ok(OutboxStepOutcome::ReconciliationRequired {
+                        idempotency_key: job.idempotency_key,
+                        protocol: job.protocol,
+                        attempt_count: job.attempt_count,
+                        solana_tx_signature: sig,
+                        error: err_msg,
+                    });
+                }
                 let exhausted = job.attempt_count >= job.max_attempts;
                 if exhausted {
                     self.mark_dead_letter(&job, &err_msg).await?;
@@ -478,6 +504,265 @@ impl PgBridgeOutboxWorker {
         Ok(())
     }
 
+    async fn mark_reconciliation_required(
+        &self,
+        job: &OutboxJob,
+        receipt_id: Option<&str>,
+        solana_tx_signature: Option<&str>,
+        err_msg: &str,
+    ) -> Result<(), BridgeRelayerError> {
+        sqlx::query(
+            r#"
+            UPDATE bridge_settlement_outbox
+            SET status = 'reconciliation_required',
+                receipt_id = COALESCE($3, receipt_id),
+                solana_tx_signature = COALESCE($4, solana_tx_signature),
+                last_error = $5,
+                updated_at = NOW()
+            WHERE idempotency_key = $1 AND protocol = $2
+            "#,
+        )
+        .bind(&job.idempotency_key)
+        .bind(job.protocol.as_str())
+        .bind(receipt_id)
+        .bind(solana_tx_signature)
+        .bind(err_msg)
+        .execute(&self.pool)
+        .await
+        .map_err(|e| BridgeRelayerError::Database(e.to_string()))?;
+        Ok(())
+    }
+
+    async fn requeue_after_reconciled_failure(
+        &self,
+        job: &OutboxJob,
+        err_msg: &str,
+    ) -> Result<(), BridgeRelayerError> {
+        let backoff_secs = self.config.retry_backoff.as_secs_f64();
+        sqlx::query(
+            r#"
+            UPDATE bridge_settlement_outbox
+            SET status = 'queued',
+                solana_tx_signature = NULL,
+                last_error = $3,
+                next_attempt_at = NOW() + make_interval(secs => $4),
+                updated_at = NOW()
+            WHERE idempotency_key = $1 AND protocol = $2
+            "#,
+        )
+        .bind(&job.idempotency_key)
+        .bind(job.protocol.as_str())
+        .bind(err_msg)
+        .bind(backoff_secs)
+        .execute(&self.pool)
+        .await
+        .map_err(|e| BridgeRelayerError::Database(e.to_string()))?;
+        Ok(())
+    }
+
+    /// Reconciles one `reconciliation_required` outbox job via Solana JSON-RPC
+    /// `getSignatureStatuses` before allowing any retry or finalizing settlement.
+    pub async fn reconcile_one(
+        &self,
+        protocol: BridgeProtocol,
+    ) -> Result<OutboxStepOutcome, BridgeRelayerError> {
+        let row = sqlx::query(
+            r#"
+            SELECT
+                idempotency_key,
+                protocol,
+                work_id,
+                content_hash,
+                evidence_hash,
+                provenance_hash,
+                payload,
+                attempt_count,
+                max_attempts,
+                solana_tx_signature,
+                receipt_id,
+                last_error
+            FROM bridge_settlement_outbox
+            WHERE protocol = $1
+              AND status = 'reconciliation_required'
+            ORDER BY updated_at ASC
+            LIMIT 1
+            "#,
+        )
+        .bind(protocol.as_str())
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(|e| BridgeRelayerError::Database(e.to_string()))?;
+
+        let Some(row) = row else {
+            return Ok(OutboxStepOutcome::Empty);
+        };
+
+        let proto_str: String = row
+            .try_get("protocol")
+            .map_err(|e| BridgeRelayerError::Database(e.to_string()))?;
+        let job = OutboxJob {
+            idempotency_key: row
+                .try_get("idempotency_key")
+                .map_err(|e| BridgeRelayerError::Database(e.to_string()))?,
+            protocol: BridgeProtocol::from_db_str(&proto_str)?,
+            work_id: row
+                .try_get("work_id")
+                .map_err(|e| BridgeRelayerError::Database(e.to_string()))?,
+            content_hash: row
+                .try_get("content_hash")
+                .map_err(|e| BridgeRelayerError::Database(e.to_string()))?,
+            evidence_hash: row
+                .try_get("evidence_hash")
+                .map_err(|e| BridgeRelayerError::Database(e.to_string()))?,
+            provenance_hash: row
+                .try_get("provenance_hash")
+                .map_err(|e| BridgeRelayerError::Database(e.to_string()))?,
+            payload: row
+                .try_get("payload")
+                .map_err(|e| BridgeRelayerError::Database(e.to_string()))?,
+            attempt_count: row
+                .try_get("attempt_count")
+                .map_err(|e| BridgeRelayerError::Database(e.to_string()))?,
+            max_attempts: row
+                .try_get("max_attempts")
+                .map_err(|e| BridgeRelayerError::Database(e.to_string()))?,
+        };
+        let stored_sig: Option<String> = row
+            .try_get("solana_tx_signature")
+            .map_err(|e| BridgeRelayerError::Database(e.to_string()))?;
+        let stored_receipt_id: Option<String> = row
+            .try_get("receipt_id")
+            .map_err(|e| BridgeRelayerError::Database(e.to_string()))?;
+        let stored_err: String = row
+            .try_get::<Option<String>, _>("last_error")
+            .map_err(|e| BridgeRelayerError::Database(e.to_string()))?
+            .unwrap_or_else(|| "reconciliation required".into());
+
+        let replay_key = match stored_receipt_id {
+            Some(ref id) if !id.trim().is_empty() => id.clone(),
+            _ => extract_replay_key(&job)?,
+        };
+
+        let signature = match stored_sig.filter(|s| !s.trim().is_empty()) {
+            Some(sig) => sig,
+            None => {
+                // Check if replay store recorded a signature even if outbox row didn't.
+                let replay_sig = self
+                    .relayer
+                    .store()
+                    .get_reconciliation_required_row(job.protocol, &replay_key)
+                    .await?
+                    .and_then(|(sig, _)| sig)
+                    .filter(|s| !s.trim().is_empty());
+                match replay_sig {
+                    Some(sig) => sig,
+                    None => {
+                        return Ok(OutboxStepOutcome::ReconciliationRequired {
+                            idempotency_key: job.idempotency_key,
+                            protocol: job.protocol,
+                            attempt_count: job.attempt_count,
+                            solana_tx_signature: None,
+                            error: stored_err,
+                        });
+                    }
+                }
+            }
+        };
+
+        match self
+            .relayer
+            .submitter()
+            .check_signature_status(&signature)
+            .await
+        {
+            Ok(SignatureReconciliationStatus::Confirmed { .. }) => {
+                let spec: OutboxBridgeSpecPayload = serde_json::from_value(job.payload.clone())
+                    .map_err(|e| {
+                        BridgeRelayerError::InvalidConfig(format!("invalid outbox payload: {e}"))
+                    })?;
+                let provenance_hash = spec
+                    .provenance_hash
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or(job.provenance_hash.as_str());
+                let default_currency = match job.protocol {
+                    BridgeProtocol::CircleCctp => "USDC",
+                    BridgeProtocol::WormholeNtt => "ARKHE",
+                };
+                let currency = if spec.currency.trim().is_empty() {
+                    default_currency
+                } else {
+                    spec.currency.trim()
+                };
+
+                self.relayer
+                    .store()
+                    .finalize_reconciled_settlement(
+                        job.protocol,
+                        &replay_key,
+                        &spec.work_id,
+                        provenance_hash,
+                        spec.amount_minor_units,
+                        currency,
+                        &signature,
+                        spec.source_tx_hash.as_deref(),
+                    )
+                    .await?;
+                self.record_cross_chain_receipt(
+                    &replay_key,
+                    &spec.work_id,
+                    job.protocol,
+                    spec.amount_minor_units,
+                    currency,
+                    &signature,
+                    spec.source_tx_hash.as_deref(),
+                )
+                .await?;
+                self.mark_settled(&job, &replay_key, &signature).await?;
+
+                Ok(OutboxStepOutcome::Settled {
+                    idempotency_key: job.idempotency_key,
+                    protocol: job.protocol,
+                    receipt_id: replay_key,
+                    solana_tx_signature: signature,
+                })
+            }
+            Ok(SignatureReconciliationStatus::FailedOnChain { reason }) => {
+                let err_msg =
+                    format!("reconciled on-chain failure for signature {signature}: {reason}");
+                self.relayer
+                    .store()
+                    .clear_reconciliation_for_retry(job.protocol, &replay_key)
+                    .await?;
+                self.requeue_after_reconciled_failure(&job, &err_msg)
+                    .await?;
+                Ok(OutboxStepOutcome::Retried {
+                    idempotency_key: job.idempotency_key,
+                    protocol: job.protocol,
+                    attempt_count: job.attempt_count,
+                    error: err_msg,
+                })
+            }
+            Ok(SignatureReconciliationStatus::PendingOrUnknown) => {
+                Ok(OutboxStepOutcome::ReconciliationRequired {
+                    idempotency_key: job.idempotency_key,
+                    protocol: job.protocol,
+                    attempt_count: job.attempt_count,
+                    solana_tx_signature: Some(signature),
+                    error: stored_err,
+                })
+            }
+            Err(rpc_err) => Ok(OutboxStepOutcome::ReconciliationRequired {
+                idempotency_key: job.idempotency_key,
+                protocol: job.protocol,
+                attempt_count: job.attempt_count,
+                solana_tx_signature: Some(signature),
+                error: format!("reconciliation RPC check failed: {rpc_err}"),
+            }),
+        }
+    }
+
     /// Runs a continuous polling loop for a single protocol until `shutdown` fires.
     pub async fn run_protocol_loop(
         &self,
@@ -545,6 +830,22 @@ impl PgBridgeOutboxWorker {
                         "moved exhausted cross-chain outbox job to dead_letter"
                     );
                 }
+                Ok(OutboxStepOutcome::ReconciliationRequired {
+                    idempotency_key,
+                    attempt_count,
+                    solana_tx_signature,
+                    error,
+                    ..
+                }) => {
+                    warn!(
+                        protocol = protocol.as_str(),
+                        idempotency_key = %idempotency_key,
+                        attempt_count,
+                        solana_tx_signature = ?solana_tx_signature,
+                        error = %error,
+                        "moved ambiguous post-dispatch cross-chain outbox job to reconciliation_required"
+                    );
+                }
                 Err(err) => {
                     error!(
                         protocol = protocol.as_str(),
@@ -580,5 +881,57 @@ impl PgBridgeOutboxWorker {
             cctp_worker.run_protocol_loop(BridgeProtocol::CircleCctp, cctp_shutdown),
             ntt_worker.run_protocol_loop(BridgeProtocol::WormholeNtt, ntt_shutdown),
         );
+    }
+}
+
+fn extract_replay_key(job: &OutboxJob) -> Result<String, BridgeRelayerError> {
+    let spec: OutboxBridgeSpecPayload = serde_json::from_value(job.payload.clone())
+        .map_err(|e| BridgeRelayerError::InvalidConfig(format!("invalid outbox payload: {e}")))?;
+    match job.protocol {
+        BridgeProtocol::CircleCctp => {
+            let message_hash = spec
+                .message_hash
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| {
+                    BridgeRelayerError::InvalidConfig(
+                        "circle_cctp outbox payload missing message_hash".into(),
+                    )
+                })?;
+            let cctp_nonce = format!("0x{:064x}", spec.bridge_nonce);
+            Ok(deterministic_settlement_nonce(
+                spec.source_chain_id,
+                spec.destination_chain_id,
+                &cctp_nonce,
+                message_hash,
+            ))
+        }
+        BridgeProtocol::WormholeNtt => {
+            let raw_b64 = spec
+                .raw_vaa_base64
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| {
+                    BridgeRelayerError::InvalidConfig(
+                        "wormhole_ntt outbox payload missing raw_vaa_base64".into(),
+                    )
+                })?;
+            let raw_vaa = BASE64_STANDARD.decode(raw_b64).map_err(|e| {
+                BridgeRelayerError::InvalidConfig(format!("invalid raw_vaa_base64: {e}"))
+            })?;
+            if raw_vaa.len() < 6 {
+                return Err(BridgeRelayerError::InvalidConfig("VAA too short".into()));
+            }
+            let sig_count = usize::from(raw_vaa[5]);
+            let sigs_end = 6 + sig_count * 66;
+            if raw_vaa.len() <= sigs_end {
+                return Err(BridgeRelayerError::InvalidConfig("VAA missing body".into()));
+            }
+            Ok(hex::encode(wormhole_ntt::compute_vaa_digest(
+                &raw_vaa[sigs_end..],
+            )))
+        }
     }
 }
