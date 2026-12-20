@@ -25,6 +25,16 @@ pub trait VaaReplayStore: Send + Sync {
     async fn try_reserve(&self, vaa_hash: &str) -> Result<(), WormholeNttError>;
     async fn record(&self, receipt: NttSettlementReceipt) -> Result<(), WormholeNttError>;
     async fn release(&self, vaa_hash: &str);
+    async fn mark_reconciliation_required(
+        &self,
+        _vaa_hash: &str,
+        _solana_tx_signature: Option<&str>,
+        _reason: &str,
+    ) -> Result<(), WormholeNttError> {
+        Err(WormholeNttError::Storage(
+            "mark_reconciliation_required not implemented".into(),
+        ))
+    }
 }
 
 /// Persistent PostgreSQL VAA replay store backed by `sqlx` with transactional

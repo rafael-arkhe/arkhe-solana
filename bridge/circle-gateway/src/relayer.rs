@@ -27,6 +27,16 @@ pub trait SettlementNonceStore: Send + Sync {
     async fn try_reserve(&self, nonce: &str) -> Result<(), CctpError>;
     async fn record(&self, receipt: CctpSettlementReceipt) -> Result<(), CctpError>;
     async fn release(&self, nonce: &str);
+    async fn mark_reconciliation_required(
+        &self,
+        _nonce: &str,
+        _solana_tx_signature: Option<&str>,
+        _reason: &str,
+    ) -> Result<(), CctpError> {
+        Err(CctpError::Storage(
+            "mark_reconciliation_required not implemented".into(),
+        ))
+    }
 }
 
 /// Persistent PostgreSQL settlement nonce replay store backed by `sqlx` with transactional
