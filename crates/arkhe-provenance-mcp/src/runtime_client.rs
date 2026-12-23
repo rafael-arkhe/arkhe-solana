@@ -657,4 +657,84 @@ mod tests {
 
         server.abort();
     }
+
+    #[test]
+    fn verify_delegated_runtime_token_enforces_ttl_skew_and_required_claims() {
+        let key = b"provenance-delegated-token-hardening-key";
+        let now = 1_700_000_030_i64;
+        let base_claims = DelegatedRuntimeTokenClaims {
+            iss: RUNTIME_TOKEN_ISSUER.into(),
+            aud: RUNTIME_TOKEN_AUDIENCE.into(),
+            tenant_id: "tenant-hardened".into(),
+            scope: RUNTIME_EVIDENCE_READ_SCOPE.into(),
+            iat: now,
+            exp: now + 300,
+            jti: "jti-hardened-1".into(),
+        };
+
+        // Limite superior válido: TTL == 300s e iat dentro da tolerância de 30s
+        let valid_token = sign_delegated_runtime_token(&base_claims, key).unwrap();
+        let verified = verify_delegated_runtime_token(&valid_token, key, now).unwrap();
+        assert_eq!(verified, base_claims);
+
+        let max_skew_claims = DelegatedRuntimeTokenClaims {
+            iat: now + 30,
+            exp: now + 90,
+            ..base_claims.clone()
+        };
+        let max_skew_token = sign_delegated_runtime_token(&max_skew_claims, key).unwrap();
+        assert!(verify_delegated_runtime_token(&max_skew_token, key, now).is_ok());
+
+        // Casos negativos que devem falhar fechado
+        let invalid_cases = [
+            (
+                "TTL > 300s",
+                DelegatedRuntimeTokenClaims {
+                    iat: now,
+                    exp: now + 301,
+                    ..base_claims.clone()
+                },
+            ),
+            (
+                "iat skew > 30s",
+                DelegatedRuntimeTokenClaims {
+                    iat: now + 31,
+                    exp: now + 91,
+                    ..base_claims.clone()
+                },
+            ),
+            (
+                "iss vazio",
+                DelegatedRuntimeTokenClaims {
+                    iss: "   ".into(),
+                    ..base_claims.clone()
+                },
+            ),
+            (
+                "jti vazio",
+                DelegatedRuntimeTokenClaims {
+                    jti: "".into(),
+                    ..base_claims.clone()
+                },
+            ),
+            (
+                "scope vazio",
+                DelegatedRuntimeTokenClaims {
+                    scope: " \t ".into(),
+                    ..base_claims.clone()
+                },
+            ),
+        ];
+
+        for (label, bad_claims) in invalid_cases {
+            let token = sign_delegated_runtime_token(&bad_claims, key).unwrap();
+            assert!(
+                matches!(
+                    verify_delegated_runtime_token(&token, key, now),
+                    Err(RuntimeEvidenceError::Unauthorized)
+                ),
+                "caso inválido '{label}' deveria falhar fechado com Unauthorized"
+            );
+        }
+    }
 }
