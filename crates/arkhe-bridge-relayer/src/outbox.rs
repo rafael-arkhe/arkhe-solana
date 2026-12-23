@@ -526,6 +526,7 @@ impl PgBridgeOutboxWorker {
                 receipt_id = COALESCE($3, receipt_id),
                 solana_tx_signature = COALESCE($4, solana_tx_signature),
                 last_error = $5,
+                next_attempt_at = NOW(),
                 updated_at = NOW()
             WHERE idempotency_key = $1 AND protocol = $2
             "#,
@@ -535,6 +536,33 @@ impl PgBridgeOutboxWorker {
         .bind(receipt_id)
         .bind(solana_tx_signature)
         .bind(err_msg)
+        .execute(&self.pool)
+        .await
+        .map_err(|e| BridgeRelayerError::Database(e.to_string()))?;
+        Ok(())
+    }
+
+    async fn reschedule_reconciliation(
+        &self,
+        job: &OutboxJob,
+        err_msg: &str,
+    ) -> Result<(), BridgeRelayerError> {
+        let backoff_secs = self.config.reconcile_backoff.as_secs_f64();
+        sqlx::query(
+            r#"
+            UPDATE bridge_settlement_outbox
+            SET last_error = $3,
+                next_attempt_at = NOW() + make_interval(secs => $4),
+                updated_at = NOW()
+            WHERE idempotency_key = $1
+              AND protocol = $2
+              AND status = 'reconciliation_required'
+            "#,
+        )
+        .bind(&job.idempotency_key)
+        .bind(job.protocol.as_str())
+        .bind(err_msg)
+        .bind(backoff_secs)
         .execute(&self.pool)
         .await
         .map_err(|e| BridgeRelayerError::Database(e.to_string()))?;
@@ -582,29 +610,42 @@ impl PgBridgeOutboxWorker {
         &self,
         protocol: BridgeProtocol,
     ) -> Result<OutboxStepOutcome, BridgeRelayerError> {
+        let backoff_secs = self.config.reconcile_backoff.as_secs_f64();
         let row = sqlx::query(
             r#"
-            SELECT
-                idempotency_key,
-                protocol,
-                work_id,
-                content_hash,
-                evidence_hash,
-                provenance_hash,
-                payload,
-                attempt_count,
-                max_attempts,
-                solana_tx_signature,
-                receipt_id,
-                last_error
-            FROM bridge_settlement_outbox
-            WHERE protocol = $1
-              AND status = 'reconciliation_required'
-            ORDER BY updated_at ASC
-            LIMIT 1
+            WITH next_reconcile AS (
+                SELECT idempotency_key, protocol
+                FROM bridge_settlement_outbox
+                WHERE protocol = $1
+                  AND status = 'reconciliation_required'
+                  AND next_attempt_at <= NOW()
+                ORDER BY next_attempt_at ASC, updated_at ASC
+                FOR UPDATE SKIP LOCKED
+                LIMIT 1
+            )
+            UPDATE bridge_settlement_outbox o
+            SET next_attempt_at = NOW() + make_interval(secs => $2),
+                updated_at = NOW()
+            FROM next_reconcile
+            WHERE o.idempotency_key = next_reconcile.idempotency_key
+              AND o.protocol = next_reconcile.protocol
+            RETURNING
+                o.idempotency_key,
+                o.protocol,
+                o.work_id,
+                o.content_hash,
+                o.evidence_hash,
+                o.provenance_hash,
+                o.payload,
+                o.attempt_count,
+                o.max_attempts,
+                o.solana_tx_signature,
+                o.receipt_id,
+                o.last_error
             "#,
         )
         .bind(protocol.as_str())
+        .bind(backoff_secs)
         .fetch_optional(&self.pool)
         .await
         .map_err(|e| BridgeRelayerError::Database(e.to_string()))?;
@@ -761,6 +802,7 @@ impl PgBridgeOutboxWorker {
                 })
             }
             Ok(SignatureReconciliationStatus::PendingOrUnknown) => {
+                self.reschedule_reconciliation(&job, &stored_err).await?;
                 Ok(OutboxStepOutcome::ReconciliationRequired {
                     idempotency_key: job.idempotency_key,
                     protocol: job.protocol,
@@ -769,17 +811,97 @@ impl PgBridgeOutboxWorker {
                     error: stored_err,
                 })
             }
-            Err(rpc_err) => Ok(OutboxStepOutcome::ReconciliationRequired {
-                idempotency_key: job.idempotency_key,
-                protocol: job.protocol,
-                attempt_count: job.attempt_count,
-                solana_tx_signature: Some(signature),
-                error: format!("reconciliation RPC check failed: {rpc_err}"),
-            }),
+            Err(rpc_err) => {
+                let err_msg = format!("reconciliation RPC check failed: {rpc_err}");
+                self.reschedule_reconciliation(&job, &err_msg).await?;
+                Ok(OutboxStepOutcome::ReconciliationRequired {
+                    idempotency_key: job.idempotency_key,
+                    protocol: job.protocol,
+                    attempt_count: job.attempt_count,
+                    solana_tx_signature: Some(signature),
+                    error: err_msg,
+                })
+            }
+        }
+    }
+
+    fn log_step_outcome(
+        &self,
+        protocol: BridgeProtocol,
+        outcome: &OutboxStepOutcome,
+        from_reconcile: bool,
+    ) {
+        match outcome {
+            OutboxStepOutcome::Empty => {}
+            OutboxStepOutcome::Settled {
+                idempotency_key,
+                receipt_id,
+                solana_tx_signature,
+                ..
+            } => {
+                info!(
+                    protocol = protocol.as_str(),
+                    idempotency_key = %idempotency_key,
+                    receipt_id = %receipt_id,
+                    solana_tx_signature = %solana_tx_signature,
+                    reconciled = from_reconcile,
+                    "settled cross-chain outbox job"
+                );
+            }
+            OutboxStepOutcome::Retried {
+                idempotency_key,
+                attempt_count,
+                error,
+                ..
+            } => {
+                warn!(
+                    protocol = protocol.as_str(),
+                    idempotency_key = %idempotency_key,
+                    attempt_count,
+                    error = %error,
+                    reconciled = from_reconcile,
+                    "requeued failed cross-chain outbox job"
+                );
+            }
+            OutboxStepOutcome::DeadLettered {
+                idempotency_key,
+                attempt_count,
+                error,
+                ..
+            } => {
+                error!(
+                    protocol = protocol.as_str(),
+                    idempotency_key = %idempotency_key,
+                    attempt_count,
+                    error = %error,
+                    "moved exhausted cross-chain outbox job to dead_letter"
+                );
+            }
+            OutboxStepOutcome::ReconciliationRequired {
+                idempotency_key,
+                attempt_count,
+                solana_tx_signature,
+                error,
+                ..
+            } => {
+                warn!(
+                    protocol = protocol.as_str(),
+                    idempotency_key = %idempotency_key,
+                    attempt_count,
+                    solana_tx_signature = ?solana_tx_signature,
+                    error = %error,
+                    reconciled = from_reconcile,
+                    "cross-chain outbox job awaiting reconciliation"
+                );
+            }
         }
     }
 
     /// Runs a continuous polling loop for a single protocol until `shutdown` fires.
+    ///
+    /// Processes queued jobs via [`Self::process_one`] and periodically reconciles
+    /// `reconciliation_required` jobs via [`Self::reconcile_one`] whenever the queued backlog
+    /// is empty or after at most `config.reconcile_every_n_ticks` consecutive queued jobs.
     pub async fn run_protocol_loop(
         &self,
         protocol: BridgeProtocol,
@@ -789,78 +911,23 @@ impl PgBridgeOutboxWorker {
             protocol = protocol.as_str(),
             "starting isolated bridge outbox worker"
         );
+        let reconcile_cadence = self.config.reconcile_every_n_ticks.max(1);
+        let mut processed_since_reconcile: usize = 0;
+
         loop {
             if *shutdown.borrow() {
                 break;
             }
+
+            let mut did_work = false;
+            let mut should_sleep = false;
+
             match self.process_one(protocol).await {
-                Ok(OutboxStepOutcome::Empty) => {
-                    tokio::select! {
-                        _ = tokio::time::sleep(self.config.poll_interval) => {}
-                        _ = shutdown.changed() => {
-                            if *shutdown.borrow() {
-                                break;
-                            }
-                        }
-                    }
-                }
-                Ok(OutboxStepOutcome::Settled {
-                    idempotency_key,
-                    receipt_id,
-                    solana_tx_signature,
-                    ..
-                }) => {
-                    info!(
-                        protocol = protocol.as_str(),
-                        idempotency_key = %idempotency_key,
-                        receipt_id = %receipt_id,
-                        solana_tx_signature = %solana_tx_signature,
-                        "settled cross-chain outbox job"
-                    );
-                }
-                Ok(OutboxStepOutcome::Retried {
-                    idempotency_key,
-                    attempt_count,
-                    error,
-                    ..
-                }) => {
-                    warn!(
-                        protocol = protocol.as_str(),
-                        idempotency_key = %idempotency_key,
-                        attempt_count,
-                        error = %error,
-                        "requeued failed cross-chain outbox job"
-                    );
-                }
-                Ok(OutboxStepOutcome::DeadLettered {
-                    idempotency_key,
-                    attempt_count,
-                    error,
-                    ..
-                }) => {
-                    error!(
-                        protocol = protocol.as_str(),
-                        idempotency_key = %idempotency_key,
-                        attempt_count,
-                        error = %error,
-                        "moved exhausted cross-chain outbox job to dead_letter"
-                    );
-                }
-                Ok(OutboxStepOutcome::ReconciliationRequired {
-                    idempotency_key,
-                    attempt_count,
-                    solana_tx_signature,
-                    error,
-                    ..
-                }) => {
-                    warn!(
-                        protocol = protocol.as_str(),
-                        idempotency_key = %idempotency_key,
-                        attempt_count,
-                        solana_tx_signature = ?solana_tx_signature,
-                        error = %error,
-                        "moved ambiguous post-dispatch cross-chain outbox job to reconciliation_required"
-                    );
+                Ok(OutboxStepOutcome::Empty) => {}
+                Ok(outcome) => {
+                    self.log_step_outcome(protocol, &outcome, false);
+                    did_work = true;
+                    processed_since_reconcile += 1;
                 }
                 Err(err) => {
                     error!(
@@ -868,12 +935,36 @@ impl PgBridgeOutboxWorker {
                         error = %err,
                         "outbox polling cycle failed"
                     );
-                    tokio::select! {
-                        _ = tokio::time::sleep(self.config.poll_interval) => {}
-                        _ = shutdown.changed() => {
-                            if *shutdown.borrow() {
-                                break;
-                            }
+                    should_sleep = true;
+                }
+            }
+
+            let run_reconcile = !did_work || processed_since_reconcile >= reconcile_cadence;
+            if !should_sleep && run_reconcile && !*shutdown.borrow() {
+                processed_since_reconcile = 0;
+                match self.reconcile_one(protocol).await {
+                    Ok(OutboxStepOutcome::Empty) => {}
+                    Ok(outcome) => {
+                        self.log_step_outcome(protocol, &outcome, true);
+                        did_work = true;
+                    }
+                    Err(err) => {
+                        error!(
+                            protocol = protocol.as_str(),
+                            error = %err,
+                            "outbox reconciliation cycle failed"
+                        );
+                        should_sleep = true;
+                    }
+                }
+            }
+
+            if should_sleep || !did_work {
+                tokio::select! {
+                    _ = tokio::time::sleep(self.config.poll_interval) => {}
+                    _ = shutdown.changed() => {
+                        if *shutdown.borrow() {
+                            break;
                         }
                     }
                 }
