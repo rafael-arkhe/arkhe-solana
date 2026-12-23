@@ -5,6 +5,8 @@ pub mod royalty;
 pub mod runtime_client;
 pub mod server;
 pub mod settlement;
+pub mod settlement_codec;
+pub mod settlement_rpc;
 pub mod tools;
 
 pub use auth::{
