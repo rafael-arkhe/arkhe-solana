@@ -16,6 +16,8 @@ use tracing::{error, info, warn};
 pub struct OutboxWorkerConfig {
     pub poll_interval: Duration,
     pub retry_backoff: Duration,
+    pub reconcile_poll_interval: Duration,
+    pub reconcile_backoff: Duration,
 }
 
 impl Default for OutboxWorkerConfig {
@@ -23,6 +25,8 @@ impl Default for OutboxWorkerConfig {
         Self {
             poll_interval: Duration::from_millis(500),
             retry_backoff: Duration::from_secs(5),
+            reconcile_poll_interval: Duration::from_secs(2),
+            reconcile_backoff: Duration::from_secs(5),
         }
     }
 }
@@ -518,6 +522,7 @@ impl PgBridgeOutboxWorker {
                 receipt_id = COALESCE($3, receipt_id),
                 solana_tx_signature = COALESCE($4, solana_tx_signature),
                 last_error = $5,
+                next_attempt_at = NOW(),
                 updated_at = NOW()
             WHERE idempotency_key = $1 AND protocol = $2
             "#,
@@ -560,35 +565,52 @@ impl PgBridgeOutboxWorker {
         Ok(())
     }
 
-    /// Reconciles one `reconciliation_required` outbox job via Solana JSON-RPC
+    /// Reconciles one eligible `reconciliation_required` outbox job via Solana JSON-RPC
     /// `getSignatureStatuses` before allowing any retry or finalizing settlement.
+    ///
+    /// Atomically claims the row with `FOR UPDATE SKIP LOCKED` and advances `next_attempt_at`
+    /// by `reconcile_backoff` so concurrent workers never duplicate RPC checks and pending
+    /// transactions never cause head-of-line blocking for other `reconciliation_required` rows.
     pub async fn reconcile_one(
         &self,
         protocol: BridgeProtocol,
     ) -> Result<OutboxStepOutcome, BridgeRelayerError> {
+        let backoff_secs = self.config.reconcile_backoff.as_secs_f64();
         let row = sqlx::query(
             r#"
-            SELECT
-                idempotency_key,
-                protocol,
-                work_id,
-                content_hash,
-                evidence_hash,
-                provenance_hash,
-                payload,
-                attempt_count,
-                max_attempts,
-                solana_tx_signature,
-                receipt_id,
-                last_error
-            FROM bridge_settlement_outbox
-            WHERE protocol = $1
-              AND status = 'reconciliation_required'
-            ORDER BY updated_at ASC
-            LIMIT 1
+            WITH next_job AS (
+                SELECT idempotency_key, protocol
+                FROM bridge_settlement_outbox
+                WHERE protocol = $1
+                  AND status = 'reconciliation_required'
+                  AND next_attempt_at <= NOW()
+                ORDER BY next_attempt_at ASC, updated_at ASC
+                FOR UPDATE SKIP LOCKED
+                LIMIT 1
+            )
+            UPDATE bridge_settlement_outbox o
+            SET next_attempt_at = NOW() + make_interval(secs => $2),
+                updated_at = NOW()
+            FROM next_job
+            WHERE o.idempotency_key = next_job.idempotency_key
+              AND o.protocol = next_job.protocol
+            RETURNING
+                o.idempotency_key,
+                o.protocol,
+                o.work_id,
+                o.content_hash,
+                o.evidence_hash,
+                o.provenance_hash,
+                o.payload,
+                o.attempt_count,
+                o.max_attempts,
+                o.solana_tx_signature,
+                o.receipt_id,
+                o.last_error
             "#,
         )
         .bind(protocol.as_str())
+        .bind(backoff_secs)
         .fetch_optional(&self.pool)
         .await
         .map_err(|e| BridgeRelayerError::Database(e.to_string()))?;
@@ -869,17 +891,133 @@ impl PgBridgeOutboxWorker {
         );
     }
 
-    /// Runs independent Circle CCTP and Wormhole NTT worker loops concurrently so an outage
-    /// in one bridge protocol never stalls the other.
+    /// Runs a continuous reconciliation polling loop for `reconciliation_required` jobs of a
+    /// single protocol until `shutdown` fires.
+    pub async fn run_reconciliation_loop(
+        &self,
+        protocol: BridgeProtocol,
+        mut shutdown: watch::Receiver<bool>,
+    ) {
+        info!(
+            protocol = protocol.as_str(),
+            "starting isolated bridge outbox reconciliation worker"
+        );
+        loop {
+            if *shutdown.borrow() {
+                break;
+            }
+            match self.reconcile_one(protocol).await {
+                Ok(OutboxStepOutcome::Empty) => {
+                    tokio::select! {
+                        _ = tokio::time::sleep(self.config.reconcile_poll_interval) => {}
+                        _ = shutdown.changed() => {
+                            if *shutdown.borrow() {
+                                break;
+                            }
+                        }
+                    }
+                }
+                Ok(OutboxStepOutcome::Settled {
+                    idempotency_key,
+                    receipt_id,
+                    solana_tx_signature,
+                    ..
+                }) => {
+                    info!(
+                        protocol = protocol.as_str(),
+                        idempotency_key = %idempotency_key,
+                        receipt_id = %receipt_id,
+                        solana_tx_signature = %solana_tx_signature,
+                        "reconciled and settled cross-chain outbox job"
+                    );
+                }
+                Ok(OutboxStepOutcome::Retried {
+                    idempotency_key,
+                    attempt_count,
+                    error,
+                    ..
+                }) => {
+                    warn!(
+                        protocol = protocol.as_str(),
+                        idempotency_key = %idempotency_key,
+                        attempt_count,
+                        error = %error,
+                        "requeued cross-chain outbox job after reconciled on-chain failure"
+                    );
+                }
+                Ok(OutboxStepOutcome::DeadLettered {
+                    idempotency_key,
+                    attempt_count,
+                    error,
+                    ..
+                }) => {
+                    error!(
+                        protocol = protocol.as_str(),
+                        idempotency_key = %idempotency_key,
+                        attempt_count,
+                        error = %error,
+                        "moved reconciled cross-chain outbox job to dead_letter"
+                    );
+                }
+                Ok(OutboxStepOutcome::ReconciliationRequired {
+                    idempotency_key,
+                    attempt_count,
+                    solana_tx_signature,
+                    error,
+                    ..
+                }) => {
+                    warn!(
+                        protocol = protocol.as_str(),
+                        idempotency_key = %idempotency_key,
+                        attempt_count,
+                        solana_tx_signature = ?solana_tx_signature,
+                        error = %error,
+                        "cross-chain outbox job still pending on-chain reconciliation; backed off"
+                    );
+                }
+                Err(err) => {
+                    error!(
+                        protocol = protocol.as_str(),
+                        error = %err,
+                        "outbox reconciliation polling cycle failed"
+                    );
+                    tokio::select! {
+                        _ = tokio::time::sleep(self.config.reconcile_poll_interval) => {}
+                        _ = shutdown.changed() => {
+                            if *shutdown.borrow() {
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        info!(
+            protocol = protocol.as_str(),
+            "stopped isolated bridge outbox reconciliation worker"
+        );
+    }
+
+    /// Runs independent Circle CCTP and Wormhole NTT dispatch and reconciliation loops
+    /// concurrently (4 tasks total) so an outage or pending confirmation in one bridge protocol
+    /// never stalls queued dispatch or reconciliation.
     pub async fn run_isolated_workers(&self, shutdown: watch::Receiver<bool>) {
-        let cctp_worker = self.clone();
-        let ntt_worker = self.clone();
-        let cctp_shutdown = shutdown.clone();
-        let ntt_shutdown = shutdown;
+        let cctp_dispatch = self.clone();
+        let ntt_dispatch = self.clone();
+        let cctp_reconcile = self.clone();
+        let ntt_reconcile = self.clone();
+        let cctp_dispatch_shutdown = shutdown.clone();
+        let ntt_dispatch_shutdown = shutdown.clone();
+        let cctp_reconcile_shutdown = shutdown.clone();
+        let ntt_reconcile_shutdown = shutdown;
 
         tokio::join!(
-            cctp_worker.run_protocol_loop(BridgeProtocol::CircleCctp, cctp_shutdown),
-            ntt_worker.run_protocol_loop(BridgeProtocol::WormholeNtt, ntt_shutdown),
+            cctp_dispatch.run_protocol_loop(BridgeProtocol::CircleCctp, cctp_dispatch_shutdown),
+            ntt_dispatch.run_protocol_loop(BridgeProtocol::WormholeNtt, ntt_dispatch_shutdown),
+            cctp_reconcile
+                .run_reconciliation_loop(BridgeProtocol::CircleCctp, cctp_reconcile_shutdown),
+            ntt_reconcile
+                .run_reconciliation_loop(BridgeProtocol::WormholeNtt, ntt_reconcile_shutdown),
         );
     }
 }
