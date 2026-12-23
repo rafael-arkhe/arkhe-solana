@@ -265,6 +265,7 @@ async fn run() -> Result<(), BridgeRelayerError> {
         OutboxWorkerConfig {
             poll_interval: Duration::from_millis(poll_interval_ms),
             retry_backoff: Duration::from_secs(retry_backoff_secs),
+            ..OutboxWorkerConfig::default()
         },
     );
 

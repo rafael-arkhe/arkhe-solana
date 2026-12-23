@@ -16,6 +16,8 @@ use tracing::{error, info, warn};
 pub struct OutboxWorkerConfig {
     pub poll_interval: Duration,
     pub retry_backoff: Duration,
+    pub reconcile_poll_interval: Duration,
+    pub reconcile_backoff: Duration,
 }
 
 impl Default for OutboxWorkerConfig {
@@ -23,6 +25,8 @@ impl Default for OutboxWorkerConfig {
         Self {
             poll_interval: Duration::from_millis(500),
             retry_backoff: Duration::from_secs(5),
+            reconcile_poll_interval: Duration::from_secs(2),
+            reconcile_backoff: Duration::from_secs(5),
         }
     }
 }
@@ -867,6 +871,17 @@ impl PgBridgeOutboxWorker {
             protocol = protocol.as_str(),
             "stopped isolated bridge outbox worker"
         );
+    }
+
+    /// Runs a continuous reconciliation polling loop for `reconciliation_required` jobs of a
+    /// single protocol until `shutdown` fires.
+    pub async fn run_reconciliation_loop(
+        &self,
+        protocol: BridgeProtocol,
+        shutdown: watch::Receiver<bool>,
+    ) {
+        let _ = (protocol, shutdown);
+        todo!("implement dedicated reconciliation loop in implementation commit")
     }
 
     /// Runs independent Circle CCTP and Wormhole NTT worker loops concurrently so an outage

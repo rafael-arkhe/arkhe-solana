@@ -769,6 +769,7 @@ async fn provenance_verify_outbox_to_relayer_daemon_and_cross_chain_receipts_e2e
         OutboxWorkerConfig {
             poll_interval: Duration::from_millis(20),
             retry_backoff: Duration::from_millis(10),
+            ..OutboxWorkerConfig::default()
         },
     );
 
@@ -950,6 +951,7 @@ async fn provenance_verify_outbox_to_relayer_daemon_and_cross_chain_receipts_e2e
         OutboxWorkerConfig {
             poll_interval: Duration::from_millis(20),
             retry_backoff: Duration::from_millis(1),
+            ..OutboxWorkerConfig::default()
         },
     );
 
@@ -1807,6 +1809,7 @@ async fn outbox_timeout_after_dispatch_enters_reconciliation_required_and_blocks
         OutboxWorkerConfig {
             poll_interval: Duration::from_millis(20),
             retry_backoff: Duration::from_millis(5),
+            ..OutboxWorkerConfig::default()
         },
     );
 
@@ -2029,6 +2032,7 @@ async fn outbox_timeout_after_dispatch_enters_reconciliation_required_and_blocks
         OutboxWorkerConfig {
             poll_interval: Duration::from_millis(20),
             retry_backoff: Duration::from_millis(5),
+            ..OutboxWorkerConfig::default()
         },
     );
     let pre_payload = json!({
