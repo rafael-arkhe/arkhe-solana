@@ -73,6 +73,28 @@ pre-commit install
 pre-commit run --all-files
 ```
 
+## Pipeline Local Canônico (`make pipeline-local`)
+
+O `Makefile` na raiz expõe o pipeline local padronizado de 7 estágios (estágios `1–6` locais + `pipeline-local`, com execução fail-closed; o estágio `7` — `deploy` — permanece estritamente remoto):
+
+```bash
+make pipeline-local
+# Ou execute estágios individuais:
+make validate
+make compile
+make test
+make package
+make verify
+make install
+```
+
+- `validate`: guardas de higiene/workspace/i18n (`check_zero_byte_files.py`, `check_repo_hygiene.py`, `check_single_workspace.py`, `check_cargo_workspace_ci_coverage.py`, `check_pt_br_locale.py`, `check_docs_i18n_parity.py --mode strict`, `scripts/check-pt-br-localization.mjs`), Ruff (`ruff check .`, `ruff format --check .`), Rust (`cargo fmt --all --check`, `cargo clippy --workspace --locked -- -D warnings`) e JS/TS (`npm run lint`, `npm --prefix frontend run lint`, `npm --prefix frontend run typecheck`, `npm --prefix arkhe-preflight-verifier run lint`).
+- `compile`: `cargo build --locked --workspace` e `npm --prefix frontend run build`.
+- `test`: `cargo nextest run --locked --workspace` (com fallback para `cargo test --locked --workspace`), testes Rust de `programs/arkhe-verify`, `python3 -m unittest tools/scripts/test_check_repo_hygiene.py -v` e `npm --prefix frontend test -- --run`.
+- `package`: `cargo build --release --locked -p arkhe-attestation -p arkhe-provenance-mcp`.
+- `verify`: golden vectors (`arkhe-attestation`, `federated_conformance`, `arkhe-solana-billing`, `programs/arkhe-verify`) e validadores do hub quando `../arkhe` estiver presente.
+- `install`: `cargo fetch --locked` e verificação de integridade dos lockfiles (`Cargo.lock`, `yarn.lock`, `uv.lock`).
+
 ## Verificações Locais de Rust, Python e TypeScript/Node
 
 ### Rust (`build_and_test`)
