@@ -9,8 +9,8 @@ use arkhe_mmr::{verify_inclusion_proof, InclusionProof};
 use fips204::ml_dsa_65;
 use fips204::traits::{SerDes, Verifier};
 
-pub const MLDSA65_PK_LEN: usize = ml_dsa_65::PK_LEN;
-pub const MLDSA65_SIG_LEN: usize = ml_dsa_65::SIG_LEN;
+pub const MLDSA65_PK_LEN: usize = arkhe_pqc_core::ML_DSA_65_PK_LEN;
+pub const MLDSA65_SIG_LEN: usize = arkhe_pqc_core::ML_DSA_65_SIG_LEN;
 
 /// Tamanho normativo da chave pública NIST FIPS 205 SLH-DSA-SHA2-128s (32 bytes).
 pub const SLH_DSA_128S_PK_LEN: usize = arkhe_pqc_core::SLH_DSA_SHA2_128S_PK_LEN;
