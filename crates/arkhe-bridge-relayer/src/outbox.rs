@@ -16,6 +16,12 @@ use tracing::{error, info, warn};
 pub struct OutboxWorkerConfig {
     pub poll_interval: Duration,
     pub retry_backoff: Duration,
+    /// Delay applied to `next_attempt_at` when a `reconciliation_required` job is still
+    /// `PendingOrUnknown` or hits a transient RPC error, preventing head-of-line blocking.
+    pub reconcile_backoff: Duration,
+    /// Run one reconciliation step after at most this many consecutive queued jobs are
+    /// processed, ensuring `reconciliation_required` jobs are never starved under load.
+    pub reconcile_every_n_ticks: usize,
 }
 
 impl Default for OutboxWorkerConfig {
@@ -23,6 +29,8 @@ impl Default for OutboxWorkerConfig {
         Self {
             poll_interval: Duration::from_millis(500),
             retry_backoff: Duration::from_secs(5),
+            reconcile_backoff: Duration::from_secs(10),
+            reconcile_every_n_ticks: 4,
         }
     }
 }
@@ -560,8 +568,16 @@ impl PgBridgeOutboxWorker {
         Ok(())
     }
 
-    /// Reconciles one `reconciliation_required` outbox job via Solana JSON-RPC
+    /// Reconciles one eligible `reconciliation_required` outbox job via Solana JSON-RPC
     /// `getSignatureStatuses` before allowing any retry or finalizing settlement.
+    ///
+    /// # Scheduling & concurrency contract
+    /// - Selects at most one row matching `protocol = $1 AND status = 'reconciliation_required'
+    ///   AND next_attempt_at <= NOW()` ordered by `next_attempt_at ASC, updated_at ASC` using
+    ///   `FOR UPDATE SKIP LOCKED` so concurrent workers never contend on the same row.
+    /// - Advances `next_attempt_at` by `config.reconcile_backoff` whenever the transaction is
+    ///   still `PendingOrUnknown`, lacks a recorded signature, or encounters a transient RPC
+    ///   error, preventing head-of-line blocking of subsequent `reconciliation_required` jobs.
     pub async fn reconcile_one(
         &self,
         protocol: BridgeProtocol,
