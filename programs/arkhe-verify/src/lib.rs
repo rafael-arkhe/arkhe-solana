@@ -483,16 +483,14 @@ pub fn mmr_bag_hash(total_leaves: u64, right_acc: &[u8; 32], left_peak: &[u8; 32
     blake3::hashv(&[&MMR_DOMAIN_BAG, &total_le, right_acc, left_peak]).to_bytes()
 }
 
-/// Verifica estritamente uma prova de inclusão `AKG-MMR-v2` para `leaf` contra `expected_root`
+/// Calcula estritamente a raiz `AKG-MMR-v2` de uma prova de inclusão para `leaf`
 /// com profundidade, picos auxiliares e orçamento combinado limitados (`MAX_MMR_PROOF_DEPTH`,
 /// `MAX_MMR_PEAKS` e `max_hashes` específico da instrução).
-pub fn verify_akg_mmr_v2_inclusion(
+pub fn compute_akg_mmr_v2_root(
     leaf: &[u8; 32],
     proof: &MmrInclusionProofArgs,
-    expected_root: &[u8; 32],
     max_hashes: usize,
-) -> Result<()> {
-    require!(*expected_root != [0u8; 32], ArkheError::InvalidMmrRoot);
+) -> Result<[u8; 32]> {
     require!(proof.total_leaves > 0, ArkheError::InvalidLeafCount);
     require!(
         proof.leaf_index < proof.total_leaves,
@@ -596,8 +594,50 @@ pub fn verify_akg_mmr_v2_inclusion(
         }
     };
 
+    require!(computed_root != [0u8; 32], ArkheError::InvalidMmrRoot);
+    Ok(computed_root)
+}
+
+/// Verifica estritamente uma prova de inclusão `AKG-MMR-v2` para `leaf` contra `expected_root`
+/// com profundidade, picos auxiliares e orçamento combinado limitados (`MAX_MMR_PROOF_DEPTH`,
+/// `MAX_MMR_PEAKS` e `max_hashes` específico da instrução).
+pub fn verify_akg_mmr_v2_inclusion(
+    leaf: &[u8; 32],
+    proof: &MmrInclusionProofArgs,
+    expected_root: &[u8; 32],
+    max_hashes: usize,
+) -> Result<()> {
+    require!(*expected_root != [0u8; 32], ArkheError::InvalidMmrRoot);
+    let computed_root = compute_akg_mmr_v2_root(leaf, proof, max_hashes)?;
     require!(computed_root == *expected_root, ArkheError::InvalidMmrProof);
     Ok(())
+}
+
+/// Verifica estritamente uma prova de inclusão `AKG-MMR-v2` contra o histórico recente de
+/// raízes do `MmrRootCheckpoint` (`checkpoint.contains_root(&computed_root)`) sob a guarda
+/// monotônica `proof.total_leaves > 0 && proof.total_leaves <= checkpoint.leaf_count`,
+/// retornando a raiz `computed_root` efetivamente verificada.
+pub fn verify_akg_mmr_v2_against_checkpoint(
+    leaf: &[u8; 32],
+    proof: &MmrInclusionProofArgs,
+    checkpoint: &MmrRootCheckpoint,
+    max_hashes: usize,
+) -> Result<[u8; 32]> {
+    require!(checkpoint.root != [0u8; 32], ArkheError::InvalidMmrRoot);
+    require!(
+        checkpoint.leaf_count > 0
+            && proof.total_leaves > 0
+            && proof.total_leaves <= checkpoint.leaf_count,
+        ArkheError::InvalidLeafCount
+    );
+
+    let computed_root = compute_akg_mmr_v2_root(leaf, proof, max_hashes)?;
+    require!(
+        checkpoint.contains_root(&computed_root),
+        ArkheError::InvalidMmrProof
+    );
+
+    Ok(computed_root)
 }
 
 /// Validates that a proposed or initial checkpoint authority key is usable.
