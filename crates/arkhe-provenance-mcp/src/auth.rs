@@ -407,8 +407,47 @@ const MAX_NEGATIVE_KID_CACHE_ENTRIES: usize = 1024;
 /// Validates that a remote JWKS endpoint URL satisfies fail-closed transport security rules:
 /// `https://` for remote hosts, `http://` only for loopback hosts, no embedded credentials,
 /// and a valid non-empty host.
-pub fn validate_jwks_url(_raw_url: &str) -> Result<(), AuthConfigError> {
-    Ok(())
+pub fn validate_jwks_url(raw_url: &str) -> Result<(), AuthConfigError> {
+    let trimmed = raw_url.trim();
+    if trimmed.is_empty() {
+        return Err(AuthConfigError::InvalidKey(
+            "ARKHE_JWT_JWKS_URL must not be empty".into(),
+        ));
+    }
+    let parsed = reqwest::Url::parse(trimmed).map_err(|e| {
+        AuthConfigError::InvalidKey(format!("ARKHE_JWT_JWKS_URL is not a valid URL: {e}"))
+    })?;
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        return Err(AuthConfigError::InvalidKey(
+            "ARKHE_JWT_JWKS_URL must not contain embedded credentials".into(),
+        ));
+    }
+    let host = parsed.host_str().ok_or_else(|| {
+        AuthConfigError::InvalidKey("ARKHE_JWT_JWKS_URL must include a host".into())
+    })?;
+    match parsed.scheme() {
+        "https" => Ok(()),
+        "http" if is_loopback_host(host) => Ok(()),
+        "http" => Err(AuthConfigError::InvalidKey(
+            "ARKHE_JWT_JWKS_URL must use https for non-loopback hosts".into(),
+        )),
+        scheme => Err(AuthConfigError::InvalidKey(format!(
+            "ARKHE_JWT_JWKS_URL scheme '{scheme}' is not allowed"
+        ))),
+    }
+}
+
+fn is_loopback_host(host: &str) -> bool {
+    if host.eq_ignore_ascii_case("localhost") {
+        return true;
+    }
+    let bare = host
+        .strip_prefix('[')
+        .and_then(|s| s.strip_suffix(']'))
+        .unwrap_or(host);
+    bare.parse::<std::net::IpAddr>()
+        .map(|ip| ip.is_loopback())
+        .unwrap_or(false)
 }
 
 #[derive(Clone, Copy)]
@@ -643,7 +682,9 @@ impl JwtAuthenticator {
                 if audience.is_empty() {
                     return Err(AuthConfigError::Missing("ARKHE_JWT_AUDIENCE"));
                 }
+                validate_jwks_url(url)?;
                 let http = reqwest::Client::builder()
+                    .redirect(reqwest::redirect::Policy::none())
                     .connect_timeout(Duration::from_secs(5))
                     .timeout(Duration::from_secs(10))
                     .build()
@@ -877,7 +918,7 @@ fn decoding_key_from_pem(alg: Algorithm, pem: &[u8]) -> Result<DecodingKey, Auth
 }
 
 async fn fetch_jwks(http: &reqwest::Client, url: &str) -> Result<JwkSet, AuthConfigError> {
-    let resp = http
+    let mut resp = http
         .get(url)
         .send()
         .await
@@ -885,13 +926,49 @@ async fn fetch_jwks(http: &reqwest::Client, url: &str) -> Result<JwkSet, AuthCon
             url: url.to_owned(),
             reason: e.to_string(),
         })?;
+    if resp.status().is_redirection() {
+        return Err(AuthConfigError::JwksFetch {
+            url: url.to_owned(),
+            reason: format!("HTTP {} (redirects disallowed)", resp.status()),
+        });
+    }
     if !resp.status().is_success() {
         return Err(AuthConfigError::JwksFetch {
             url: url.to_owned(),
             reason: format!("HTTP {}", resp.status()),
         });
     }
-    let jwks: JwkSet = resp.json().await.map_err(|e| AuthConfigError::JwksFetch {
+    if let Some(content_length) = resp.content_length() {
+        if content_length > MAX_JWKS_RESPONSE_BYTES as u64 {
+            return Err(AuthConfigError::JwksFetch {
+                url: url.to_owned(),
+                reason: format!(
+                    "JWKS response Content-Length ({content_length} bytes) exceeds maximum allowed ({MAX_JWKS_RESPONSE_BYTES} bytes)"
+                ),
+            });
+        }
+    }
+    let initial_cap = resp
+        .content_length()
+        .and_then(|len| usize::try_from(len).ok())
+        .unwrap_or(0)
+        .min(MAX_JWKS_RESPONSE_BYTES);
+    let mut body = Vec::with_capacity(initial_cap);
+    while let Some(chunk) = resp.chunk().await.map_err(|e| AuthConfigError::JwksFetch {
+        url: url.to_owned(),
+        reason: e.to_string(),
+    })? {
+        if body.len().saturating_add(chunk.len()) > MAX_JWKS_RESPONSE_BYTES {
+            return Err(AuthConfigError::JwksFetch {
+                url: url.to_owned(),
+                reason: format!(
+                    "JWKS response body exceeds maximum allowed ({MAX_JWKS_RESPONSE_BYTES} bytes)"
+                ),
+            });
+        }
+        body.extend_from_slice(&chunk);
+    }
+    let jwks: JwkSet = serde_json::from_slice(&body).map_err(|e| AuthConfigError::JwksFetch {
         url: url.to_owned(),
         reason: e.to_string(),
     })?;
