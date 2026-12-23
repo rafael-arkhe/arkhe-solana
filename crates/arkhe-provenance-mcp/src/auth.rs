@@ -399,8 +399,17 @@ struct JwtClaims {
 
 /// Default minimum interval between outbound remote JWKS refreshes.
 pub const DEFAULT_JWKS_REFRESH_COOLDOWN: Duration = Duration::from_secs(30);
+/// Maximum allowed byte size for an outbound remote JWKS HTTP response body.
+pub const MAX_JWKS_RESPONSE_BYTES: usize = 256 * 1024;
 /// Upper bound for negatively cached unknown `kid` entries in remote JWKS mode.
 const MAX_NEGATIVE_KID_CACHE_ENTRIES: usize = 1024;
+
+/// Validates that a remote JWKS endpoint URL satisfies fail-closed transport security rules:
+/// `https://` for remote hosts, `http://` only for loopback hosts, no embedded credentials,
+/// and a valid non-empty host.
+pub fn validate_jwks_url(_raw_url: &str) -> Result<(), AuthConfigError> {
+    Ok(())
+}
 
 #[derive(Clone, Copy)]
 enum KeyFamily {

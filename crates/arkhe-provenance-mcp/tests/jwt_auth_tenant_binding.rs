@@ -1039,3 +1039,176 @@ async fn mcp_remote_jwks_coalesces_concurrent_unknown_kid_and_rotation_refreshes
     jwks_handle.abort();
     Ok(())
 }
+
+#[tokio::test]
+async fn mcp_remote_jwks_rejects_insecure_or_malformed_urls() {
+    use arkhe_provenance_mcp::auth::validate_jwks_url;
+
+    for valid in [
+        "https://idp.arkhe.example/.well-known/jwks.json",
+        "http://127.0.0.1:8080/.well-known/jwks.json",
+        "http://localhost:8080/.well-known/jwks.json",
+        "http://[::1]:8080/.well-known/jwks.json",
+    ] {
+        assert!(
+            validate_jwks_url(valid).is_ok(),
+            "expected valid JWKS URL to pass: {valid}"
+        );
+    }
+
+    for invalid in [
+        "",
+        "not-a-url",
+        "http://idp.arkhe.example/.well-known/jwks.json",
+        "http://0.0.0.0:8080/.well-known/jwks.json",
+        "http://127.0.0.1.evil.example/.well-known/jwks.json",
+        "file:///etc/passwd",
+        "ftp://idp.arkhe.example/jwks.json",
+        "https://user:pass@idp.arkhe.example/.well-known/jwks.json",
+        "https://user@idp.arkhe.example/.well-known/jwks.json",
+    ] {
+        assert!(
+            matches!(
+                validate_jwks_url(invalid),
+                Err(arkhe_provenance_mcp::AuthConfigError::InvalidKey(_))
+            ),
+            "expected invalid/insecure JWKS URL to be rejected: {invalid}"
+        );
+    }
+
+    let err = JwtAuthenticator::from_config_async(JwtAuthConfig {
+        issuer: TEST_ISSUER.into(),
+        audience: TEST_AUDIENCE.into(),
+        key_source: JwtKeySource::JwksUrl("http://idp.arkhe.example/.well-known/jwks.json".into()),
+        leeway_secs: 0,
+    })
+    .await
+    .err()
+    .expect("non-loopback plaintext HTTP JWKS URL must be rejected before fetching");
+    assert!(
+        matches!(err, arkhe_provenance_mcp::AuthConfigError::InvalidKey(_)),
+        "expected InvalidKey error for insecure JWKS URL, got: {err}"
+    );
+}
+
+#[tokio::test]
+async fn mcp_remote_jwks_rejects_http_redirects_without_following_target() -> anyhow::Result<()> {
+    let key1 = generate_ed25519_jwk("redirect-target-key");
+    let (target_url, target_hits, _target_doc, target_handle) =
+        start_mock_jwks_server(json!({ "keys": [key1.jwk] }), Duration::ZERO).await;
+
+    let target_url_for_route = target_url.clone();
+    let redirect_app = Router::new().route(
+        "/.well-known/jwks.json",
+        get(move || {
+            let location = target_url_for_route.clone();
+            async move {
+                (
+                    StatusCode::FOUND,
+                    [(axum::http::header::LOCATION, location)],
+                )
+            }
+        }),
+    );
+
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let addr = listener.local_addr()?;
+    let redirect_handle = tokio::spawn(async move {
+        let _ = axum::serve(listener, redirect_app).await;
+    });
+
+    let err = JwtAuthenticator::from_config_async(JwtAuthConfig {
+        issuer: TEST_ISSUER.into(),
+        audience: TEST_AUDIENCE.into(),
+        key_source: JwtKeySource::JwksUrl(format!("http://{addr}/.well-known/jwks.json")),
+        leeway_secs: 0,
+    })
+    .await
+    .err()
+    .expect("HTTP 302 redirect from JWKS endpoint must be rejected fail-closed");
+
+    assert!(
+        matches!(err, arkhe_provenance_mcp::AuthConfigError::JwksFetch { .. }),
+        "expected JwksFetch error on redirect, got: {err}"
+    );
+    assert_eq!(
+        target_hits.load(Ordering::SeqCst),
+        0,
+        "redirect target must never be contacted when Policy::none() is enforced"
+    );
+
+    redirect_handle.abort();
+    target_handle.abort();
+    Ok(())
+}
+
+#[tokio::test]
+async fn mcp_remote_jwks_rejects_oversized_response_body() -> anyhow::Result<()> {
+    use arkhe_provenance_mcp::auth::MAX_JWKS_RESPONSE_BYTES;
+
+    let key1 = generate_ed25519_jwk("oversized-key");
+    let mut padded_key = key1.jwk.clone();
+    padded_key["padding"] = json!("A".repeat(MAX_JWKS_RESPONSE_BYTES + 1024));
+    let oversized_doc = json!({ "keys": [padded_key] });
+    let oversized_bytes = serde_json::to_vec(&oversized_doc)?;
+    assert!(oversized_bytes.len() > MAX_JWKS_RESPONSE_BYTES);
+
+    let bytes_for_content_length = oversized_bytes.clone();
+    let bytes_for_chunked = oversized_bytes;
+    let app = Router::new()
+        .route(
+            "/oversized-content-length",
+            get(move || {
+                let body = bytes_for_content_length.clone();
+                async move {
+                    (
+                        StatusCode::OK,
+                        [(axum::http::header::CONTENT_TYPE, "application/json")],
+                        body,
+                    )
+                }
+            }),
+        )
+        .route(
+            "/oversized-chunked",
+            get(move || {
+                let body = bytes_for_chunked.clone();
+                async move {
+                    let chunks: Vec<Result<Vec<u8>, std::io::Error>> =
+                        body.chunks(16 * 1024).map(|c| Ok(c.to_vec())).collect();
+                    let stream = futures_util::stream::iter(chunks);
+                    (
+                        StatusCode::OK,
+                        [(axum::http::header::CONTENT_TYPE, "application/json")],
+                        axum::body::Body::from_stream(stream),
+                    )
+                }
+            }),
+        );
+
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let addr = listener.local_addr()?;
+    let server_handle = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+
+    for path in ["/oversized-content-length", "/oversized-chunked"] {
+        let err = JwtAuthenticator::from_config_async(JwtAuthConfig {
+            issuer: TEST_ISSUER.into(),
+            audience: TEST_AUDIENCE.into(),
+            key_source: JwtKeySource::JwksUrl(format!("http://{addr}{path}")),
+            leeway_secs: 0,
+        })
+        .await
+        .err()
+        .unwrap_or_else(|| panic!("oversized JWKS response at {path} must be rejected"));
+
+        assert!(
+            matches!(err, arkhe_provenance_mcp::AuthConfigError::JwksFetch { .. }),
+            "expected JwksFetch error for oversized JWKS body at {path}, got: {err}"
+        );
+    }
+
+    server_handle.abort();
+    Ok(())
+}
