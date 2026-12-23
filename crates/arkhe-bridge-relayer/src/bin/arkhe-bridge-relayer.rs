@@ -229,11 +229,18 @@ async fn run() -> Result<(), BridgeRelayerError> {
     let reconcile_poll_interval_ms: u64 = env::var("RELAYER_RECONCILE_POLL_INTERVAL_MS")
         .ok()
         .and_then(|v| v.trim().parse().ok())
+        .map(|v: u64| v.max(1))
         .unwrap_or(2_000);
     let reconcile_backoff_secs: u64 = env::var("RELAYER_RECONCILE_BACKOFF_SECS")
         .ok()
         .and_then(|v| v.trim().parse().ok())
-        .unwrap_or(5);
+        .map(|v: u64| v.max(1))
+        .unwrap_or(10);
+    let reconcile_every_n_ticks: usize = env::var("RELAYER_RECONCILE_EVERY_N_TICKS")
+        .ok()
+        .and_then(|v| v.trim().parse().ok())
+        .map(|v: usize| v.max(1))
+        .unwrap_or(4);
 
     let pool = PgPoolOptions::new()
         .max_connections(16)
@@ -275,6 +282,7 @@ async fn run() -> Result<(), BridgeRelayerError> {
             retry_backoff: Duration::from_secs(retry_backoff_secs),
             reconcile_poll_interval: Duration::from_millis(reconcile_poll_interval_ms),
             reconcile_backoff: Duration::from_secs(reconcile_backoff_secs),
+            reconcile_every_n_ticks,
         },
     );
 

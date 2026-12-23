@@ -2147,6 +2147,7 @@ async fn isolated_workers_auto_reconcile_post_dispatch_timeout_and_skip_pending_
             retry_backoff: Duration::from_millis(20),
             reconcile_poll_interval: Duration::from_millis(20),
             reconcile_backoff: Duration::from_millis(150),
+            reconcile_every_n_ticks: 4,
         },
     );
 
@@ -2402,6 +2403,289 @@ async fn isolated_workers_auto_reconcile_post_dispatch_timeout_and_skip_pending_
     tokio::time::timeout(Duration::from_secs(2), workers_handle)
         .await
         .expect("run_isolated_workers must stop cleanly on shutdown")?;
+
+    pool.close().await;
+    pg.stop().await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn isolated_workers_auto_reconcile_preexisting_rows_skip_pending_hol_and_reschedule_backoff(
+) -> anyhow::Result<()> {
+    use arkhe_bridge_relayer::{OutboxWorkerConfig, PgBridgeOutboxWorker};
+    use circle_gateway::deterministic_settlement_nonce;
+    use tokio::sync::watch;
+
+    let (pg, pool) = temporary_postgres().await?;
+    sqlx::raw_sql(include_str!(
+        "../../../database/migrations/005_durable_bridge_settlement.sql"
+    ))
+    .execute(&pool)
+    .await?;
+    sqlx::raw_sql(include_str!(
+        "../../../database/migrations/010_bridge_settlement_outbox.sql"
+    ))
+    .execute(&pool)
+    .await?;
+
+    let (rpc_url, rpc_state) = start_mock_solana_validator(0).await;
+    let (_guardian_keys, guardian_set) = deterministic_guardian_set(7, 0x66, 4);
+    let guardians = Arc::new(StaticGuardianSetProvider::new([guardian_set]));
+    let store = Arc::new(PgBridgeReplayStore::new(pool.clone()));
+
+    let service = UnifiedBridgeRelayerService::new(
+        fast_submitter(rpc_url, 101),
+        store,
+        Arc::new(ReadyAttestations),
+        cctp_config(),
+        guardians,
+        ntt_config(),
+        trusted_emitters(),
+        3,
+    )?;
+
+    let worker = PgBridgeOutboxWorker::new(
+        pool.clone(),
+        service,
+        OutboxWorkerConfig {
+            poll_interval: Duration::from_millis(20),
+            retry_backoff: Duration::from_millis(20),
+            reconcile_poll_interval: Duration::from_millis(20),
+            reconcile_backoff: Duration::from_millis(350),
+            reconcile_every_n_ticks: 2,
+        },
+    );
+
+    let prov_hash = "c".repeat(64);
+    let sig_pending =
+        "5PendingHolSig1111111111111111111111111111111111111111111111111111111111111111";
+    let sig_confirmed =
+        "5ConfirmedHolSig22222222222222222222222222222222222222222222222222222222222222";
+
+    // Mark only the second job's signature as confirmed on-chain initially.
+    rpc_state
+        .confirmed_signatures
+        .write()
+        .await
+        .insert(sig_confirmed.to_owned());
+
+    // Job 1 (head of queue): returns PendingOrUnknown initially.
+    let work_1 = "arkhe:work:hol-pending-001";
+    let msg_hash_1 = format!("0x{}", "a1".repeat(32));
+    let nonce_1 = deterministic_settlement_nonce(
+        CctpDomain::Ethereum.id(),
+        CctpDomain::Solana.id(),
+        &format!("0x{:064x}", 801u64),
+        &msg_hash_1,
+    );
+    let payload_1 = json!({
+        "work_id": work_1,
+        "amount_minor_units": 1_100_000u64,
+        "currency": "USDC",
+        "source_chain_id": CctpDomain::Ethereum.id(),
+        "destination_chain_id": CctpDomain::Solana.id(),
+        "recipient": SolanaPubkey([9u8; 32]).to_base58(),
+        "source_tx_hash": format!("0x{}", "1".repeat(64)),
+        "bridge_nonce": 801u64,
+        "message_hash": msg_hash_1,
+        "message_bytes_hex": "0x010203",
+        "provenance_hash": prov_hash,
+    });
+
+    // Job 2 (behind Job 1): already confirmed on-chain and must NOT be HoL-blocked.
+    let work_2 = "arkhe:work:hol-confirmed-002";
+    let msg_hash_2 = format!("0x{}", "b2".repeat(32));
+    let nonce_2 = deterministic_settlement_nonce(
+        CctpDomain::Ethereum.id(),
+        CctpDomain::Solana.id(),
+        &format!("0x{:064x}", 802u64),
+        &msg_hash_2,
+    );
+    let payload_2 = json!({
+        "work_id": work_2,
+        "amount_minor_units": 2_200_000u64,
+        "currency": "USDC",
+        "source_chain_id": CctpDomain::Ethereum.id(),
+        "destination_chain_id": CctpDomain::Solana.id(),
+        "recipient": SolanaPubkey([9u8; 32]).to_base58(),
+        "source_tx_hash": format!("0x{}", "2".repeat(64)),
+        "bridge_nonce": 802u64,
+        "message_hash": msg_hash_2,
+        "message_bytes_hex": "0x040506",
+        "provenance_hash": prov_hash,
+    });
+
+    for (nonce, sig, work_id) in [
+        (&nonce_1, sig_pending, work_1),
+        (&nonce_2, sig_confirmed, work_2),
+    ] {
+        sqlx::query(
+            r#"
+            INSERT INTO bridge_settlement_replay (
+                protocol, deterministic_nonce, status, work_id, provenance_hash,
+                solana_tx_signature, attempt_count, last_error
+            )
+            VALUES (
+                'circle_cctp', $1, 'reconciliation_required', $2, $3,
+                $4, 1, 'simulated post-dispatch confirmation timeout'
+            )
+            "#,
+        )
+        .bind(nonce)
+        .bind(work_id)
+        .bind(&prov_hash)
+        .bind(sig)
+        .execute(&pool)
+        .await?;
+    }
+
+    // Insert Job 1 with an older next_attempt_at/updated_at so it is strictly selected first.
+    sqlx::query(
+        r#"
+        INSERT INTO bridge_settlement_outbox (
+            idempotency_key, protocol, status, work_id, content_hash, evidence_hash,
+            provenance_hash, payload, attempt_count, max_attempts, solana_tx_signature,
+            receipt_id, last_error, next_attempt_at, updated_at
+        )
+        VALUES (
+            'idem-hol-pending', 'circle_cctp', 'reconciliation_required', $1, $2, $2,
+            $2, $3, 1, 3, $4, $5, 'simulated post-dispatch confirmation timeout',
+            NOW() - INTERVAL '20 seconds', NOW() - INTERVAL '20 seconds'
+        )
+        "#,
+    )
+    .bind(work_1)
+    .bind(&prov_hash)
+    .bind(&payload_1)
+    .bind(sig_pending)
+    .bind(&nonce_1)
+    .execute(&pool)
+    .await?;
+
+    sqlx::query(
+        r#"
+        INSERT INTO bridge_settlement_outbox (
+            idempotency_key, protocol, status, work_id, content_hash, evidence_hash,
+            provenance_hash, payload, attempt_count, max_attempts, solana_tx_signature,
+            receipt_id, last_error, next_attempt_at, updated_at
+        )
+        VALUES (
+            'idem-hol-confirmed', 'circle_cctp', 'reconciliation_required', $1, $2, $2,
+            $2, $3, 1, 3, $4, $5, 'simulated post-dispatch confirmation timeout',
+            NOW() - INTERVAL '5 seconds', NOW() - INTERVAL '5 seconds'
+        )
+        "#,
+    )
+    .bind(work_2)
+    .bind(&prov_hash)
+    .bind(&payload_2)
+    .bind(sig_confirmed)
+    .bind(&nonce_2)
+    .execute(&pool)
+    .await?;
+
+    let (shutdown_tx, shutdown_rx) = watch::channel(false);
+    let worker_handle = tokio::spawn({
+        let worker = worker.clone();
+        async move {
+            worker.run_isolated_workers(shutdown_rx).await;
+        }
+    });
+
+    // 1. Job 2 must auto-reconcile to `settled` without being HoL-blocked by pending Job 1.
+    let deadline_2 = Instant::now() + Duration::from_secs(5);
+    loop {
+        let status: String = sqlx::query(
+            "SELECT status FROM bridge_settlement_outbox WHERE idempotency_key = 'idem-hol-confirmed'",
+        )
+        .fetch_one(&pool)
+        .await?
+        .try_get("status")?;
+        if status == "settled" {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline_2,
+            "confirmed Job 2 was not auto-reconciled (status={status}); likely HoL-blocked or reconcile loop disconnected"
+        );
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+
+    let job1_state = sqlx::query(
+        r#"
+        SELECT status, (next_attempt_at > NOW() - INTERVAL '1 second') AS rescheduled
+        FROM bridge_settlement_outbox
+        WHERE idempotency_key = 'idem-hol-pending'
+        "#,
+    )
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(
+        job1_state.try_get::<String, _>("status")?,
+        "reconciliation_required"
+    );
+    assert!(
+        job1_state.try_get::<bool, _>("rescheduled")?,
+        "pending Job 1 must have next_attempt_at rescheduled with backoff"
+    );
+
+    let receipt_2_count: i64 = sqlx::query(
+        "SELECT COUNT(*) AS count FROM cross_chain_receipts WHERE work_id = $1 AND status = 'settled'",
+    )
+    .bind(work_2)
+    .fetch_one(&pool)
+    .await?
+    .try_get("count")?;
+    assert_eq!(receipt_2_count, 1);
+    assert_eq!(
+        rpc_state.send_calls.load(Ordering::SeqCst),
+        0,
+        "auto-reconciliation must never dispatch duplicate sendTransaction calls"
+    );
+
+    // 2. Once Job 1's signature confirms on-chain, it also auto-reconciles after backoff expires.
+    rpc_state
+        .confirmed_signatures
+        .write()
+        .await
+        .insert(sig_pending.to_owned());
+
+    let deadline_1 = Instant::now() + Duration::from_secs(5);
+    loop {
+        let status: String = sqlx::query(
+            "SELECT status FROM bridge_settlement_outbox WHERE idempotency_key = 'idem-hol-pending'",
+        )
+        .fetch_one(&pool)
+        .await?
+        .try_get("status")?;
+        if status == "settled" {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline_1,
+            "Job 1 did not auto-reconcile after signature confirmation (status={status})"
+        );
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+
+    let receipt_1_count: i64 = sqlx::query(
+        "SELECT COUNT(*) AS count FROM cross_chain_receipts WHERE work_id = $1 AND status = 'settled'",
+    )
+    .bind(work_1)
+    .fetch_one(&pool)
+    .await?
+    .try_get("count")?;
+    assert_eq!(receipt_1_count, 1);
+    assert_eq!(
+        rpc_state.send_calls.load(Ordering::SeqCst),
+        0,
+        "auto-reconciliation of Job 1 must finalize without incrementing sendTransaction"
+    );
+
+    let _ = shutdown_tx.send(true);
+    tokio::time::timeout(Duration::from_secs(3), worker_handle)
+        .await
+        .expect("isolated workers must shut down cleanly")?;
 
     pool.close().await;
     pg.stop().await?;
