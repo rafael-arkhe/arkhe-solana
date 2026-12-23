@@ -1,7 +1,7 @@
 use crate::error::BridgeRelayerError;
 use crate::service::UnifiedBridgeRelayerService;
 use crate::solana::SignatureReconciliationStatus;
-use crate::store::{BridgeProtocol, PgBridgeReplayStore};
+use crate::store::{BridgeProtocol, PgBridgeReplayStore, ReplayRowState};
 use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
 use base64::Engine as _;
 use circle_gateway::{deterministic_settlement_nonce, CctpBurnEvent};
@@ -605,6 +605,30 @@ impl PgBridgeOutboxWorker {
         Ok(())
     }
 
+    async fn requeue_or_dead_letter(
+        &self,
+        job: &OutboxJob,
+        err_msg: &str,
+    ) -> Result<OutboxStepOutcome, BridgeRelayerError> {
+        if job.attempt_count >= job.max_attempts {
+            self.mark_dead_letter(job, err_msg).await?;
+            Ok(OutboxStepOutcome::DeadLettered {
+                idempotency_key: job.idempotency_key.clone(),
+                protocol: job.protocol,
+                attempt_count: job.attempt_count,
+                error: err_msg.to_owned(),
+            })
+        } else {
+            self.requeue_with_backoff(job, err_msg).await?;
+            Ok(OutboxStepOutcome::Retried {
+                idempotency_key: job.idempotency_key.clone(),
+                protocol: job.protocol,
+                attempt_count: job.attempt_count,
+                error: err_msg.to_owned(),
+            })
+        }
+    }
+
     /// Recovers at most one stale `in_flight` outbox row for `protocol` whose lease
     /// (`COALESCE(claimed_at, updated_at) + config.in_flight_lease_ttl`) has expired.
     ///
@@ -613,9 +637,318 @@ impl PgBridgeOutboxWorker {
     /// or requeuing (`queued` with backoff / `dead_letter` if exhausted).
     pub async fn recover_stale_in_flight_one(
         &self,
-        _protocol: BridgeProtocol,
+        protocol: BridgeProtocol,
     ) -> Result<OutboxStepOutcome, BridgeRelayerError> {
-        Ok(OutboxStepOutcome::Empty)
+        let lease_secs = self.config.in_flight_lease_ttl.as_secs_f64();
+        let row = sqlx::query(
+            r#"
+            WITH stale_job AS (
+                SELECT idempotency_key, protocol
+                FROM bridge_settlement_outbox
+                WHERE protocol = $1
+                  AND status = 'in_flight'
+                  AND COALESCE(claimed_at, updated_at) < NOW() - make_interval(secs => $2)
+                ORDER BY COALESCE(claimed_at, updated_at) ASC
+                FOR UPDATE SKIP LOCKED
+                LIMIT 1
+            )
+            UPDATE bridge_settlement_outbox o
+            SET claimed_at = NOW(),
+                updated_at = NOW()
+            FROM stale_job
+            WHERE o.idempotency_key = stale_job.idempotency_key
+              AND o.protocol = stale_job.protocol
+            RETURNING
+                o.idempotency_key,
+                o.protocol,
+                o.work_id,
+                o.content_hash,
+                o.evidence_hash,
+                o.provenance_hash,
+                o.payload,
+                o.attempt_count,
+                o.max_attempts,
+                o.solana_tx_signature,
+                o.receipt_id
+            "#,
+        )
+        .bind(protocol.as_str())
+        .bind(lease_secs)
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(|e| BridgeRelayerError::Database(e.to_string()))?;
+
+        let Some(row) = row else {
+            return Ok(OutboxStepOutcome::Empty);
+        };
+
+        let proto_str: String = row
+            .try_get("protocol")
+            .map_err(|e| BridgeRelayerError::Database(e.to_string()))?;
+        let job = OutboxJob {
+            idempotency_key: row
+                .try_get("idempotency_key")
+                .map_err(|e| BridgeRelayerError::Database(e.to_string()))?,
+            protocol: BridgeProtocol::from_db_str(&proto_str)?,
+            work_id: row
+                .try_get("work_id")
+                .map_err(|e| BridgeRelayerError::Database(e.to_string()))?,
+            content_hash: row
+                .try_get("content_hash")
+                .map_err(|e| BridgeRelayerError::Database(e.to_string()))?,
+            evidence_hash: row
+                .try_get("evidence_hash")
+                .map_err(|e| BridgeRelayerError::Database(e.to_string()))?,
+            provenance_hash: row
+                .try_get("provenance_hash")
+                .map_err(|e| BridgeRelayerError::Database(e.to_string()))?,
+            payload: row
+                .try_get("payload")
+                .map_err(|e| BridgeRelayerError::Database(e.to_string()))?,
+            attempt_count: row
+                .try_get("attempt_count")
+                .map_err(|e| BridgeRelayerError::Database(e.to_string()))?,
+            max_attempts: row
+                .try_get("max_attempts")
+                .map_err(|e| BridgeRelayerError::Database(e.to_string()))?,
+        };
+        let stored_sig: Option<String> = row
+            .try_get::<Option<String>, _>("solana_tx_signature")
+            .map_err(|e| BridgeRelayerError::Database(e.to_string()))?
+            .filter(|s| !s.trim().is_empty());
+        let stored_receipt_id: Option<String> = row
+            .try_get::<Option<String>, _>("receipt_id")
+            .map_err(|e| BridgeRelayerError::Database(e.to_string()))?
+            .filter(|s| !s.trim().is_empty());
+
+        let replay_key = match stored_receipt_id {
+            Some(id) => id,
+            None => match extract_replay_key(&job) {
+                Ok(key) => key,
+                Err(err) => {
+                    let err_msg =
+                        format!("recovered stale in_flight outbox row with invalid payload: {err}");
+                    if let Some(sig) = stored_sig {
+                        self.mark_reconciliation_required(&job, None, Some(&sig), &err_msg)
+                            .await?;
+                        return Ok(OutboxStepOutcome::ReconciliationRequired {
+                            idempotency_key: job.idempotency_key,
+                            protocol: job.protocol,
+                            attempt_count: job.attempt_count,
+                            solana_tx_signature: Some(sig),
+                            error: err_msg,
+                        });
+                    }
+                    return self.requeue_or_dead_letter(&job, &err_msg).await;
+                }
+            },
+        };
+
+        let replay_state = self
+            .relayer
+            .store()
+            .inspect_replay_state(job.protocol, &replay_key)
+            .await?;
+
+        match replay_state {
+            ReplayRowState::Settled {
+                solana_tx_signature,
+            } => {
+                let spec: OutboxBridgeSpecPayload = serde_json::from_value(job.payload.clone())
+                    .map_err(|e| {
+                        BridgeRelayerError::InvalidConfig(format!("invalid outbox payload: {e}"))
+                    })?;
+                let default_currency = match job.protocol {
+                    BridgeProtocol::CircleCctp => "USDC",
+                    BridgeProtocol::WormholeNtt => "ARKHE",
+                };
+                let currency = if spec.currency.trim().is_empty() {
+                    default_currency
+                } else {
+                    spec.currency.trim()
+                };
+                self.record_cross_chain_receipt(
+                    &replay_key,
+                    &spec.work_id,
+                    job.protocol,
+                    spec.amount_minor_units,
+                    currency,
+                    &solana_tx_signature,
+                    spec.source_tx_hash.as_deref(),
+                )
+                .await?;
+                self.mark_settled(&job, &replay_key, &solana_tx_signature)
+                    .await?;
+                Ok(OutboxStepOutcome::Settled {
+                    idempotency_key: job.idempotency_key,
+                    protocol: job.protocol,
+                    receipt_id: replay_key,
+                    solana_tx_signature,
+                })
+            }
+            ReplayRowState::ReconciliationRequired {
+                solana_tx_signature,
+                last_error,
+            } => {
+                let sig = solana_tx_signature.or(stored_sig);
+                let err_msg = last_error.unwrap_or_else(|| {
+                    "recovered stale in_flight outbox row; replay row requires reconciliation"
+                        .into()
+                });
+                self.mark_reconciliation_required(
+                    &job,
+                    Some(&replay_key),
+                    sig.as_deref(),
+                    &err_msg,
+                )
+                .await?;
+                Ok(OutboxStepOutcome::ReconciliationRequired {
+                    idempotency_key: job.idempotency_key,
+                    protocol: job.protocol,
+                    attempt_count: job.attempt_count,
+                    solana_tx_signature: sig,
+                    error: err_msg,
+                })
+            }
+            ReplayRowState::InFlight {
+                solana_tx_signature: Some(sig),
+                ..
+            } => {
+                let err_msg = "recovered stale in_flight outbox row with recorded solana_tx_signature; reconciliation required".to_owned();
+                self.relayer
+                    .store()
+                    .mark_reconciliation_required_row(
+                        job.protocol,
+                        &replay_key,
+                        Some(&sig),
+                        &err_msg,
+                    )
+                    .await?;
+                self.mark_reconciliation_required(&job, Some(&replay_key), Some(&sig), &err_msg)
+                    .await?;
+                Ok(OutboxStepOutcome::ReconciliationRequired {
+                    idempotency_key: job.idempotency_key,
+                    protocol: job.protocol,
+                    attempt_count: job.attempt_count,
+                    solana_tx_signature: Some(sig),
+                    error: err_msg,
+                })
+            }
+            ReplayRowState::InFlight {
+                solana_tx_signature: None,
+                lease_expired,
+            } => {
+                if let Some(sig) = stored_sig {
+                    let err_msg = "recovered stale in_flight outbox row with recorded solana_tx_signature; reconciliation required".to_owned();
+                    self.relayer
+                        .store()
+                        .mark_reconciliation_required_row(
+                            job.protocol,
+                            &replay_key,
+                            Some(&sig),
+                            &err_msg,
+                        )
+                        .await?;
+                    self.mark_reconciliation_required(
+                        &job,
+                        Some(&replay_key),
+                        Some(&sig),
+                        &err_msg,
+                    )
+                    .await?;
+                    return Ok(OutboxStepOutcome::ReconciliationRequired {
+                        idempotency_key: job.idempotency_key,
+                        protocol: job.protocol,
+                        attempt_count: job.attempt_count,
+                        solana_tx_signature: Some(sig),
+                        error: err_msg,
+                    });
+                }
+                if !lease_expired {
+                    warn!(
+                        protocol = job.protocol.as_str(),
+                        idempotency_key = %job.idempotency_key,
+                        replay_key = %replay_key,
+                        "stale in_flight outbox row deferred fail-closed because replay lease is still active"
+                    );
+                    return Ok(OutboxStepOutcome::Empty);
+                }
+                let err_msg =
+                    "recovered stale in_flight outbox row after expired unsigned replay lease"
+                        .to_owned();
+                self.requeue_or_dead_letter(&job, &err_msg).await
+            }
+            ReplayRowState::Missing => {
+                if let Some(sig) = stored_sig {
+                    let err_msg = "recovered stale in_flight outbox row with recorded solana_tx_signature; reconciliation required".to_owned();
+                    self.relayer
+                        .store()
+                        .mark_reconciliation_required_row(
+                            job.protocol,
+                            &replay_key,
+                            Some(&sig),
+                            &err_msg,
+                        )
+                        .await?;
+                    self.mark_reconciliation_required(
+                        &job,
+                        Some(&replay_key),
+                        Some(&sig),
+                        &err_msg,
+                    )
+                    .await?;
+                    return Ok(OutboxStepOutcome::ReconciliationRequired {
+                        idempotency_key: job.idempotency_key,
+                        protocol: job.protocol,
+                        attempt_count: job.attempt_count,
+                        solana_tx_signature: Some(sig),
+                        error: err_msg,
+                    });
+                }
+                let err_msg =
+                    "recovered stale in_flight outbox row after lease expiration (pre-dispatch)"
+                        .to_owned();
+                self.requeue_or_dead_letter(&job, &err_msg).await
+            }
+            ReplayRowState::DeadLetter { last_error } => {
+                if let Some(sig) = stored_sig {
+                    let err_msg = "recovered stale in_flight outbox row with recorded solana_tx_signature; reconciliation required".to_owned();
+                    self.relayer
+                        .store()
+                        .mark_reconciliation_required_row(
+                            job.protocol,
+                            &replay_key,
+                            Some(&sig),
+                            &err_msg,
+                        )
+                        .await?;
+                    self.mark_reconciliation_required(
+                        &job,
+                        Some(&replay_key),
+                        Some(&sig),
+                        &err_msg,
+                    )
+                    .await?;
+                    return Ok(OutboxStepOutcome::ReconciliationRequired {
+                        idempotency_key: job.idempotency_key,
+                        protocol: job.protocol,
+                        attempt_count: job.attempt_count,
+                        solana_tx_signature: Some(sig),
+                        error: err_msg,
+                    });
+                }
+                let err_msg = last_error.unwrap_or_else(|| {
+                    "recovered stale in_flight outbox row; replay ledger already dead_letter".into()
+                });
+                self.mark_dead_letter(&job, &err_msg).await?;
+                Ok(OutboxStepOutcome::DeadLettered {
+                    idempotency_key: job.idempotency_key,
+                    protocol: job.protocol,
+                    attempt_count: job.attempt_count,
+                    error: err_msg,
+                })
+            }
+        }
     }
 
     /// Reconciles one eligible `reconciliation_required` outbox job via Solana JSON-RPC
@@ -965,7 +1298,7 @@ impl PgBridgeOutboxWorker {
             let run_reconcile = !did_work || processed_since_reconcile >= reconcile_cadence;
             if !should_sleep && run_reconcile && !*shutdown.borrow() {
                 processed_since_reconcile = 0;
-                match self.reconcile_one(protocol).await {
+                match self.recover_stale_in_flight_one(protocol).await {
                     Ok(OutboxStepOutcome::Empty) => {}
                     Ok(outcome) => {
                         self.log_step_outcome(protocol, &outcome, true);
@@ -975,9 +1308,26 @@ impl PgBridgeOutboxWorker {
                         error!(
                             protocol = protocol.as_str(),
                             error = %err,
-                            "outbox reconciliation cycle failed"
+                            "outbox stale in-flight recovery cycle failed"
                         );
                         should_sleep = true;
+                    }
+                }
+                if !should_sleep && !*shutdown.borrow() {
+                    match self.reconcile_one(protocol).await {
+                        Ok(OutboxStepOutcome::Empty) => {}
+                        Ok(outcome) => {
+                            self.log_step_outcome(protocol, &outcome, true);
+                            did_work = true;
+                        }
+                        Err(err) => {
+                            error!(
+                                protocol = protocol.as_str(),
+                                error = %err,
+                                "outbox reconciliation cycle failed"
+                            );
+                            should_sleep = true;
+                        }
                     }
                 }
             }
@@ -1014,87 +1364,49 @@ impl PgBridgeOutboxWorker {
             if *shutdown.borrow() {
                 break;
             }
-            match self.reconcile_one(protocol).await {
-                Ok(OutboxStepOutcome::Empty) => {
-                    tokio::select! {
-                        _ = tokio::time::sleep(self.config.reconcile_poll_interval) => {}
-                        _ = shutdown.changed() => {
-                            if *shutdown.borrow() {
-                                break;
-                            }
-                        }
-                    }
-                }
-                Ok(OutboxStepOutcome::Settled {
-                    idempotency_key,
-                    receipt_id,
-                    solana_tx_signature,
-                    ..
-                }) => {
-                    info!(
-                        protocol = protocol.as_str(),
-                        idempotency_key = %idempotency_key,
-                        receipt_id = %receipt_id,
-                        solana_tx_signature = %solana_tx_signature,
-                        "reconciled and settled cross-chain outbox job"
-                    );
-                }
-                Ok(OutboxStepOutcome::Retried {
-                    idempotency_key,
-                    attempt_count,
-                    error,
-                    ..
-                }) => {
-                    warn!(
-                        protocol = protocol.as_str(),
-                        idempotency_key = %idempotency_key,
-                        attempt_count,
-                        error = %error,
-                        "requeued cross-chain outbox job after reconciled on-chain failure"
-                    );
-                }
-                Ok(OutboxStepOutcome::DeadLettered {
-                    idempotency_key,
-                    attempt_count,
-                    error,
-                    ..
-                }) => {
-                    error!(
-                        protocol = protocol.as_str(),
-                        idempotency_key = %idempotency_key,
-                        attempt_count,
-                        error = %error,
-                        "moved reconciled cross-chain outbox job to dead_letter"
-                    );
-                }
-                Ok(OutboxStepOutcome::ReconciliationRequired {
-                    idempotency_key,
-                    attempt_count,
-                    solana_tx_signature,
-                    error,
-                    ..
-                }) => {
-                    warn!(
-                        protocol = protocol.as_str(),
-                        idempotency_key = %idempotency_key,
-                        attempt_count,
-                        solana_tx_signature = ?solana_tx_signature,
-                        error = %error,
-                        "cross-chain outbox job still pending on-chain reconciliation; backed off"
-                    );
+            let mut did_work = false;
+            let mut should_sleep = false;
+
+            match self.recover_stale_in_flight_one(protocol).await {
+                Ok(OutboxStepOutcome::Empty) => {}
+                Ok(outcome) => {
+                    self.log_step_outcome(protocol, &outcome, true);
+                    did_work = true;
                 }
                 Err(err) => {
                     error!(
                         protocol = protocol.as_str(),
                         error = %err,
-                        "outbox reconciliation polling cycle failed"
+                        "outbox stale in-flight recovery polling cycle failed"
                     );
-                    tokio::select! {
-                        _ = tokio::time::sleep(self.config.reconcile_poll_interval) => {}
-                        _ = shutdown.changed() => {
-                            if *shutdown.borrow() {
-                                break;
-                            }
+                    should_sleep = true;
+                }
+            }
+
+            if !should_sleep && !*shutdown.borrow() {
+                match self.reconcile_one(protocol).await {
+                    Ok(OutboxStepOutcome::Empty) => {}
+                    Ok(outcome) => {
+                        self.log_step_outcome(protocol, &outcome, true);
+                        did_work = true;
+                    }
+                    Err(err) => {
+                        error!(
+                            protocol = protocol.as_str(),
+                            error = %err,
+                            "outbox reconciliation polling cycle failed"
+                        );
+                        should_sleep = true;
+                    }
+                }
+            }
+
+            if should_sleep || !did_work {
+                tokio::select! {
+                    _ = tokio::time::sleep(self.config.reconcile_poll_interval) => {}
+                    _ = shutdown.changed() => {
+                        if *shutdown.borrow() {
+                            break;
                         }
                     }
                 }

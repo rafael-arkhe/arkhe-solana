@@ -454,10 +454,82 @@ impl PgBridgeReplayStore {
     /// Inspects the authoritative replay ledger state for `(protocol, deterministic_nonce)`.
     pub async fn inspect_replay_state(
         &self,
-        _protocol: BridgeProtocol,
-        _deterministic_nonce: &str,
+        protocol: BridgeProtocol,
+        deterministic_nonce: &str,
     ) -> Result<ReplayRowState, BridgeRelayerError> {
-        Ok(ReplayRowState::Missing)
+        let lease_micros = i64::try_from(self.in_flight_lease_ttl.as_micros()).map_err(|_| {
+            BridgeRelayerError::InvalidConfig(
+                "in_flight_lease_ttl exceeds PostgreSQL interval range".into(),
+            )
+        })?;
+        let lease_ttl = PgInterval {
+            months: 0,
+            days: 0,
+            microseconds: lease_micros,
+        };
+
+        let row = sqlx::query(
+            r#"
+            SELECT status,
+                   solana_tx_signature,
+                   last_error,
+                   (updated_at < NOW() - $3) AS lease_expired
+            FROM bridge_settlement_replay
+            WHERE protocol = $1
+              AND deterministic_nonce = $2
+            "#,
+        )
+        .bind(protocol.as_str())
+        .bind(deterministic_nonce)
+        .bind(lease_ttl)
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(|e| BridgeRelayerError::Database(e.to_string()))?;
+
+        let Some(row) = row else {
+            return Ok(ReplayRowState::Missing);
+        };
+
+        let status: String = row
+            .try_get("status")
+            .map_err(|e| BridgeRelayerError::Database(e.to_string()))?;
+        let solana_tx_signature: Option<String> = row
+            .try_get::<Option<String>, _>("solana_tx_signature")
+            .map_err(|e| BridgeRelayerError::Database(e.to_string()))?
+            .filter(|s| !s.trim().is_empty());
+        let last_error: Option<String> = row
+            .try_get("last_error")
+            .map_err(|e| BridgeRelayerError::Database(e.to_string()))?;
+        let lease_expired: bool = row
+            .try_get("lease_expired")
+            .map_err(|e| BridgeRelayerError::Database(e.to_string()))?;
+
+        match status.as_str() {
+            "settled" => match solana_tx_signature {
+                Some(sig) => Ok(ReplayRowState::Settled {
+                    solana_tx_signature: sig,
+                }),
+                None => Ok(ReplayRowState::ReconciliationRequired {
+                    solana_tx_signature: None,
+                    last_error: Some(
+                        "settled replay row missing solana_tx_signature; manual reconciliation required"
+                            .into(),
+                    ),
+                }),
+            },
+            "reconciliation_required" => Ok(ReplayRowState::ReconciliationRequired {
+                solana_tx_signature,
+                last_error,
+            }),
+            "in_flight" => Ok(ReplayRowState::InFlight {
+                solana_tx_signature,
+                lease_expired,
+            }),
+            "dead_letter" => Ok(ReplayRowState::DeadLetter { last_error }),
+            other => Err(BridgeRelayerError::Database(format!(
+                "unknown bridge_settlement_replay status '{other}'"
+            ))),
+        }
     }
 
     /// Finalizes a `reconciliation_required` row as `settled` once `getSignatureStatuses`
