@@ -120,9 +120,9 @@ pre-commit validate-config
 pre-commit run ruff-check --files <caminho.py>
 ```
 
-### Python e TypeScript/Node (`ptbr-guard`, `pt-br-localization` e `js-ts-lint`)
+### Python e TypeScript/Node (`ptbr-guard`, `pt-br-localization`, `js-ts-lint` e `frontend-build`)
 
-Workflows de CI: job `ptbr-guard` em `.github/workflows/ptbr-governance.yml` (fixado em `ptbr-guard-v1.3.0`) e jobs `pt-br-localization` e `js-ts-lint` em `.github/workflows/ci.yml`. Os hooks locais `prettier-check`, `frontend-biome`, `frontend-typecheck` e `preflight-verifier-lint` em `.pre-commit-config.yaml` executam as mesmas verificações JS/TS por caminho.
+Workflows de CI: job `ptbr-guard` em `.github/workflows/ptbr-governance.yml` (fixado em `ptbr-guard-v1.3.0`), jobs `pt-br-localization`, `js-ts-lint` e `frontend-build` em `.github/workflows/ci.yml`, e jobs `root-biome`, `frontend-biome` e `preflight-verifier-lint` em `.github/workflows/js-lint.yml`. Os hooks locais `root-biome`, `frontend-biome`, `frontend-typecheck` e `preflight-verifier-lint` em `.pre-commit-config.yaml` executam as mesmas verificações JS/TS (`Biome` e `typecheck` TypeScript) por caminho.
 
 ```bash
 python3 scripts/check_pt_br_locale.py
@@ -133,37 +133,38 @@ python3 tools/scripts/check_single_workspace.py --repo-root .
 python3 tools/scripts/check_zero_byte_files.py
 node scripts/check-pt-br-localization.mjs
 
-# Formatação Prettier na raiz (tests/, frontend/, bridge/, sdk/)
+# Lint e formatação Biome na raiz (tests/, frontend/, bridge/, sdk/)
 NODE_AUTH_TOKEN="" yarn install --frozen-lockfile
 npm run lint
+npm run format:check
 # Para formatar automaticamente arquivos com drift:
 npm run lint:fix
 
-# Lint do frontend (Biome)
-NODE_AUTH_TOKEN="" npm --prefix frontend ci && npm --prefix frontend run lint
-
-# Typecheck do frontend (TypeScript)
+# Lint (Biome) e verificação de tipos (TypeScript) do frontend
+NODE_AUTH_TOKEN="" npm --prefix frontend ci
+npm --prefix frontend run lint
 npm --prefix frontend run typecheck
 
 # Lint do arkhe-preflight-verifier (canonical-ref.mjs --check)
 cd arkhe-preflight-verifier && npm ci && npm run lint
 ```
 
-### Frontend e Formatação JS/TS (`anchor_verify`)
+### Frontend e Verificação Anchor (`frontend-build` e `anchor_verify`)
 
-Workflow de CI: job `anchor_verify` em `.github/workflows/ci.yml`. Executa o linter `Biome` e os testes unitários em `frontend/`, além de verificar com `prettier --check` estritamente os arquivos `.js` e `.ts` alterados no pull request.
+Workflows de CI: jobs `frontend-build` e `anchor_verify` em `.github/workflows/ci.yml` e job `frontend-biome` em `.github/workflows/js-lint.yml`. Executam o linter/formatador `Biome`, a verificação de tipos TypeScript (`npm --prefix frontend run typecheck`), o build e os testes unitários em `frontend/`.
 
 ```bash
 cd frontend
 npm ci
 npm run lint
 npm run typecheck
+npm run build
 npm test -- --run
 ```
 
-Para executar localmente a verificação de formatação Prettier com escopo de diff (equivalente ao gate de pull request):
+Para executar diretamente a partir da raiz do repositório (paridade com `.pre-commit-config.yaml`):
 
 ```bash
-git diff -z --name-only --diff-filter=ACMR origin/main...HEAD -- '*.js' '*.ts' \
-  | xargs -0 -r npx --yes prettier@3.5.3 --check
+npm --prefix frontend run lint
+npm --prefix frontend run typecheck
 ```
