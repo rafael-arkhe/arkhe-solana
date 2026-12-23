@@ -100,7 +100,7 @@ pre-commit run ruff-check --files <caminho.py>
 
 ### Python e TypeScript/Node (`ptbr-guard`, `pt-br-localization` e `js-ts-lint`)
 
-Workflows de CI: job `ptbr-guard` em `.github/workflows/ptbr-governance.yml` (fixado em `ptbr-guard-v1.3.0`) e jobs `pt-br-localization` e `js-ts-lint` em `.github/workflows/ci.yml`. Os hooks locais `prettier-check`, `frontend-oxlint` e `preflight-verifier-lint` em `.pre-commit-config.yaml` executam as mesmas verificações JS/TS por caminho.
+Workflows de CI: job `ptbr-guard` em `.github/workflows/ptbr-governance.yml` (fixado em `ptbr-guard-v1.3.0`) e jobs `pt-br-localization` e `js-ts-lint` em `.github/workflows/ci.yml`. Os hooks locais `prettier-check`, `frontend-biome`, `frontend-typecheck` e `preflight-verifier-lint` em `.pre-commit-config.yaml` executam as mesmas verificações JS/TS por caminho.
 
 ```bash
 python3 scripts/check_pt_br_locale.py
@@ -117,8 +117,11 @@ npm run lint
 # Para formatar automaticamente arquivos com drift:
 npm run lint:fix
 
-# Lint do frontend (oxlint)
-cd frontend && NODE_AUTH_TOKEN="" npm ci && npm run lint
+# Lint do frontend (Biome)
+NODE_AUTH_TOKEN="" npm --prefix frontend ci && npm --prefix frontend run lint
+
+# Typecheck do frontend (TypeScript)
+npm --prefix frontend run typecheck
 
 # Lint do arkhe-preflight-verifier (canonical-ref.mjs --check)
 cd arkhe-preflight-verifier && npm ci && npm run lint
@@ -126,12 +129,13 @@ cd arkhe-preflight-verifier && npm ci && npm run lint
 
 ### Frontend e Formatação JS/TS (`anchor_verify`)
 
-Workflow de CI: job `anchor_verify` em `.github/workflows/ci.yml`. Executa o linter `oxlint` e os testes unitários em `frontend/`, além de verificar com `prettier --check` estritamente os arquivos `.js` e `.ts` alterados no pull request.
+Workflow de CI: job `anchor_verify` em `.github/workflows/ci.yml`. Executa o linter `Biome` e os testes unitários em `frontend/`, além de verificar com `prettier --check` estritamente os arquivos `.js` e `.ts` alterados no pull request.
 
 ```bash
 cd frontend
 npm ci
 npm run lint
+npm run typecheck
 npm test -- --run
 ```
 
