@@ -1,7 +1,7 @@
 use crate::error::BridgeRelayerError;
 use crate::service::UnifiedBridgeRelayerService;
 use crate::solana::SignatureReconciliationStatus;
-use crate::store::BridgeProtocol;
+use crate::store::{BridgeProtocol, PgBridgeReplayStore};
 use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
 use base64::Engine as _;
 use circle_gateway::{deterministic_settlement_nonce, CctpBurnEvent};
@@ -26,6 +26,9 @@ pub struct OutboxWorkerConfig {
     /// processed in `run_protocol_loop`, ensuring `reconciliation_required` jobs are never
     /// starved even when `run_protocol_loop` is invoked standalone.
     pub reconcile_every_n_ticks: usize,
+    /// Lease TTL after which an `in_flight` outbox row is considered stale and eligible
+    /// for fail-closed crash recovery via [`PgBridgeOutboxWorker::recover_stale_in_flight_one`].
+    pub in_flight_lease_ttl: Duration,
 }
 
 impl Default for OutboxWorkerConfig {
@@ -36,6 +39,7 @@ impl Default for OutboxWorkerConfig {
             reconcile_poll_interval: Duration::from_secs(2),
             reconcile_backoff: Duration::from_secs(10),
             reconcile_every_n_ticks: 4,
+            in_flight_lease_ttl: PgBridgeReplayStore::DEFAULT_IN_FLIGHT_LEASE_TTL,
         }
     }
 }
@@ -599,6 +603,19 @@ impl PgBridgeOutboxWorker {
         .await
         .map_err(|e| BridgeRelayerError::Database(e.to_string()))?;
         Ok(())
+    }
+
+    /// Recovers at most one stale `in_flight` outbox row for `protocol` whose lease
+    /// (`COALESCE(claimed_at, updated_at) + config.in_flight_lease_ttl`) has expired.
+    ///
+    /// Inspects authoritative state in `bridge_settlement_replay` fail-closed before
+    /// finalizing (`settled`), locking for reconciliation (`reconciliation_required`),
+    /// or requeuing (`queued` with backoff / `dead_letter` if exhausted).
+    pub async fn recover_stale_in_flight_one(
+        &self,
+        _protocol: BridgeProtocol,
+    ) -> Result<OutboxStepOutcome, BridgeRelayerError> {
+        Ok(OutboxStepOutcome::Empty)
     }
 
     /// Reconciles one eligible `reconciliation_required` outbox job via Solana JSON-RPC

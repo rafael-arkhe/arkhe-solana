@@ -21,5 +21,7 @@ pub use solana::{
     SolanaSubmitterConfig, SolanaTxSubmitter, SubmittedSolanaTx, COMPUTE_BUDGET_PROGRAM_ID,
     SOLANA_TX_PACKET_LIMIT_BYTES,
 };
-pub use store::{BridgeProtocol, DeadLetterEntry, PgBridgeReplayStore, ReconciliationReceipt};
+pub use store::{
+    BridgeProtocol, DeadLetterEntry, PgBridgeReplayStore, ReconciliationReceipt, ReplayRowState,
+};
 pub use wormhole_ntt::{build_bridge_http_client, BridgeHttpConfig};

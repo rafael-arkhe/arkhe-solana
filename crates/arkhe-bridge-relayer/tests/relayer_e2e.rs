@@ -2148,6 +2148,7 @@ async fn isolated_workers_auto_reconcile_post_dispatch_timeout_and_skip_pending_
             reconcile_poll_interval: Duration::from_millis(20),
             reconcile_backoff: Duration::from_millis(150),
             reconcile_every_n_ticks: 4,
+            ..OutboxWorkerConfig::default()
         },
     );
 
@@ -2453,6 +2454,7 @@ async fn isolated_workers_auto_reconcile_preexisting_rows_skip_pending_hol_and_r
             reconcile_poll_interval: Duration::from_millis(20),
             reconcile_backoff: Duration::from_millis(350),
             reconcile_every_n_ticks: 2,
+            ..OutboxWorkerConfig::default()
         },
     );
 

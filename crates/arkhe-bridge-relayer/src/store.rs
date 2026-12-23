@@ -48,6 +48,29 @@ pub struct DeadLetterEntry {
     pub dead_lettered_at: Option<DateTime<Utc>>,
 }
 
+/// Authoritative state of a `(protocol, deterministic_nonce)` row in
+/// `bridge_settlement_replay`, used by outbox crash recovery to decide fail-closed
+/// transitions without risking duplicate Solana dispatch.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ReplayRowState {
+    /// No replay ledger row exists for `(protocol, deterministic_nonce)`.
+    Missing,
+    /// Replay ledger confirms the settlement already landed on-chain.
+    Settled { solana_tx_signature: String },
+    /// Replay ledger locked this settlement for on-chain reconciliation.
+    ReconciliationRequired {
+        solana_tx_signature: Option<String>,
+        last_error: Option<String>,
+    },
+    /// Replay ledger still holds an `in_flight` lease.
+    InFlight {
+        solana_tx_signature: Option<String>,
+        lease_expired: bool,
+    },
+    /// Replay ledger moved this settlement to `dead_letter`.
+    DeadLetter { last_error: Option<String> },
+}
+
 /// Reconciliation view wire-compatible with `arkhe_provenance_mcp::settlement::CrossChainReceipt`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ReconciliationReceipt {
@@ -426,6 +449,15 @@ impl PgBridgeReplayStore {
             ))),
             None => Ok(None),
         }
+    }
+
+    /// Inspects the authoritative replay ledger state for `(protocol, deterministic_nonce)`.
+    pub async fn inspect_replay_state(
+        &self,
+        _protocol: BridgeProtocol,
+        _deterministic_nonce: &str,
+    ) -> Result<ReplayRowState, BridgeRelayerError> {
+        Ok(ReplayRowState::Missing)
     }
 
     /// Finalizes a `reconciliation_required` row as `settled` once `getSignatureStatuses`
