@@ -399,8 +399,27 @@ struct JwtClaims {
 
 /// Default minimum interval between outbound remote JWKS refreshes.
 pub const DEFAULT_JWKS_REFRESH_COOLDOWN: Duration = Duration::from_secs(30);
+/// Maximum allowed byte size for remote JWKS HTTP responses (512 KiB).
+pub const MAX_JWKS_RESPONSE_BYTES: usize = 512 * 1024;
+/// TCP/TLS connect timeout for remote JWKS fetches.
+pub const JWKS_CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
+/// End-to-end request timeout for remote JWKS fetches.
+pub const JWKS_REQUEST_TIMEOUT: Duration = Duration::from_secs(15);
 /// Upper bound for negatively cached unknown `kid` entries in remote JWKS mode.
 const MAX_NEGATIVE_KID_CACHE_ENTRIES: usize = 1024;
+
+/// Validates a remote JWKS endpoint URL before issuing any outbound HTTP request.
+pub fn validate_jwks_url(raw_url: &str) -> Result<reqwest::Url, AuthConfigError> {
+    let trimmed = raw_url.trim();
+    if trimmed.is_empty() {
+        return Err(AuthConfigError::InvalidKey(
+            "ARKHE_JWT_JWKS_URL must not be empty".into(),
+        ));
+    }
+    reqwest::Url::parse(trimmed).map_err(|e| {
+        AuthConfigError::InvalidKey(format!("invalid ARKHE_JWT_JWKS_URL '{trimmed}': {e}"))
+    })
+}
 
 #[derive(Clone, Copy)]
 enum KeyFamily {

@@ -778,22 +778,51 @@ async fn start_mock_jwks_server(
     let jwks_state = Arc::new(tokio::sync::RwLock::new(initial_jwks));
     let hits_clone = Arc::clone(&hits);
     let jwks_clone = Arc::clone(&jwks_state);
+    let oversized_jwks_clone = Arc::clone(&jwks_state);
 
-    let app = Router::new().route(
-        "/.well-known/jwks.json",
-        get(move || {
-            let hits = Arc::clone(&hits_clone);
-            let jwks_state = Arc::clone(&jwks_clone);
-            async move {
-                hits.fetch_add(1, Ordering::SeqCst);
-                if !delay.is_zero() {
-                    tokio::time::sleep(delay).await;
+    let app = Router::new()
+        .route(
+            "/.well-known/jwks.json",
+            get(move || {
+                let hits = Arc::clone(&hits_clone);
+                let jwks_state = Arc::clone(&jwks_clone);
+                async move {
+                    hits.fetch_add(1, Ordering::SeqCst);
+                    if !delay.is_zero() {
+                        tokio::time::sleep(delay).await;
+                    }
+                    let doc = jwks_state.read().await.clone();
+                    (StatusCode::OK, Json(doc))
                 }
-                let doc = jwks_state.read().await.clone();
-                (StatusCode::OK, Json(doc))
-            }
-        }),
-    );
+            }),
+        )
+        .route(
+            "/.well-known/jwks-redirect",
+            get(|| async {
+                (
+                    StatusCode::FOUND,
+                    [(axum::http::header::LOCATION, "/.well-known/jwks.json")],
+                )
+            }),
+        )
+        .route(
+            "/.well-known/jwks-oversized.json",
+            get(move || {
+                let jwks_state = Arc::clone(&oversized_jwks_clone);
+                async move {
+                    let mut doc = jwks_state.read().await.clone();
+                    if let Some(obj) = doc.as_object_mut() {
+                        obj.insert(
+                            "padding".into(),
+                            Value::String(
+                                "a".repeat(arkhe_provenance_mcp::MAX_JWKS_RESPONSE_BYTES + 1024),
+                            ),
+                        );
+                    }
+                    (StatusCode::OK, Json(doc))
+                }
+            }),
+        );
 
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
@@ -836,7 +865,7 @@ async fn mcp_remote_jwks_coalesces_concurrent_unknown_kid_and_rotation_refreshes
         JwtAuthenticator::from_config_async(JwtAuthConfig {
             issuer: TEST_ISSUER.into(),
             audience: TEST_AUDIENCE.into(),
-            key_source: JwtKeySource::JwksUrl(jwks_url),
+            key_source: JwtKeySource::JwksUrl(jwks_url.clone()),
             leeway_secs: 0,
         })
         .await?
@@ -1032,6 +1061,66 @@ async fn mcp_remote_jwks_coalesces_concurrent_unknown_kid_and_rotation_refreshes
     assert_eq!(
         mismatch_refreshes, 0,
         "algorithm-family mismatch must not trigger any JWKS refresh, got {mismatch_refreshes}"
+    );
+
+    // Scenario 5: Fail-closed hardening for remote JWKS URL validation, 302 redirects, and > 512 KiB bodies.
+    for rejected_url in [
+        "http://jwks.example.com/.well-known/jwks.json",
+        "http://169.254.169.254/latest/meta-data/",
+        "https://169.254.169.254/latest/meta-data/",
+        "https://[fe80::1]/.well-known/jwks.json",
+        "https://metadata.google.internal/computeMetadata/v1/",
+        "https://user:pass@jwks.example.com/.well-known/jwks.json",
+    ] {
+        assert!(
+            arkhe_provenance_mcp::validate_jwks_url(rejected_url).is_err(),
+            "validate_jwks_url must reject unsafe URL: {rejected_url}"
+        );
+        let cfg_err = JwtAuthenticator::from_config_async(JwtAuthConfig {
+            issuer: TEST_ISSUER.into(),
+            audience: TEST_AUDIENCE.into(),
+            key_source: JwtKeySource::JwksUrl(rejected_url.into()),
+            leeway_secs: 0,
+        })
+        .await;
+        assert!(
+            cfg_err.is_err(),
+            "from_config_async must fail closed for unsafe JWKS URL: {rejected_url}"
+        );
+    }
+
+    let jwks_origin = jwks_url
+        .trim_end_matches("/.well-known/jwks.json")
+        .to_owned();
+    let hits_before_redirect = jwks_hits.load(Ordering::SeqCst);
+    let redirect_res = JwtAuthenticator::from_config_async(JwtAuthConfig {
+        issuer: TEST_ISSUER.into(),
+        audience: TEST_AUDIENCE.into(),
+        key_source: JwtKeySource::JwksUrl(format!("{jwks_origin}/.well-known/jwks-redirect")),
+        leeway_secs: 0,
+    })
+    .await;
+    assert!(
+        redirect_res.is_err(),
+        "remote JWKS fetch must fail closed on HTTP 302 redirect"
+    );
+    assert_eq!(
+        jwks_hits.load(Ordering::SeqCst),
+        hits_before_redirect,
+        "remote JWKS client must not follow HTTP 302 redirects to target endpoint"
+    );
+
+    let oversized_res = JwtAuthenticator::from_config_async(JwtAuthConfig {
+        issuer: TEST_ISSUER.into(),
+        audience: TEST_AUDIENCE.into(),
+        key_source: JwtKeySource::JwksUrl(format!("{jwks_origin}/.well-known/jwks-oversized.json")),
+        leeway_secs: 0,
+    })
+    .await;
+    assert!(
+        oversized_res.is_err(),
+        "remote JWKS fetch must fail closed when response exceeds {} bytes",
+        arkhe_provenance_mcp::MAX_JWKS_RESPONSE_BYTES
     );
 
     cancel.cancel();

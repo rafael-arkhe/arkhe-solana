@@ -11,9 +11,10 @@ pub mod tools;
 
 pub use auth::{
     extract_authenticated_tenant, jwt_auth_middleware, require_gateway_assertion,
-    resolve_verified_tenant_id, validate_bind_addr, AuthConfigError, AuthError, AuthSource,
-    AuthenticatedTenant, GatewayAssertionClaims, GatewayAssertionVerifier, JwtAuthConfig,
-    JwtAuthenticator, JwtKeySource, GATEWAY_ASSERTION_HEADER, SCOPE_RUNTIME_EVIDENCE_READ,
+    resolve_verified_tenant_id, validate_bind_addr, validate_jwks_url, AuthConfigError, AuthError,
+    AuthSource, AuthenticatedTenant, GatewayAssertionClaims, GatewayAssertionVerifier,
+    JwtAuthConfig, JwtAuthenticator, JwtKeySource, GATEWAY_ASSERTION_HEADER, JWKS_CONNECT_TIMEOUT,
+    JWKS_REQUEST_TIMEOUT, MAX_JWKS_RESPONSE_BYTES, SCOPE_RUNTIME_EVIDENCE_READ,
 };
 pub use server::{
     build_router, prepare_listener_mtls, serve_router_with_mtls, ArkheMcp, ArkheMcpConfig,
