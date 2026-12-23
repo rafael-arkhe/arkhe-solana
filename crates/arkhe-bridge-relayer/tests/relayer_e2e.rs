@@ -2087,6 +2087,332 @@ async fn outbox_timeout_after_dispatch_enters_reconciliation_required_and_blocks
 async fn isolated_workers_auto_reconcile_post_dispatch_timeout_and_skip_pending_hol(
 ) -> anyhow::Result<()> {
     use arkhe_bridge_relayer::{OutboxWorkerConfig, PgBridgeOutboxWorker};
+    use tokio::sync::watch;
+
+    let (pg, pool) = temporary_postgres().await?;
+    sqlx::raw_sql(include_str!(
+        "../../../database/migrations/005_durable_bridge_settlement.sql"
+    ))
+    .execute(&pool)
+    .await?;
+    sqlx::raw_sql(include_str!(
+        "../../../database/migrations/010_bridge_settlement_outbox.sql"
+    ))
+    .execute(&pool)
+    .await?;
+
+    // Drop confirmation on the first 3 sends (2 CCTP + 1 Wormhole NTT) so they all enter
+    // `reconciliation_required`. The 4th send (a fresh queued CCTP job) confirms immediately.
+    let (rpc_url, rpc_state) = start_mock_solana_validator(3).await;
+
+    let (guardian_keys, guardian_set) = deterministic_guardian_set(7, 0x66, 4);
+    let guardians = Arc::new(StaticGuardianSetProvider::new([guardian_set]));
+    let store = Arc::new(PgBridgeReplayStore::new(pool.clone()));
+
+    let submitter = Arc::new(
+        SolanaTxSubmitter::new(
+            SolanaSubmitterConfig {
+                rpc_url,
+                commitment: "confirmed".into(),
+                compute_unit_limit: 250_000,
+                min_priority_fee_microlamports: 5_000,
+                max_priority_fee_microlamports: 200_000,
+                priority_fee_escalation_step: 20_000,
+                max_submit_attempts: 1,
+                confirmation_poll_interval: Duration::from_millis(15),
+                confirmation_timeout_per_attempt: Duration::from_millis(50),
+                request_timeout: Duration::from_secs(5),
+                skip_preflight: false,
+            },
+            [77u8; 32],
+        )
+        .unwrap(),
+    );
+
+    let service = UnifiedBridgeRelayerService::new(
+        submitter,
+        store,
+        Arc::new(ReadyAttestations),
+        cctp_config(),
+        guardians,
+        ntt_config(),
+        trusted_emitters(),
+        3,
+    )?;
+    let worker = PgBridgeOutboxWorker::new(
+        pool.clone(),
+        service,
+        OutboxWorkerConfig {
+            poll_interval: Duration::from_millis(20),
+            retry_backoff: Duration::from_millis(20),
+            reconcile_poll_interval: Duration::from_millis(20),
+            reconcile_backoff: Duration::from_millis(150),
+            reconcile_every_n_ticks: 4,
+        },
+    );
+
+    let prov = "b".repeat(64);
+
+    // Enqueue CCTP Job A (will remain pending at head of reconciliation queue),
+    // CCTP Job B (will confirm behind Job A), and Wormhole NTT Job C (will confirm).
+    let cctp_a_payload = json!({
+        "work_id": "arkhe:work:auto-reconcile-cctp-a",
+        "amount_minor_units": 1_100_000u64,
+        "currency": "USDC",
+        "source_chain_id": CctpDomain::Ethereum.id(),
+        "destination_chain_id": CctpDomain::Solana.id(),
+        "recipient": SolanaPubkey([9u8; 32]).to_base58(),
+        "source_tx_hash": format!("0x{}", "a".repeat(64)),
+        "bridge_nonce": 801u64,
+        "message_hash": format!("0x{}", "1".repeat(64)),
+        "message_bytes_hex": "0x01020304",
+        "provenance_hash": prov,
+    });
+    let cctp_b_payload = json!({
+        "work_id": "arkhe:work:auto-reconcile-cctp-b",
+        "amount_minor_units": 1_200_000u64,
+        "currency": "USDC",
+        "source_chain_id": CctpDomain::Ethereum.id(),
+        "destination_chain_id": CctpDomain::Solana.id(),
+        "recipient": SolanaPubkey([9u8; 32]).to_base58(),
+        "source_tx_hash": format!("0x{}", "b".repeat(64)),
+        "bridge_nonce": 802u64,
+        "message_hash": format!("0x{}", "2".repeat(64)),
+        "message_bytes_hex": "0x05060708",
+        "provenance_hash": prov,
+    });
+    let (raw_vaa, ntt_payload_obj) =
+        build_signed_vaa(7, &guardian_keys, 3, 803, "arkhe:work:auto-reconcile-ntt-c");
+    let ntt_c_payload = json!({
+        "work_id": ntt_payload_obj.work_id,
+        "amount_minor_units": ntt_payload_obj.amount_minor_units,
+        "currency": "ARKHE",
+        "source_chain_id": u32::from(WormholeChainId::Ethereum.id()),
+        "destination_chain_id": u32::from(WormholeChainId::Solana.id()),
+        "recipient": ntt_payload_obj.recipient,
+        "raw_vaa_base64": BASE64_STANDARD.encode(&raw_vaa),
+        "provenance_hash": ntt_payload_obj.provenance_hash,
+    });
+
+    sqlx::query(
+        r#"
+        INSERT INTO bridge_settlement_outbox (
+            idempotency_key, protocol, status, work_id, content_hash, evidence_hash,
+            provenance_hash, payload, attempt_count, max_attempts, created_at
+        )
+        VALUES
+            ('idem-auto-cctp-a', 'circle_cctp', 'queued', 'arkhe:work:auto-reconcile-cctp-a', $1, $1, $1, $2, 0, 3, NOW() - INTERVAL '2 seconds'),
+            ('idem-auto-cctp-b', 'circle_cctp', 'queued', 'arkhe:work:auto-reconcile-cctp-b', $1, $1, $1, $3, 0, 3, NOW() - INTERVAL '1 second'),
+            ('idem-auto-ntt-c', 'wormhole_ntt', 'queued', 'arkhe:work:auto-reconcile-ntt-c', $4, $4, $4, $5, 0, 3, NOW())
+        "#,
+    )
+    .bind(&prov)
+    .bind(&cctp_a_payload)
+    .bind(&cctp_b_payload)
+    .bind(&ntt_payload_obj.provenance_hash)
+    .bind(&ntt_c_payload)
+    .execute(&pool)
+    .await?;
+
+    let (shutdown_tx, shutdown_rx) = watch::channel(false);
+    let workers_handle = tokio::spawn({
+        let worker = worker.clone();
+        async move {
+            worker.run_isolated_workers(shutdown_rx).await;
+        }
+    });
+
+    // Phase 1: Wait until all 3 initial jobs hit post-dispatch timeout and enter reconciliation_required.
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let (sig_a, sig_b, sig_c) = loop {
+        let rows = sqlx::query(
+            r#"
+            SELECT idempotency_key, status, solana_tx_signature
+            FROM bridge_settlement_outbox
+            WHERE idempotency_key IN ('idem-auto-cctp-a', 'idem-auto-cctp-b', 'idem-auto-ntt-c')
+            "#,
+        )
+        .fetch_all(&pool)
+        .await?;
+
+        let mut by_key: HashMap<String, (String, Option<String>)> = HashMap::new();
+        for row in rows {
+            by_key.insert(
+                row.try_get("idempotency_key")?,
+                (row.try_get("status")?, row.try_get("solana_tx_signature")?),
+            );
+        }
+
+        let ready = ["idem-auto-cctp-a", "idem-auto-cctp-b", "idem-auto-ntt-c"]
+            .iter()
+            .all(|k| {
+                matches!(
+                    by_key.get(*k),
+                    Some((status, Some(sig))) if status == "reconciliation_required" && !sig.is_empty()
+                )
+            });
+        if ready {
+            break (
+                by_key["idem-auto-cctp-a"].1.clone().unwrap(),
+                by_key["idem-auto-cctp-b"].1.clone().unwrap(),
+                by_key["idem-auto-ntt-c"].1.clone().unwrap(),
+            );
+        }
+        assert!(
+            Instant::now() < deadline,
+            "timed out waiting for initial jobs to enter reconciliation_required: {by_key:?}"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    };
+    assert_eq!(rpc_state.send_calls.load(Ordering::SeqCst), 3);
+
+    // Phase 2: Confirm Job B (behind pending HoL Job A) and Job C (NTT), while leaving Job A pending.
+    // Also enqueue a fresh queued CCTP Job D to verify queued dispatch is never blocked.
+    {
+        let mut confirmed = rpc_state.confirmed_signatures.write().await;
+        confirmed.insert(sig_b.clone());
+        confirmed.insert(sig_c.clone());
+    }
+
+    let cctp_d_payload = json!({
+        "work_id": "arkhe:work:auto-reconcile-cctp-d",
+        "amount_minor_units": 1_300_000u64,
+        "currency": "USDC",
+        "source_chain_id": CctpDomain::Ethereum.id(),
+        "destination_chain_id": CctpDomain::Solana.id(),
+        "recipient": SolanaPubkey([9u8; 32]).to_base58(),
+        "source_tx_hash": format!("0x{}", "d".repeat(64)),
+        "bridge_nonce": 804u64,
+        "message_hash": format!("0x{}", "4".repeat(64)),
+        "message_bytes_hex": "0x090a0b0c",
+        "provenance_hash": prov,
+    });
+    sqlx::query(
+        r#"
+        INSERT INTO bridge_settlement_outbox (
+            idempotency_key, protocol, status, work_id, content_hash, evidence_hash,
+            provenance_hash, payload, attempt_count, max_attempts
+        )
+        VALUES ('idem-auto-cctp-d', 'circle_cctp', 'queued', 'arkhe:work:auto-reconcile-cctp-d', $1, $1, $1, $2, 0, 3)
+        "#,
+    )
+    .bind(&prov)
+    .bind(&cctp_d_payload)
+    .execute(&pool)
+    .await?;
+
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        let rows = sqlx::query(
+            r#"
+            SELECT idempotency_key, status, solana_tx_signature
+            FROM bridge_settlement_outbox
+            WHERE idempotency_key IN (
+                'idem-auto-cctp-a', 'idem-auto-cctp-b', 'idem-auto-ntt-c', 'idem-auto-cctp-d'
+            )
+            "#,
+        )
+        .fetch_all(&pool)
+        .await?;
+
+        let mut by_key: HashMap<String, (String, Option<String>)> = HashMap::new();
+        for row in rows {
+            by_key.insert(
+                row.try_get("idempotency_key")?,
+                (row.try_get("status")?, row.try_get("solana_tx_signature")?),
+            );
+        }
+
+        let b_settled = by_key.get("idem-auto-cctp-b").map(|(s, _)| s.as_str()) == Some("settled");
+        let c_settled = by_key.get("idem-auto-ntt-c").map(|(s, _)| s.as_str()) == Some("settled");
+        let d_settled = by_key.get("idem-auto-cctp-d").map(|(s, _)| s.as_str()) == Some("settled");
+        if b_settled && c_settled && d_settled {
+            assert_eq!(
+                by_key["idem-auto-cctp-a"].0, "reconciliation_required",
+                "unconfirmed HoL job A must remain in reconciliation_required"
+            );
+            assert_eq!(
+                by_key["idem-auto-cctp-b"].1.as_deref(),
+                Some(sig_b.as_str()),
+                "job B must settle with its original signature without re-dispatch"
+            );
+            assert_eq!(
+                by_key["idem-auto-ntt-c"].1.as_deref(),
+                Some(sig_c.as_str()),
+                "job C must settle with its original signature without re-dispatch"
+            );
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "timed out waiting for auto-reconciliation (B, C) and fresh queued dispatch (D): {by_key:?}"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+
+    assert_eq!(
+        rpc_state.send_calls.load(Ordering::SeqCst),
+        4,
+        "exactly 4 sendTransaction calls (1 per job) with zero duplicate submissions"
+    );
+
+    // Phase 3: Confirm HoL Job A and verify it also drains automatically without duplicate submit.
+    rpc_state
+        .confirmed_signatures
+        .write()
+        .await
+        .insert(sig_a.clone());
+
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        let row = sqlx::query(
+            "SELECT status, solana_tx_signature FROM bridge_settlement_outbox WHERE idempotency_key = 'idem-auto-cctp-a'",
+        )
+        .fetch_one(&pool)
+        .await?;
+        let status: String = row.try_get("status")?;
+        if status == "settled" {
+            assert_eq!(
+                row.try_get::<Option<String>, _>("solana_tx_signature")?
+                    .as_deref(),
+                Some(sig_a.as_str())
+            );
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "timed out waiting for HoL job A to auto-reconcile after confirmation"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+
+    assert_eq!(
+        rpc_state.send_calls.load(Ordering::SeqCst),
+        4,
+        "auto-reconciliation of HoL job A must not duplicate sendTransaction"
+    );
+
+    let settled_receipts: i64 =
+        sqlx::query("SELECT COUNT(*) AS count FROM cross_chain_receipts WHERE status = 'settled'")
+            .fetch_one(&pool)
+            .await?
+            .try_get("count")?;
+    assert_eq!(settled_receipts, 4);
+
+    let _ = shutdown_tx.send(true);
+    tokio::time::timeout(Duration::from_secs(2), workers_handle)
+        .await
+        .expect("run_isolated_workers must stop cleanly on shutdown")?;
+
+    pool.close().await;
+    pg.stop().await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn isolated_workers_auto_reconcile_preexisting_rows_skip_pending_hol_and_reschedule_backoff(
+) -> anyhow::Result<()> {
+    use arkhe_bridge_relayer::{OutboxWorkerConfig, PgBridgeOutboxWorker};
     use circle_gateway::deterministic_settlement_nonce;
     use tokio::sync::watch;
 
@@ -2124,6 +2450,7 @@ async fn isolated_workers_auto_reconcile_post_dispatch_timeout_and_skip_pending_
         OutboxWorkerConfig {
             poll_interval: Duration::from_millis(20),
             retry_backoff: Duration::from_millis(20),
+            reconcile_poll_interval: Duration::from_millis(20),
             reconcile_backoff: Duration::from_millis(350),
             reconcile_every_n_ticks: 2,
         },

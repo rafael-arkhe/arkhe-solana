@@ -51,11 +51,11 @@ repos:
         language: system
         files: '\.(rs|toml)$'
         pass_filenames: false
-      - id: prettier-check
-        name: Prettier check (raiz)
+      - id: root-biome
+        name: Biome check (raiz)
         entry: npm run lint
         language: system
-        files: '\.(js|ts)$'
+        files: '\.(js|ts|mjs|cjs|json)$'
         pass_filenames: false
       - id: frontend-biome
         name: Biome (frontend)
