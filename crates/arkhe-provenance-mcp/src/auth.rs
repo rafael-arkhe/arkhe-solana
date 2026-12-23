@@ -399,12 +399,12 @@ struct JwtClaims {
 
 /// Default minimum interval between outbound remote JWKS refreshes.
 pub const DEFAULT_JWKS_REFRESH_COOLDOWN: Duration = Duration::from_secs(30);
-/// Maximum allowed byte size for remote JWKS HTTP responses (512 KiB).
-pub const MAX_JWKS_RESPONSE_BYTES: usize = 512 * 1024;
+/// Maximum allowed byte size for an outbound remote JWKS HTTP response body (256 KiB).
+pub const MAX_JWKS_RESPONSE_BYTES: usize = 256 * 1024;
 /// TCP/TLS connect timeout for remote JWKS fetches.
 pub const JWKS_CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 /// End-to-end request timeout for remote JWKS fetches.
-pub const JWKS_REQUEST_TIMEOUT: Duration = Duration::from_secs(15);
+pub const JWKS_REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
 /// Upper bound for negatively cached unknown `kid` entries in remote JWKS mode.
 const MAX_NEGATIVE_KID_CACHE_ENTRIES: usize = 1024;
 
@@ -484,7 +484,6 @@ pub fn validate_jwks_url(raw_url: &str) -> Result<reqwest::Url, AuthConfigError>
         ))),
     }
 }
-
 #[derive(Clone, Copy)]
 enum KeyFamily {
     Rsa,
@@ -966,7 +965,7 @@ async fn fetch_jwks(http: &reqwest::Client, url: &str) -> Result<JwkSet, AuthCon
     if resp.status().is_redirection() {
         return Err(AuthConfigError::JwksFetch {
             url: url.to_owned(),
-            reason: format!("unexpected HTTP redirect {}", resp.status()),
+            reason: format!("HTTP {} (redirects disallowed)", resp.status()),
         });
     }
     if !resp.status().is_success() {
@@ -975,17 +974,22 @@ async fn fetch_jwks(http: &reqwest::Client, url: &str) -> Result<JwkSet, AuthCon
             reason: format!("HTTP {}", resp.status()),
         });
     }
-    if let Some(content_len) = resp.content_length() {
-        if content_len > MAX_JWKS_RESPONSE_BYTES as u64 {
+    if let Some(content_length) = resp.content_length() {
+        if content_length > MAX_JWKS_RESPONSE_BYTES as u64 {
             return Err(AuthConfigError::JwksFetch {
                 url: url.to_owned(),
                 reason: format!(
-                    "JWKS response Content-Length ({content_len} bytes) exceeds maximum allowed ({MAX_JWKS_RESPONSE_BYTES} bytes)"
+                    "JWKS response Content-Length ({content_length} bytes) exceeds maximum allowed ({MAX_JWKS_RESPONSE_BYTES} bytes)"
                 ),
             });
         }
     }
-    let mut body = Vec::new();
+    let initial_cap = resp
+        .content_length()
+        .and_then(|len| usize::try_from(len).ok())
+        .unwrap_or(0)
+        .min(MAX_JWKS_RESPONSE_BYTES);
+    let mut body = Vec::with_capacity(initial_cap);
     while let Some(chunk) = resp.chunk().await.map_err(|e| AuthConfigError::JwksFetch {
         url: url.to_owned(),
         reason: e.to_string(),
@@ -994,7 +998,7 @@ async fn fetch_jwks(http: &reqwest::Client, url: &str) -> Result<JwkSet, AuthCon
             return Err(AuthConfigError::JwksFetch {
                 url: url.to_owned(),
                 reason: format!(
-                    "JWKS response body exceeds maximum allowed size ({MAX_JWKS_RESPONSE_BYTES} bytes)"
+                    "JWKS response body exceeds maximum allowed ({MAX_JWKS_RESPONSE_BYTES} bytes)"
                 ),
             });
         }
