@@ -1153,23 +1153,18 @@ pub mod arkhe_verify {
     }
 
     /// Verifica on-chain uma prova de inclusão `AKG-MMR-v2` (via syscall nativa `blake3`)
-    /// contra a raiz armazenada em `MmrRootCheckpoint.root` com profundidade limitada.
+    /// contra o histórico recente de 16 raízes armazenado em `MmrRootCheckpoint.root_history`
+    /// com guarda monotônica `proof.total_leaves <= checkpoint.leaf_count` e profundidade limitada.
     pub fn verify_mmr_inclusion(
         ctx: Context<VerifyMmrInclusion>,
         leaf: [u8; 32],
         proof: MmrInclusionProofArgs,
     ) -> Result<()> {
         let checkpoint = &ctx.accounts.checkpoint;
-        require!(checkpoint.root != [0u8; 32], ArkheError::InvalidMmrRoot);
-        require!(
-            checkpoint.leaf_count > 0 && proof.total_leaves == checkpoint.leaf_count,
-            ArkheError::InvalidLeafCount
-        );
-
-        verify_akg_mmr_v2_inclusion(
+        let computed_root = verify_akg_mmr_v2_against_checkpoint(
             &leaf,
             &proof,
-            &checkpoint.root,
+            checkpoint,
             MAX_VERIFY_MMR_SINGLE_TX_HASHES,
         )?;
 
@@ -1178,7 +1173,7 @@ pub mod arkhe_verify {
             leaf,
             leaf_index: proof.leaf_index,
             total_leaves: proof.total_leaves,
-            root: checkpoint.root,
+            root: computed_root,
             slot,
         });
 
@@ -1258,7 +1253,8 @@ pub mod arkhe_verify {
     }
 
     /// Liquida um pagamento de royalty em SOL exigindo adicionalmente uma prova de inclusão
-    /// `AKG-MMR-v2` válida vinculando `record_hash` à raiz ancorada em `MmrRootCheckpoint.root`,
+    /// `AKG-MMR-v2` válida vinculando `record_hash` a uma raiz presente no histórico recente
+    /// de `MmrRootCheckpoint.root_history` (com guarda monotônica `proof.total_leaves <= checkpoint.leaf_count`),
     /// validando voucher v2 exclusivo do modo MMR (`mode = 0x01`).
     pub fn settle_royalty_with_mmr_proof(
         ctx: Context<SettleRoyalty>,
@@ -1269,15 +1265,10 @@ pub mod arkhe_verify {
         proof: MmrInclusionProofArgs,
     ) -> Result<()> {
         let checkpoint = &ctx.accounts.checkpoint;
-        require!(checkpoint.root != [0u8; 32], ArkheError::InvalidMmrRoot);
-        require!(
-            checkpoint.leaf_count > 0 && proof.total_leaves == checkpoint.leaf_count,
-            ArkheError::InvalidLeafCount
-        );
-        verify_akg_mmr_v2_inclusion(
+        let computed_root = verify_akg_mmr_v2_against_checkpoint(
             &record_hash,
             &proof,
-            &checkpoint.root,
+            checkpoint,
             MAX_SETTLE_MMR_SINGLE_TX_HASHES,
         )?;
 
@@ -1286,7 +1277,7 @@ pub mod arkhe_verify {
             leaf: record_hash,
             leaf_index: proof.leaf_index,
             total_leaves: proof.total_leaves,
-            root: checkpoint.root,
+            root: computed_root,
             slot,
         });
 
@@ -3196,5 +3187,142 @@ mod tests {
             MAX_VERIFY_MMR_SINGLE_TX_HASHES
         )
         .is_ok());
+    }
+
+    #[test]
+    fn verify_mmr_inclusion_and_settle_accept_recent_root_history_and_reject_evicted_root() {
+        assert_eq!(MmrRootCheckpoint::INIT_SPACE, 739);
+
+        let mut checkpoint = MmrRootCheckpoint {
+            authority: Pubkey::new_unique(),
+            pending_authority: Pubkey::default(),
+            root: [0u8; 32],
+            leaf_count: 0,
+            updated_at_slot: 0,
+            root_history: [[0u8; 32]; MMR_ROOT_HISTORY_LEN],
+            root_history_index: 0,
+            root_history_len: 0,
+            slh_dsa_root_commitment: [0u8; 32],
+            bump: 254,
+            emergency_rotation_epoch: 0,
+            emergency_verifier_program: Pubkey::default(),
+            pending_verifier_program: Pubkey::default(),
+            verifier_activation_slot: 0,
+        };
+
+        // Constrói 18 folhas determinísticas para 17 atualizações consecutivas (1..=17) + prova futura (18).
+        let all_leaves: Vec<[u8; 32]> = (0..18usize)
+            .map(|i| blake3::hash(format!("arkhe-mmr-history-leaf-{i}").as_bytes()).to_bytes())
+            .collect();
+
+        // Registra as primeiras 16 raízes (leaf_count 1..=16), preenchendo o ring buffer.
+        let mut roots_and_proofs: Vec<([u8; 32], MmrInclusionProofArgs)> = Vec::new();
+        for count in 1..=MMR_ROOT_HISTORY_LEN {
+            let (root, proof) = build_reference_mmr_and_proof(&all_leaves[..count], 0);
+            checkpoint.record_root(root, count as u64, (count as u64) * 100);
+            roots_and_proofs.push((root, proof));
+        }
+
+        // Prova contra a 1ª raiz histórica (total_leaves = 1 < checkpoint.leaf_count = 16)
+        // ainda está dentro das 16 entradas e deve ser aceita tanto em `verify_mmr_inclusion`
+        // quanto em `settle_royalty_with_mmr_proof`, retornando `computed_root == root_1 != checkpoint.root`.
+        let (first_root, ref first_proof) = roots_and_proofs[0];
+        assert_ne!(first_root, checkpoint.root);
+        let verified_for_verify = verify_akg_mmr_v2_against_checkpoint(
+            &all_leaves[0],
+            first_proof,
+            &checkpoint,
+            MAX_VERIFY_MMR_SINGLE_TX_HASHES,
+        )
+        .expect("raiz histórica dentro das 16 entradas deve ser aceita em verify_mmr_inclusion");
+        assert_eq!(verified_for_verify, first_root);
+
+        let verified_for_settle = verify_akg_mmr_v2_against_checkpoint(
+            &all_leaves[0],
+            first_proof,
+            &checkpoint,
+            MAX_SETTLE_MMR_SINGLE_TX_HASHES,
+        )
+        .expect(
+            "raiz histórica dentro das 16 entradas deve ser aceita em settle_royalty_with_mmr_proof",
+        );
+        assert_eq!(verified_for_settle, first_root);
+
+        // 17ª atualização despeja a 1ª raiz do ring buffer de 16 entradas.
+        let (root_17, proof_17) = build_reference_mmr_and_proof(&all_leaves[..17], 0);
+        checkpoint.record_root(root_17, 17, 1_700);
+        assert!(!checkpoint.contains_root(&first_root));
+
+        // Raiz despejada na 17ª atualização deve ser rejeitada fail-closed em ambos os orçamentos.
+        for max_hashes in [
+            MAX_VERIFY_MMR_SINGLE_TX_HASHES,
+            MAX_SETTLE_MMR_SINGLE_TX_HASHES,
+        ] {
+            let evicted_err = verify_akg_mmr_v2_against_checkpoint(
+                &all_leaves[0],
+                first_proof,
+                &checkpoint,
+                max_hashes,
+            )
+            .expect_err("raiz despejada na 17ª atualização deve ser rejeitada");
+            assert_eq!(evicted_err, error!(ArkheError::InvalidMmrProof));
+        }
+
+        // A 2ª raiz (agora a mais antiga entre as 16 retidas) e a 17ª raiz (atual) seguem aceitas.
+        let (second_root, ref second_proof) = roots_and_proofs[1];
+        assert_eq!(
+            verify_akg_mmr_v2_against_checkpoint(
+                &all_leaves[0],
+                second_proof,
+                &checkpoint,
+                MAX_SETTLE_MMR_SINGLE_TX_HASHES,
+            )
+            .expect("2ª raiz retida no ring buffer deve ser aceita"),
+            second_root
+        );
+        assert_eq!(
+            verify_akg_mmr_v2_against_checkpoint(
+                &all_leaves[0],
+                &proof_17,
+                &checkpoint,
+                MAX_VERIFY_MMR_SINGLE_TX_HASHES,
+            )
+            .expect("17ª raiz atual deve ser aceita"),
+            root_17
+        );
+
+        // Guarda monotônica: `proof.total_leaves > checkpoint.leaf_count` é rejeitada com `InvalidLeafCount`.
+        let (_, future_proof) = build_reference_mmr_and_proof(&all_leaves[..18], 0);
+        assert!(future_proof.total_leaves > checkpoint.leaf_count);
+        for max_hashes in [
+            MAX_VERIFY_MMR_SINGLE_TX_HASHES,
+            MAX_SETTLE_MMR_SINGLE_TX_HASHES,
+        ] {
+            let future_err = verify_akg_mmr_v2_against_checkpoint(
+                &all_leaves[0],
+                &future_proof,
+                &checkpoint,
+                max_hashes,
+            )
+            .expect_err("proof.total_leaves > checkpoint.leaf_count deve ser rejeitado");
+            assert_eq!(future_err, error!(ArkheError::InvalidLeafCount));
+        }
+
+        // `proof.total_leaves == 0` também é rejeitado com `InvalidLeafCount`.
+        let zero_leaves_proof = MmrInclusionProofArgs {
+            leaf_index: 0,
+            total_leaves: 0,
+            siblings: vec![],
+            left_peaks: vec![],
+            right_peaks: vec![],
+        };
+        let zero_err = verify_akg_mmr_v2_against_checkpoint(
+            &all_leaves[0],
+            &zero_leaves_proof,
+            &checkpoint,
+            MAX_VERIFY_MMR_SINGLE_TX_HASHES,
+        )
+        .expect_err("proof.total_leaves == 0 deve ser rejeitado");
+        assert_eq!(zero_err, error!(ArkheError::InvalidLeafCount));
     }
 }

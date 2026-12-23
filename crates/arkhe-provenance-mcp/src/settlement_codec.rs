@@ -1155,4 +1155,122 @@ mod tests {
             );
         }
     }
+
+    #[test]
+    fn build_verify_mmr_inclusion_and_settle_with_recent_root_history() {
+        let program_id = Pubkey::from_str(DEFAULT_SOLANA_PROGRAM_ID).unwrap();
+        let payer = Pubkey::new_from_array([0x11u8; 32]);
+        let recipient = Pubkey::new_from_array([0x22u8; 32]);
+        let authority = Pubkey::new_from_array([0x33u8; 32]);
+        let record_hash = [0x44u8; 32];
+        let settlement_id = [0x55u8; 32];
+        let amount = 500_000_000u64;
+        let expiry_slot = 950_000u64;
+
+        // Simula um checkpoint com 16 raízes no ring buffer (leaf_count avançou para 32),
+        // enquanto a prova em voo referencia uma raiz histórica anterior (total_leaves = 13 < 32).
+        let mut root_history = [[0u8; 32]; MMR_ROOT_HISTORY_LEN];
+        for (i, slot) in root_history.iter_mut().enumerate() {
+            *slot = [(i as u8) + 1; 32];
+        }
+        let checkpoint_layout = MmrRootCheckpointAccountLayout {
+            authority,
+            pending_authority: Pubkey::default(),
+            root: root_history[MMR_ROOT_HISTORY_LEN - 1],
+            leaf_count: 32,
+            updated_at_slot: 900_000,
+            root_history,
+            root_history_index: 0,
+            root_history_len: MMR_ROOT_HISTORY_LEN as u8,
+            slh_dsa_root_commitment: [0xabu8; 32],
+            bump: 254,
+            emergency_rotation_epoch: 0,
+            emergency_verifier_program: Pubkey::default(),
+            pending_verifier_program: Pubkey::default(),
+            verifier_activation_slot: 0,
+        };
+
+        // Mantém compatibilidade estrita com o layout de 739 bytes do PDA MmrRootCheckpoint.
+        let encoded_checkpoint =
+            borsh::to_vec(&checkpoint_layout).expect("serialize MmrRootCheckpointAccountLayout");
+        assert_eq!(encoded_checkpoint.len(), 739);
+        assert_eq!(encoded_checkpoint.len(), MMR_ROOT_CHECKPOINT_INIT_SPACE);
+        assert_eq!(
+            8 + encoded_checkpoint.len(),
+            MMR_ROOT_CHECKPOINT_ACCOUNT_LEN
+        );
+
+        // Prova histórica válida com total_leaves = 13 (< checkpoint.leaf_count = 32)
+        // e 5 hashes (3 siblings + 2 right_peaks) — muito abaixo de 1232 B.
+        let historical_proof = MmrInclusionProofArgs {
+            leaf_index: 2,
+            total_leaves: 13,
+            siblings: vec![[0x61u8; 32], [0x62u8; 32], [0x63u8; 32]],
+            left_peaks: vec![],
+            right_peaks: vec![[0x71u8; 32], [0x72u8; 32]],
+        };
+        assert!(historical_proof.total_leaves > 0);
+        assert!(historical_proof.total_leaves < checkpoint_layout.leaf_count);
+
+        let verify_ix =
+            build_verify_mmr_inclusion_instruction(&program_id, record_hash, &historical_proof)
+                .expect("build verify_mmr_inclusion for historical root proof");
+        let verify_tx_len = validate_solana_tx_packet_size(
+            std::slice::from_ref(&verify_ix),
+            &payer,
+            "verify_mmr_inclusion",
+            None,
+        )
+        .expect("verify_mmr_inclusion historical tx must fit within 1232 bytes");
+        assert!(verify_tx_len <= SOLANA_TX_PACKET_LIMIT_BYTES);
+        let decoded_verify_proof = MmrInclusionProofArgs::try_from_slice(&verify_ix.data[40..])
+            .expect("decode verify_mmr_inclusion proof");
+        assert_eq!(decoded_verify_proof, historical_proof);
+
+        let settle_ix = build_settle_royalty_with_mmr_proof_instruction(
+            &program_id,
+            &payer,
+            &recipient,
+            record_hash,
+            amount,
+            settlement_id,
+            expiry_slot,
+            &historical_proof,
+        )
+        .expect("build settle_royalty_with_mmr_proof for historical root proof");
+        let ed25519_ix = build_ed25519_voucher_instruction(
+            &authority,
+            &[0x99u8; 64],
+            &[0x01u8; ROYALTY_VOUCHER_MESSAGE_LEN],
+        )
+        .expect("build ed25519 voucher ix");
+        let settle_tx_len = validate_solana_tx_packet_size(
+            &[ed25519_ix, settle_ix.clone()],
+            &payer,
+            "settle_royalty_with_mmr_proof",
+            None,
+        )
+        .expect("settle_royalty_with_mmr_proof historical tx must fit within 1232 bytes");
+        assert!(settle_tx_len <= SOLANA_TX_PACKET_LIMIT_BYTES);
+        let decoded_settle_proof = MmrInclusionProofArgs::try_from_slice(&settle_ix.data[88..])
+            .expect("decode settle_royalty_with_mmr_proof proof");
+        assert_eq!(decoded_settle_proof, historical_proof);
+
+        // Verifica contrato no programa on-chain: validação contra root_history com emissão de computed_root.
+        let program_src_path =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../programs/arkhe-verify/src/lib.rs");
+        let program_src = std::fs::read_to_string(&program_src_path)
+            .expect("read programs/arkhe-verify/src/lib.rs");
+        for required in [
+            "pub fn compute_akg_mmr_v2_root(",
+            "pub fn verify_akg_mmr_v2_against_checkpoint(",
+            "checkpoint.contains_root(&computed_root)",
+            "root: computed_root,",
+        ] {
+            assert!(
+                program_src.contains(required),
+                "arkhe-verify missing expected recent root history contract symbol: {required}"
+            );
+        }
+    }
 }
