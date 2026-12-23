@@ -2148,6 +2148,7 @@ async fn isolated_workers_auto_reconcile_post_dispatch_timeout_and_skip_pending_
             reconcile_poll_interval: Duration::from_millis(20),
             reconcile_backoff: Duration::from_millis(150),
             reconcile_every_n_ticks: 4,
+            ..OutboxWorkerConfig::default()
         },
     );
 
@@ -2453,6 +2454,7 @@ async fn isolated_workers_auto_reconcile_preexisting_rows_skip_pending_hol_and_r
             reconcile_poll_interval: Duration::from_millis(20),
             reconcile_backoff: Duration::from_millis(350),
             reconcile_every_n_ticks: 2,
+            ..OutboxWorkerConfig::default()
         },
     );
 
@@ -2684,6 +2686,517 @@ async fn isolated_workers_auto_reconcile_preexisting_rows_skip_pending_hol_and_r
 
     let _ = shutdown_tx.send(true);
     tokio::time::timeout(Duration::from_secs(3), worker_handle)
+        .await
+        .expect("isolated workers must shut down cleanly")?;
+
+    pool.close().await;
+    pg.stop().await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn stale_in_flight_outbox_row_is_recovered_fail_closed_across_settled_reconcile_and_pre_dispatch_states(
+) -> anyhow::Result<()> {
+    use arkhe_bridge_relayer::{OutboxStepOutcome, OutboxWorkerConfig, PgBridgeOutboxWorker};
+    use circle_gateway::deterministic_settlement_nonce;
+    use tokio::sync::watch;
+
+    let (pg, pool) = temporary_postgres().await?;
+    sqlx::raw_sql(include_str!(
+        "../../../database/migrations/005_durable_bridge_settlement.sql"
+    ))
+    .execute(&pool)
+    .await?;
+    sqlx::raw_sql(include_str!(
+        "../../../database/migrations/010_bridge_settlement_outbox.sql"
+    ))
+    .execute(&pool)
+    .await?;
+
+    let (rpc_url, rpc_state) = start_mock_solana_validator(0).await;
+    let (_guardian_keys, guardian_set) = deterministic_guardian_set(7, 0x77, 4);
+    let guardians = Arc::new(StaticGuardianSetProvider::new([guardian_set]));
+    let lease_ttl = Duration::from_secs(60);
+    let store =
+        Arc::new(PgBridgeReplayStore::new(pool.clone()).with_in_flight_lease_ttl(lease_ttl));
+
+    let service = UnifiedBridgeRelayerService::new(
+        fast_submitter(rpc_url, 102),
+        store,
+        Arc::new(ReadyAttestations),
+        cctp_config(),
+        guardians,
+        ntt_config(),
+        trusted_emitters(),
+        3,
+    )?;
+
+    let worker = PgBridgeOutboxWorker::new(
+        pool.clone(),
+        service,
+        OutboxWorkerConfig {
+            poll_interval: Duration::from_millis(20),
+            retry_backoff: Duration::from_secs(15),
+            reconcile_poll_interval: Duration::from_millis(20),
+            reconcile_backoff: Duration::from_millis(50),
+            reconcile_every_n_ticks: 2,
+            in_flight_lease_ttl: lease_ttl,
+        },
+    );
+
+    let prov_hash = "d".repeat(64);
+    let make_payload = |work_id: &str, bridge_nonce: u64, msg_byte: u8| -> (String, Value) {
+        let msg_hash = format!("0x{}", hex::encode([msg_byte; 32]));
+        let nonce = deterministic_settlement_nonce(
+            CctpDomain::Ethereum.id(),
+            CctpDomain::Solana.id(),
+            &format!("0x{:064x}", bridge_nonce),
+            &msg_hash,
+        );
+        let payload = json!({
+            "work_id": work_id,
+            "amount_minor_units": 1_500_000u64,
+            "currency": "USDC",
+            "source_chain_id": CctpDomain::Ethereum.id(),
+            "destination_chain_id": CctpDomain::Solana.id(),
+            "recipient": SolanaPubkey([9u8; 32]).to_base58(),
+            "source_tx_hash": format!("0x{}", hex::encode([msg_byte.wrapping_add(1); 32])),
+            "bridge_nonce": bridge_nonce,
+            "message_hash": msg_hash,
+            "message_bytes_hex": "0x010203",
+            "provenance_hash": prov_hash,
+        });
+        (nonce, payload)
+    };
+
+    // (a) Stale in_flight + replay status = 'settled'
+    let work_a = "arkhe:work:stale-settled-a";
+    let (nonce_a, payload_a) = make_payload(work_a, 901, 0x11);
+    let sig_a = "5StaleSettledSig111111111111111111111111111111111111111111111111111111111111111";
+
+    sqlx::query(
+        r#"
+        INSERT INTO bridge_settlement_replay (
+            protocol, deterministic_nonce, status, work_id, provenance_hash,
+            amount_minor_units, currency, solana_tx_signature, settled_at, updated_at
+        )
+        VALUES (
+            'circle_cctp', $1, 'settled', $2, $3,
+            1500000, 'USDC', $4, NOW() - INTERVAL '5 minutes', NOW() - INTERVAL '5 minutes'
+        )
+        "#,
+    )
+    .bind(&nonce_a)
+    .bind(work_a)
+    .bind(&prov_hash)
+    .bind(sig_a)
+    .execute(&pool)
+    .await?;
+
+    sqlx::query(
+        r#"
+        INSERT INTO bridge_settlement_outbox (
+            idempotency_key, protocol, status, work_id, content_hash, evidence_hash,
+            provenance_hash, payload, attempt_count, max_attempts, claimed_at, updated_at
+        )
+        VALUES (
+            'idem-stale-a-settled', 'circle_cctp', 'in_flight', $1, $2, $2,
+            $2, $3, 1, 3, NOW() - INTERVAL '10 minutes', NOW() - INTERVAL '10 minutes'
+        )
+        "#,
+    )
+    .bind(work_a)
+    .bind(&prov_hash)
+    .bind(&payload_a)
+    .execute(&pool)
+    .await?;
+
+    // (b1) Stale in_flight + replay status = 'reconciliation_required'
+    let work_b1 = "arkhe:work:stale-reconcile-b1";
+    let (nonce_b1, payload_b1) = make_payload(work_b1, 902, 0x22);
+    let sig_b1 = "5StaleReconcileSig2222222222222222222222222222222222222222222222222222222222222";
+
+    sqlx::query(
+        r#"
+        INSERT INTO bridge_settlement_replay (
+            protocol, deterministic_nonce, status, work_id, provenance_hash,
+            solana_tx_signature, attempt_count, last_error, updated_at
+        )
+        VALUES (
+            'circle_cctp', $1, 'reconciliation_required', $2, $3,
+            $4, 1, 'post-dispatch confirmation timeout', NOW() - INTERVAL '4 minutes'
+        )
+        "#,
+    )
+    .bind(&nonce_b1)
+    .bind(work_b1)
+    .bind(&prov_hash)
+    .bind(sig_b1)
+    .execute(&pool)
+    .await?;
+
+    sqlx::query(
+        r#"
+        INSERT INTO bridge_settlement_outbox (
+            idempotency_key, protocol, status, work_id, content_hash, evidence_hash,
+            provenance_hash, payload, attempt_count, max_attempts, claimed_at, updated_at
+        )
+        VALUES (
+            'idem-stale-b1-reconcile', 'circle_cctp', 'in_flight', $1, $2, $2,
+            $2, $3, 1, 3, NOW() - INTERVAL '9 minutes', NOW() - INTERVAL '9 minutes'
+        )
+        "#,
+    )
+    .bind(work_b1)
+    .bind(&prov_hash)
+    .bind(&payload_b1)
+    .execute(&pool)
+    .await?;
+
+    // (b2) Stale in_flight + replay status = 'in_flight' with solana_tx_signature IS NOT NULL
+    let work_b2 = "arkhe:work:stale-inflight-sig-b2";
+    let (nonce_b2, payload_b2) = make_payload(work_b2, 903, 0x33);
+    let sig_b2 = "5StaleInFlightSig33333333333333333333333333333333333333333333333333333333333333";
+
+    sqlx::query(
+        r#"
+        INSERT INTO bridge_settlement_replay (
+            protocol, deterministic_nonce, status, work_id, provenance_hash,
+            solana_tx_signature, attempt_count, updated_at
+        )
+        VALUES (
+            'circle_cctp', $1, 'in_flight', $2, $3,
+            $4, 1, NOW() - INTERVAL '4 minutes'
+        )
+        "#,
+    )
+    .bind(&nonce_b2)
+    .bind(work_b2)
+    .bind(&prov_hash)
+    .bind(sig_b2)
+    .execute(&pool)
+    .await?;
+
+    sqlx::query(
+        r#"
+        INSERT INTO bridge_settlement_outbox (
+            idempotency_key, protocol, status, work_id, content_hash, evidence_hash,
+            provenance_hash, payload, attempt_count, max_attempts, claimed_at, updated_at
+        )
+        VALUES (
+            'idem-stale-b2-inflight-sig', 'circle_cctp', 'in_flight', $1, $2, $2,
+            $2, $3, 1, 3, NOW() - INTERVAL '8 minutes', NOW() - INTERVAL '8 minutes'
+        )
+        "#,
+    )
+    .bind(work_b2)
+    .bind(&prov_hash)
+    .bind(&payload_b2)
+    .execute(&pool)
+    .await?;
+
+    // (c1) Stale in_flight + no replay row (pre-dispatch crash, retryable)
+    let work_c1 = "arkhe:work:stale-missing-c1";
+    let (_nonce_c1, payload_c1) = make_payload(work_c1, 904, 0x44);
+
+    sqlx::query(
+        r#"
+        INSERT INTO bridge_settlement_outbox (
+            idempotency_key, protocol, status, work_id, content_hash, evidence_hash,
+            provenance_hash, payload, attempt_count, max_attempts, claimed_at, updated_at
+        )
+        VALUES (
+            'idem-stale-c1-missing', 'circle_cctp', 'in_flight', $1, $2, $2,
+            $2, $3, 1, 3, NOW() - INTERVAL '7 minutes', NOW() - INTERVAL '7 minutes'
+        )
+        "#,
+    )
+    .bind(work_c1)
+    .bind(&prov_hash)
+    .bind(&payload_c1)
+    .execute(&pool)
+    .await?;
+
+    // (c2) Stale in_flight + replay status = 'in_flight' without signature and expired lease
+    let work_c2 = "arkhe:work:stale-unsigned-replay-c2";
+    let (nonce_c2, payload_c2) = make_payload(work_c2, 905, 0x55);
+
+    sqlx::query(
+        r#"
+        INSERT INTO bridge_settlement_replay (
+            protocol, deterministic_nonce, status, work_id, provenance_hash,
+            solana_tx_signature, attempt_count, updated_at
+        )
+        VALUES (
+            'circle_cctp', $1, 'in_flight', $2, $3,
+            NULL, 1, NOW() - INTERVAL '5 minutes'
+        )
+        "#,
+    )
+    .bind(&nonce_c2)
+    .bind(work_c2)
+    .bind(&prov_hash)
+    .execute(&pool)
+    .await?;
+
+    sqlx::query(
+        r#"
+        INSERT INTO bridge_settlement_outbox (
+            idempotency_key, protocol, status, work_id, content_hash, evidence_hash,
+            provenance_hash, payload, attempt_count, max_attempts, claimed_at, updated_at
+        )
+        VALUES (
+            'idem-stale-c2-unsigned-expired', 'circle_cctp', 'in_flight', $1, $2, $2,
+            $2, $3, 1, 3, NOW() - INTERVAL '6 minutes', NOW() - INTERVAL '6 minutes'
+        )
+        "#,
+    )
+    .bind(work_c2)
+    .bind(&prov_hash)
+    .bind(&payload_c2)
+    .execute(&pool)
+    .await?;
+
+    // (c3) Stale in_flight + no replay row with attempt_count >= max_attempts -> dead_letter
+    let work_c3 = "arkhe:work:stale-exhausted-c3";
+    let (_nonce_c3, payload_c3) = make_payload(work_c3, 906, 0x66);
+
+    sqlx::query(
+        r#"
+        INSERT INTO bridge_settlement_outbox (
+            idempotency_key, protocol, status, work_id, content_hash, evidence_hash,
+            provenance_hash, payload, attempt_count, max_attempts, claimed_at, updated_at
+        )
+        VALUES (
+            'idem-stale-c3-exhausted', 'circle_cctp', 'in_flight', $1, $2, $2,
+            $2, $3, 3, 3, NOW() - INTERVAL '5 minutes', NOW() - INTERVAL '5 minutes'
+        )
+        "#,
+    )
+    .bind(work_c3)
+    .bind(&prov_hash)
+    .bind(&payload_c3)
+    .execute(&pool)
+    .await?;
+
+    // (d) Recent in_flight within in_flight_lease_ttl -> must remain untouched
+    let work_d = "arkhe:work:fresh-inflight-d";
+    let (_nonce_d, payload_d) = make_payload(work_d, 907, 0x77);
+
+    sqlx::query(
+        r#"
+        INSERT INTO bridge_settlement_outbox (
+            idempotency_key, protocol, status, work_id, content_hash, evidence_hash,
+            provenance_hash, payload, attempt_count, max_attempts, claimed_at, updated_at
+        )
+        VALUES (
+            'idem-fresh-d-inflight', 'circle_cctp', 'in_flight', $1, $2, $2,
+            $2, $3, 1, 3, NOW(), NOW()
+        )
+        "#,
+    )
+    .bind(work_d)
+    .bind(&prov_hash)
+    .bind(&payload_d)
+    .execute(&pool)
+    .await?;
+
+    // Recover in oldest-first order: (a), (b1), (b2), (c1), (c2), (c3), then Empty for (d).
+    let out_a = worker
+        .recover_stale_in_flight_one(BridgeProtocol::CircleCctp)
+        .await?;
+    assert_eq!(
+        out_a,
+        OutboxStepOutcome::Settled {
+            idempotency_key: "idem-stale-a-settled".into(),
+            protocol: BridgeProtocol::CircleCctp,
+            receipt_id: nonce_a.clone(),
+            solana_tx_signature: sig_a.into(),
+        }
+    );
+    let receipt_a_count: i64 = sqlx::query(
+        "SELECT COUNT(*) AS count FROM cross_chain_receipts WHERE receipt_id = $1 AND status = 'settled'",
+    )
+    .bind(&nonce_a)
+    .fetch_one(&pool)
+    .await?
+    .try_get("count")?;
+    assert_eq!(
+        receipt_a_count, 1,
+        "scenario (a) must backfill cross_chain_receipts when replay is already settled"
+    );
+
+    let out_b1 = worker
+        .recover_stale_in_flight_one(BridgeProtocol::CircleCctp)
+        .await?;
+    match out_b1 {
+        OutboxStepOutcome::ReconciliationRequired {
+            idempotency_key,
+            solana_tx_signature,
+            ..
+        } => {
+            assert_eq!(idempotency_key, "idem-stale-b1-reconcile");
+            assert_eq!(solana_tx_signature.as_deref(), Some(sig_b1));
+        }
+        other => panic!("expected ReconciliationRequired for (b1), got {other:?}"),
+    }
+
+    let out_b2 = worker
+        .recover_stale_in_flight_one(BridgeProtocol::CircleCctp)
+        .await?;
+    match out_b2 {
+        OutboxStepOutcome::ReconciliationRequired {
+            idempotency_key,
+            solana_tx_signature,
+            ..
+        } => {
+            assert_eq!(idempotency_key, "idem-stale-b2-inflight-sig");
+            assert_eq!(solana_tx_signature.as_deref(), Some(sig_b2));
+        }
+        other => panic!("expected ReconciliationRequired for (b2), got {other:?}"),
+    }
+    let replay_b2_status: String = sqlx::query(
+        "SELECT status FROM bridge_settlement_replay WHERE protocol = 'circle_cctp' AND deterministic_nonce = $1",
+    )
+    .bind(&nonce_b2)
+    .fetch_one(&pool)
+    .await?
+    .try_get("status")?;
+    assert_eq!(
+        replay_b2_status, "reconciliation_required",
+        "scenario (b2) must lock replay ledger fail-closed in reconciliation_required"
+    );
+
+    let out_c1 = worker
+        .recover_stale_in_flight_one(BridgeProtocol::CircleCctp)
+        .await?;
+    match out_c1 {
+        OutboxStepOutcome::Retried {
+            idempotency_key,
+            attempt_count,
+            ..
+        } => {
+            assert_eq!(idempotency_key, "idem-stale-c1-missing");
+            assert_eq!(attempt_count, 1);
+        }
+        other => panic!("expected Retried for (c1), got {other:?}"),
+    }
+    let c1_row = sqlx::query(
+        "SELECT status, (next_attempt_at > NOW() + INTERVAL '1 second') AS has_backoff FROM bridge_settlement_outbox WHERE idempotency_key = 'idem-stale-c1-missing'",
+    )
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(c1_row.try_get::<String, _>("status")?, "queued");
+    assert!(
+        c1_row.try_get::<bool, _>("has_backoff")?,
+        "scenario (c1) must requeue with retry_backoff"
+    );
+
+    let out_c2 = worker
+        .recover_stale_in_flight_one(BridgeProtocol::CircleCctp)
+        .await?;
+    match out_c2 {
+        OutboxStepOutcome::Retried {
+            idempotency_key, ..
+        } => assert_eq!(idempotency_key, "idem-stale-c2-unsigned-expired"),
+        other => panic!("expected Retried for (c2), got {other:?}"),
+    }
+
+    let out_c3 = worker
+        .recover_stale_in_flight_one(BridgeProtocol::CircleCctp)
+        .await?;
+    match out_c3 {
+        OutboxStepOutcome::DeadLettered {
+            idempotency_key,
+            attempt_count,
+            ..
+        } => {
+            assert_eq!(idempotency_key, "idem-stale-c3-exhausted");
+            assert_eq!(attempt_count, 3);
+        }
+        other => panic!("expected DeadLettered for (c3), got {other:?}"),
+    }
+
+    // (d) Fresh in_flight row must not be touched.
+    let out_d = worker
+        .recover_stale_in_flight_one(BridgeProtocol::CircleCctp)
+        .await?;
+    assert_eq!(
+        out_d,
+        OutboxStepOutcome::Empty,
+        "scenario (d) recent in_flight row within lease TTL must remain untouched"
+    );
+    let fresh_status: String = sqlx::query(
+        "SELECT status FROM bridge_settlement_outbox WHERE idempotency_key = 'idem-fresh-d-inflight'",
+    )
+    .fetch_one(&pool)
+    .await?
+    .try_get("status")?;
+    assert_eq!(fresh_status, "in_flight");
+
+    assert_eq!(
+        rpc_state.send_calls.load(Ordering::SeqCst),
+        0,
+        "stale in_flight recovery must never dispatch sendTransaction"
+    );
+
+    // Verify (b1) and (b2) can now be finalized end-to-end by run_isolated_workers without re-dispatch.
+    {
+        let mut confirmed = rpc_state.confirmed_signatures.write().await;
+        confirmed.insert(sig_b1.to_owned());
+        confirmed.insert(sig_b2.to_owned());
+    }
+
+    let (shutdown_tx, shutdown_rx) = watch::channel(false);
+    let workers_handle = tokio::spawn({
+        let worker = worker.clone();
+        async move {
+            worker.run_isolated_workers(shutdown_rx).await;
+        }
+    });
+
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        let settled_b: i64 = sqlx::query(
+            r#"
+            SELECT COUNT(*) AS count
+            FROM bridge_settlement_outbox
+            WHERE idempotency_key IN ('idem-stale-b1-reconcile', 'idem-stale-b2-inflight-sig')
+              AND status = 'settled'
+            "#,
+        )
+        .fetch_one(&pool)
+        .await?
+        .try_get("count")?;
+        if settled_b == 2 {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "timed out waiting for recovered reconciliation_required rows (b1, b2) to settle"
+        );
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+
+    assert_eq!(
+        rpc_state.send_calls.load(Ordering::SeqCst),
+        0,
+        "reconciling recovered (b1, b2) must finalize without sendTransaction"
+    );
+
+    let fresh_status_after: String = sqlx::query(
+        "SELECT status FROM bridge_settlement_outbox WHERE idempotency_key = 'idem-fresh-d-inflight'",
+    )
+    .fetch_one(&pool)
+    .await?
+    .try_get("status")?;
+    assert_eq!(
+        fresh_status_after, "in_flight",
+        "scenario (d) must still be untouched while workers run within lease TTL"
+    );
+
+    let _ = shutdown_tx.send(true);
+    tokio::time::timeout(Duration::from_secs(3), workers_handle)
         .await
         .expect("isolated workers must shut down cleanly")?;
 

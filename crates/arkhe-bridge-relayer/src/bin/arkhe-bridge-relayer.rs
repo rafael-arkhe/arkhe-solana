@@ -241,6 +241,12 @@ async fn run() -> Result<(), BridgeRelayerError> {
         .and_then(|v| v.trim().parse().ok())
         .map(|v: usize| v.max(1))
         .unwrap_or(4);
+    let in_flight_lease_secs: u64 = env::var("BRIDGE_OUTBOX_IN_FLIGHT_LEASE_SECS")
+        .ok()
+        .and_then(|v| v.trim().parse().ok())
+        .map(|v: u64| v.max(1))
+        .unwrap_or(PgBridgeReplayStore::DEFAULT_IN_FLIGHT_LEASE_TTL.as_secs());
+    let in_flight_lease_ttl = Duration::from_secs(in_flight_lease_secs);
 
     let pool = PgPoolOptions::new()
         .max_connections(16)
@@ -256,7 +262,9 @@ async fn run() -> Result<(), BridgeRelayerError> {
         submitter_config,
         signer_key.to_bytes(),
     )?);
-    let replay_store = Arc::new(PgBridgeReplayStore::new(pool.clone()));
+    let replay_store = Arc::new(
+        PgBridgeReplayStore::new(pool.clone()).with_in_flight_lease_ttl(in_flight_lease_ttl),
+    );
     let iris_client = Arc::new(
         CircleIrisClient::new(&circle_iris_url)
             .map_err(|e| BridgeRelayerError::InvalidConfig(e.to_string()))?,
@@ -283,6 +291,7 @@ async fn run() -> Result<(), BridgeRelayerError> {
             reconcile_poll_interval: Duration::from_millis(reconcile_poll_interval_ms),
             reconcile_backoff: Duration::from_secs(reconcile_backoff_secs),
             reconcile_every_n_ticks,
+            in_flight_lease_ttl,
         },
     );
 

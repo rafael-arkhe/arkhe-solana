@@ -48,6 +48,29 @@ pub struct DeadLetterEntry {
     pub dead_lettered_at: Option<DateTime<Utc>>,
 }
 
+/// Authoritative state of a `(protocol, deterministic_nonce)` row in
+/// `bridge_settlement_replay`, used by outbox crash recovery to decide fail-closed
+/// transitions without risking duplicate Solana dispatch.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ReplayRowState {
+    /// No replay ledger row exists for `(protocol, deterministic_nonce)`.
+    Missing,
+    /// Replay ledger confirms the settlement already landed on-chain.
+    Settled { solana_tx_signature: String },
+    /// Replay ledger locked this settlement for on-chain reconciliation.
+    ReconciliationRequired {
+        solana_tx_signature: Option<String>,
+        last_error: Option<String>,
+    },
+    /// Replay ledger still holds an `in_flight` lease.
+    InFlight {
+        solana_tx_signature: Option<String>,
+        lease_expired: bool,
+    },
+    /// Replay ledger moved this settlement to `dead_letter`.
+    DeadLetter { last_error: Option<String> },
+}
+
 /// Reconciliation view wire-compatible with `arkhe_provenance_mcp::settlement::CrossChainReceipt`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ReconciliationReceipt {
@@ -425,6 +448,87 @@ impl PgBridgeReplayStore {
                     .map_err(|e| BridgeRelayerError::Database(e.to_string()))?,
             ))),
             None => Ok(None),
+        }
+    }
+
+    /// Inspects the authoritative replay ledger state for `(protocol, deterministic_nonce)`.
+    pub async fn inspect_replay_state(
+        &self,
+        protocol: BridgeProtocol,
+        deterministic_nonce: &str,
+    ) -> Result<ReplayRowState, BridgeRelayerError> {
+        let lease_micros = i64::try_from(self.in_flight_lease_ttl.as_micros()).map_err(|_| {
+            BridgeRelayerError::InvalidConfig(
+                "in_flight_lease_ttl exceeds PostgreSQL interval range".into(),
+            )
+        })?;
+        let lease_ttl = PgInterval {
+            months: 0,
+            days: 0,
+            microseconds: lease_micros,
+        };
+
+        let row = sqlx::query(
+            r#"
+            SELECT status,
+                   solana_tx_signature,
+                   last_error,
+                   (updated_at < NOW() - $3) AS lease_expired
+            FROM bridge_settlement_replay
+            WHERE protocol = $1
+              AND deterministic_nonce = $2
+            "#,
+        )
+        .bind(protocol.as_str())
+        .bind(deterministic_nonce)
+        .bind(lease_ttl)
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(|e| BridgeRelayerError::Database(e.to_string()))?;
+
+        let Some(row) = row else {
+            return Ok(ReplayRowState::Missing);
+        };
+
+        let status: String = row
+            .try_get("status")
+            .map_err(|e| BridgeRelayerError::Database(e.to_string()))?;
+        let solana_tx_signature: Option<String> = row
+            .try_get::<Option<String>, _>("solana_tx_signature")
+            .map_err(|e| BridgeRelayerError::Database(e.to_string()))?
+            .filter(|s| !s.trim().is_empty());
+        let last_error: Option<String> = row
+            .try_get("last_error")
+            .map_err(|e| BridgeRelayerError::Database(e.to_string()))?;
+        let lease_expired: bool = row
+            .try_get("lease_expired")
+            .map_err(|e| BridgeRelayerError::Database(e.to_string()))?;
+
+        match status.as_str() {
+            "settled" => match solana_tx_signature {
+                Some(sig) => Ok(ReplayRowState::Settled {
+                    solana_tx_signature: sig,
+                }),
+                None => Ok(ReplayRowState::ReconciliationRequired {
+                    solana_tx_signature: None,
+                    last_error: Some(
+                        "settled replay row missing solana_tx_signature; manual reconciliation required"
+                            .into(),
+                    ),
+                }),
+            },
+            "reconciliation_required" => Ok(ReplayRowState::ReconciliationRequired {
+                solana_tx_signature,
+                last_error,
+            }),
+            "in_flight" => Ok(ReplayRowState::InFlight {
+                solana_tx_signature,
+                lease_expired,
+            }),
+            "dead_letter" => Ok(ReplayRowState::DeadLetter { last_error }),
+            other => Err(BridgeRelayerError::Database(format!(
+                "unknown bridge_settlement_replay status '{other}'"
+            ))),
         }
     }
 
