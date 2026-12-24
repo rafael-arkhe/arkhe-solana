@@ -112,6 +112,7 @@ pub struct ManagedCctpSolanaPort {
     poll_interval: Duration,
     max_confirm_polls: u32,
     http: Client,
+    http_config: BridgeHttpConfig,
 }
 
 impl ManagedCctpSolanaPort {
@@ -131,7 +132,12 @@ impl ManagedCctpSolanaPort {
             poll_interval: config.poll_interval,
             max_confirm_polls: config.max_confirm_polls.max(1),
             http,
+            http_config: config.http_config,
         })
+    }
+
+    pub fn http_config(&self) -> &BridgeHttpConfig {
+        &self.http_config
     }
 
     async fn confirm_signature(&self, signature: &str) -> Result<(), CctpError> {
@@ -162,7 +168,6 @@ impl ManagedCctpSolanaPort {
                     ),
                 });
             }
-
             if !resp.status().is_success() {
                 return Err(CctpError::ReconciliationRequired {
                     solana_tx_signature: Some(signature.to_owned()),

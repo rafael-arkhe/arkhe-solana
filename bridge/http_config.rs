@@ -65,7 +65,7 @@ impl BridgeHttpConfig {
 }
 
 /// Validates `config` and constructs a `reqwest::Client` with explicit connect/request timeouts
-/// and `Policy::none()` redirect handling.
+/// and `Policy::none()` redirect handling to prevent SSRF/credential leakage across redirects.
 pub fn build_bridge_http_client(config: &BridgeHttpConfig) -> Result<Client, String> {
     config.validate()?;
     Client::builder()
@@ -119,6 +119,9 @@ pub async fn read_bounded_http_body(
     mut resp: Response,
     max_bytes: usize,
 ) -> Result<Vec<u8>, String> {
+    if max_bytes == 0 {
+        return Err("HTTP response max_bytes must be non-zero".into());
+    }
     if let Some(content_length) = resp.content_length() {
         if content_length > max_bytes as u64 {
             return Err(format!(
@@ -285,6 +288,7 @@ mod tests {
     #[test]
     fn validate_bridge_endpoint_url_enforces_scheme_and_ssrf_blocks() {
         for valid in [
+            "https://iris-api.circle.com/",
             "https://api.mainnet-beta.solana.com/",
             "http://127.0.0.1:8899/",
             "http://localhost:8080",
@@ -300,6 +304,8 @@ mod tests {
             "",
             "   ",
             "not-a-url",
+            "file:///etc/passwd",
+            "gopher://127.0.0.1:70/",
             "http://example.com/rpc",
             "ftp://example.com/rpc",
             "https://user:pass@example.com/rpc",
@@ -307,6 +313,7 @@ mod tests {
             "http://user:pass@127.0.0.1:8899",
             "http://169.254.169.254/latest/meta-data",
             "https://169.254.169.254/latest/meta-data",
+            "http://169.254.170.2/v2/credentials",
             "https://169.254.0.1/rpc",
             "https://[fe80::1]/rpc",
             "https://[febf::1]/rpc",
@@ -321,6 +328,7 @@ mod tests {
             "https://metadata.google.internal/computeMetadata/v1/",
             "https://metadata.google.internal./computeMetadata/v1/",
             "https://sub.metadata.google.internal/",
+            "https://metadata.goog/",
             "https://instance-data.ec2.internal/",
         ] {
             assert!(
