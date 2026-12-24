@@ -1,6 +1,7 @@
-use reqwest::{Client, Response};
+use reqwest::{Client, Response, Url};
 use serde::{Deserialize, Serialize};
 use std::future::Future;
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::time::Duration;
 
 /// Default TCP/TLS connect timeout for outbound bridge HTTP clients.
@@ -15,8 +16,110 @@ pub const DEFAULT_BRIDGE_HTTP_MAX_TRANSIENT_RETRIES: u32 = 2;
 /// Upper bound on configured transient retries to keep outbound retry budgets bounded.
 pub const MAX_BRIDGE_HTTP_TRANSIENT_RETRIES: u32 = 10;
 
+/// Default maximum response body size (1 MiB) accepted from outbound bridge HTTP endpoints.
+pub const DEFAULT_MAX_BRIDGE_RESPONSE_BYTES: usize = 1024 * 1024;
+
 const BASE_RETRY_BACKOFF: Duration = Duration::from_millis(50);
 const MAX_RETRY_BACKOFF: Duration = Duration::from_secs(1);
+
+const BLOCKED_CLOUD_METADATA_HOSTS: &[&str] = &[
+    "metadata.google.internal",
+    "metadata.goog",
+    "metadata",
+    "instance-data",
+    "instance-data.ec2.internal",
+];
+const ALIBABA_CLOUD_METADATA_IP: Ipv4Addr = Ipv4Addr::new(100, 100, 100, 200);
+const AWS_IMDS_IPV6: Ipv6Addr = Ipv6Addr::new(0xfd00, 0x0ec2, 0, 0, 0, 0, 0, 0x0254);
+
+/// Validates an outbound bridge endpoint URL fail-closed:
+/// - rejects empty or malformed URLs
+/// - allows only `http` and `https` schemes
+/// - rejects embedded credentials (`user:pass@host`)
+/// - rejects cloud metadata, link-local, and unspecified hosts (e.g. `169.254.169.254`)
+///
+/// Returns the trimmed URL without trailing slashes.
+pub fn validate_bridge_endpoint_url(raw_url: &str, field_name: &str) -> Result<String, String> {
+    let trimmed = raw_url.trim();
+    if trimmed.is_empty() {
+        return Err(format!("{field_name} must not be empty"));
+    }
+
+    let parsed =
+        Url::parse(trimmed).map_err(|e| format!("{field_name} is not a valid HTTP(S) URL: {e}"))?;
+
+    match parsed.scheme() {
+        "http" | "https" => {}
+        scheme => {
+            return Err(format!(
+                "{field_name} scheme '{scheme}' is not allowed (only http/https)"
+            ));
+        }
+    }
+
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        return Err(format!(
+            "{field_name} must not contain embedded credentials"
+        ));
+    }
+
+    let host = parsed
+        .host_str()
+        .filter(|h| !h.is_empty())
+        .ok_or_else(|| format!("{field_name} must include a valid host"))?;
+
+    if is_blocked_endpoint_host(host) {
+        return Err(format!(
+            "{field_name} host '{host}' is disallowed (cloud metadata, link-local, or unspecified address)"
+        ));
+    }
+
+    Ok(trimmed.trim_end_matches('/').to_owned())
+}
+
+fn is_blocked_endpoint_host(host: &str) -> bool {
+    let normalized = host.trim_end_matches('.').to_ascii_lowercase();
+    if BLOCKED_CLOUD_METADATA_HOSTS.contains(&normalized.as_str()) {
+        return true;
+    }
+
+    let bare = normalized
+        .strip_prefix('[')
+        .and_then(|s| s.strip_suffix(']'))
+        .unwrap_or(&normalized);
+
+    match bare.parse::<IpAddr>() {
+        Ok(IpAddr::V4(v4)) => is_blocked_ipv4(v4),
+        Ok(IpAddr::V6(v6)) => is_blocked_ipv6(v6),
+        Err(_) => false,
+    }
+}
+
+fn is_blocked_ipv4(ip: Ipv4Addr) -> bool {
+    ip.is_link_local() || ip.is_unspecified() || ip == ALIBABA_CLOUD_METADATA_IP
+}
+
+fn is_blocked_ipv6(ip: Ipv6Addr) -> bool {
+    if ip.is_unspecified() || ip == AWS_IMDS_IPV6 {
+        return true;
+    }
+    if (ip.segments()[0] & 0xffc0) == 0xfe80 {
+        return true;
+    }
+    if let Some(mapped_v4) = ip.to_ipv4_mapped() {
+        return is_blocked_ipv4(mapped_v4);
+    }
+    false
+}
+
+/// Reads an HTTP response body into memory while enforcing a hard upper bound of `max_bytes`.
+pub async fn read_bounded_response_bytes(
+    resp: Response,
+    max_bytes: usize,
+) -> Result<Vec<u8>, String> {
+    let _ = (resp, max_bytes);
+    Err("read_bounded_response_bytes not yet implemented".into())
+}
 
 /// Shared outbound HTTP resilience configuration for bridge attestation and guardian sync clients.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
