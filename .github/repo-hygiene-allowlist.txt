@@ -4,6 +4,7 @@
 #   forbidden-dir:<relative-path>
 #   orphan-crate:<relative-path>
 #   unlisted-crate:<relative-path>
+#   unsafe-pickle:<relative-path>
 
 # Vendored @arkhe/i18n-pt-br tarball consumed by frontend and ci.yml
 forbidden-dir:vendor/arkhe-i18n-pt-br-0.1.0.tgz

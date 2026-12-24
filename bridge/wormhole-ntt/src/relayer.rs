@@ -5,6 +5,7 @@ use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use sqlx::{PgPool, Row};
 use std::collections::HashMap;
+use std::net::IpAddr;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -571,6 +572,116 @@ impl WormholeNttRelayer {
     }
 }
 
+/// Maximum allowed byte size for managed Wormhole executor and Solana RPC HTTP responses (2 MiB).
+pub const MAX_EXECUTOR_RESPONSE_BYTES: usize = 2 * 1024 * 1024;
+/// Default TCP/TLS connect timeout for managed Wormhole executor HTTP calls.
+pub const EXECUTOR_HTTP_CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
+/// Default end-to-end request timeout for managed Wormhole executor HTTP calls.
+pub const EXECUTOR_HTTP_REQUEST_TIMEOUT: Duration = Duration::from_secs(15);
+
+/// Validates an outbound HTTP endpoint URL for `ManagedWormholeExecutorPort`.
+///
+/// Enforces:
+/// - `https://` scheme, or `http://` strictly for loopback hosts (`127.0.0.0/8`, `::1`, `localhost`)
+/// - no embedded `user:pass@` credentials
+/// - no link-local (`169.254.0.0/16`, `fe80::/10`), unspecified (`0.0.0.0`, `::`), or cloud metadata hosts
+pub fn validate_executor_endpoint_url(
+    field: &str,
+    raw_url: &str,
+) -> Result<reqwest::Url, WormholeNttError> {
+    let trimmed = raw_url.trim();
+    if trimmed.is_empty() {
+        return Err(WormholeNttError::InvalidRequest(format!(
+            "{field} must not be empty"
+        )));
+    }
+    let parsed = reqwest::Url::parse(trimmed).map_err(|e| {
+        WormholeNttError::InvalidRequest(format!("invalid {field} '{trimmed}': {e}"))
+    })?;
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        return Err(WormholeNttError::InvalidRequest(format!(
+            "{field} must not contain embedded userinfo credentials"
+        )));
+    }
+    let host = parsed.host_str().filter(|h| !h.is_empty()).ok_or_else(|| {
+        WormholeNttError::InvalidRequest(format!("{field} must include a valid host"))
+    })?;
+    let host_unbracketed = host
+        .strip_prefix('[')
+        .and_then(|s| s.strip_suffix(']'))
+        .unwrap_or(host);
+    let is_loopback = if let Ok(ip) = host_unbracketed.parse::<IpAddr>() {
+        match ip {
+            IpAddr::V4(v4) => {
+                if v4.is_link_local() || v4.is_unspecified() {
+                    return Err(WormholeNttError::InvalidRequest(format!(
+                        "{field} host '{host}' is in a forbidden link-local/metadata range"
+                    )));
+                }
+                v4.is_loopback()
+            }
+            IpAddr::V6(v6) => {
+                let is_link_local_v6 = (v6.segments()[0] & 0xffc0) == 0xfe80;
+                let mapped_forbidden = v6
+                    .to_ipv4_mapped()
+                    .is_some_and(|v4| v4.is_link_local() || v4.is_unspecified());
+                if is_link_local_v6 || v6.is_unspecified() || mapped_forbidden {
+                    return Err(WormholeNttError::InvalidRequest(format!(
+                        "{field} host '{host}' is in a forbidden link-local/metadata range"
+                    )));
+                }
+                v6.is_loopback() || v6.to_ipv4_mapped().is_some_and(|v4| v4.is_loopback())
+            }
+        }
+    } else {
+        let normalized = host_unbracketed.trim_end_matches('.').to_ascii_lowercase();
+        if matches!(
+            normalized.as_str(),
+            "metadata.google.internal"
+                | "metadata.goog"
+                | "metadata"
+                | "instance-data"
+                | "metadata.azure.internal"
+        ) {
+            return Err(WormholeNttError::InvalidRequest(format!(
+                "{field} host '{host}' targets a forbidden metadata endpoint"
+            )));
+        }
+        normalized == "localhost" || normalized.ends_with(".localhost")
+    };
+
+    match parsed.scheme() {
+        "https" => Ok(parsed),
+        "http" if is_loopback => Ok(parsed),
+        scheme => Err(WormholeNttError::InvalidRequest(format!(
+            "{field} must use https:// (or http:// only for loopback), got '{scheme}://{host}'"
+        ))),
+    }
+}
+
+async fn read_bounded_response_bytes(
+    mut resp: reqwest::Response,
+    max_bytes: usize,
+) -> Result<Vec<u8>, String> {
+    if let Some(content_len) = resp.content_length() {
+        if content_len > max_bytes as u64 {
+            return Err(format!(
+                "HTTP response Content-Length ({content_len} bytes) exceeds maximum allowed ({max_bytes} bytes)"
+            ));
+        }
+    }
+    let mut body = Vec::new();
+    while let Some(chunk) = resp.chunk().await.map_err(|e| e.to_string())? {
+        if body.len().saturating_add(chunk.len()) > max_bytes {
+            return Err(format!(
+                "HTTP response body exceeds maximum allowed size ({max_bytes} bytes)"
+            ));
+        }
+        body.extend_from_slice(&chunk);
+    }
+    Ok(body)
+}
+
 /// Configuration for delegating Wormhole NTT Solana redemption to a managed executor service
 /// and confirming on-chain completion via Solana JSON-RPC.
 #[derive(Debug, Clone)]
@@ -581,6 +692,8 @@ pub struct ManagedWormholeExecutorConfig {
     pub api_key: Option<String>,
     pub poll_interval: Duration,
     pub max_confirm_polls: u32,
+    pub connect_timeout: Duration,
+    pub request_timeout: Duration,
 }
 
 impl ManagedWormholeExecutorConfig {
@@ -596,6 +709,8 @@ impl ManagedWormholeExecutorConfig {
             api_key: None,
             poll_interval: Duration::from_millis(250),
             max_confirm_polls: 40,
+            connect_timeout: EXECUTOR_HTTP_CONNECT_TIMEOUT,
+            request_timeout: EXECUTOR_HTTP_REQUEST_TIMEOUT,
         }
     }
 
@@ -607,6 +722,12 @@ impl ManagedWormholeExecutorConfig {
     pub fn with_polling(mut self, poll_interval: Duration, max_confirm_polls: u32) -> Self {
         self.poll_interval = poll_interval;
         self.max_confirm_polls = max_confirm_polls;
+        self
+    }
+
+    pub fn with_timeouts(mut self, connect_timeout: Duration, request_timeout: Duration) -> Self {
+        self.connect_timeout = connect_timeout;
+        self.request_timeout = request_timeout;
         self
     }
 }
@@ -636,16 +757,24 @@ pub struct ManagedWormholeExecutorPort {
 
 impl ManagedWormholeExecutorPort {
     pub fn new(config: ManagedWormholeExecutorConfig) -> Result<Self, WormholeNttError> {
-        let executor_base_url = config.executor_base_url.trim_end_matches('/').to_owned();
-        if executor_base_url.is_empty() {
+        let executor_base_url =
+            validate_executor_endpoint_url("executor_base_url", &config.executor_base_url)?
+                .as_str()
+                .trim_end_matches('/')
+                .to_owned();
+        let solana_rpc_url =
+            validate_executor_endpoint_url("solana_rpc_url", &config.solana_rpc_url)?
+                .as_str()
+                .trim_end_matches('/')
+                .to_owned();
+        if config.connect_timeout.is_zero() {
             return Err(WormholeNttError::InvalidRequest(
-                "executor_base_url must not be empty".into(),
+                "connect_timeout must be non-zero".into(),
             ));
         }
-        let solana_rpc_url = config.solana_rpc_url.trim_end_matches('/').to_owned();
-        if solana_rpc_url.is_empty() {
+        if config.request_timeout.is_zero() {
             return Err(WormholeNttError::InvalidRequest(
-                "solana_rpc_url must not be empty".into(),
+                "request_timeout must be non-zero".into(),
             ));
         }
         let ntt_manager_program_id = config.ntt_manager_program_id.trim().to_owned();
@@ -663,6 +792,9 @@ impl ManagedWormholeExecutorPort {
             )));
         }
         let http = reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .connect_timeout(config.connect_timeout)
+            .timeout(config.request_timeout)
             .build()
             .map_err(|e| WormholeNttError::Transport(e.to_string()))?;
         Ok(Self {
@@ -705,13 +837,18 @@ impl ManagedWormholeExecutorPort {
                 });
             }
 
-            let body: serde_json::Value =
-                resp.json()
-                    .await
-                    .map_err(|e| WormholeNttError::ReconciliationRequired {
-                        solana_tx_signature: Some(signature.to_owned()),
-                        reason: format!("invalid Solana RPC JSON: {e}"),
-                    })?;
+            let body_bytes = read_bounded_response_bytes(resp, MAX_EXECUTOR_RESPONSE_BYTES)
+                .await
+                .map_err(|e| WormholeNttError::ReconciliationRequired {
+                    solana_tx_signature: Some(signature.to_owned()),
+                    reason: format!("Solana RPC response error: {e}"),
+                })?;
+            let body: serde_json::Value = serde_json::from_slice(&body_bytes).map_err(|e| {
+                WormholeNttError::ReconciliationRequired {
+                    solana_tx_signature: Some(signature.to_owned()),
+                    reason: format!("invalid Solana RPC JSON: {e}"),
+                }
+            })?;
 
             if let Some(err) = body.get("error") {
                 return Err(WormholeNttError::ReconciliationRequired {
@@ -778,9 +915,10 @@ impl ManagedWormholeExecutorPort {
             )));
         }
 
-        let body: serde_json::Value = resp
-            .json()
+        let body_bytes = read_bounded_response_bytes(resp, MAX_EXECUTOR_RESPONSE_BYTES)
             .await
+            .map_err(|e| WormholeNttError::Transport(format!("Solana RPC response error: {e}")))?;
+        let body: serde_json::Value = serde_json::from_slice(&body_bytes)
             .map_err(|e| WormholeNttError::Transport(format!("invalid Solana RPC JSON: {e}")))?;
 
         let value = body.pointer("/result/value").ok_or_else(|| {
@@ -843,7 +981,10 @@ impl SolanaNttPort for ManagedWormholeExecutorPort {
 
         if !resp.status().is_success() {
             let status = resp.status();
-            let err_text = resp.text().await.unwrap_or_default();
+            let err_text = read_bounded_response_bytes(resp, MAX_EXECUTOR_RESPONSE_BYTES)
+                .await
+                .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
+                .unwrap_or_default();
             if status.is_server_error() {
                 return Err(WormholeNttError::ReconciliationRequired {
                     solana_tx_signature: None,
@@ -855,13 +996,19 @@ impl SolanaNttPort for ManagedWormholeExecutorPort {
             )));
         }
 
+        let resp_bytes = read_bounded_response_bytes(resp, MAX_EXECUTOR_RESPONSE_BYTES)
+            .await
+            .map_err(|e| WormholeNttError::ReconciliationRequired {
+                solana_tx_signature: None,
+                reason: format!("managed Wormhole executor response error: {e}"),
+            })?;
         let executed: ManagedNttExecuteResponse =
-            resp.json()
-                .await
-                .map_err(|e| WormholeNttError::ReconciliationRequired {
+            serde_json::from_slice(&resp_bytes).map_err(|e| {
+                WormholeNttError::ReconciliationRequired {
                     solana_tx_signature: None,
                     reason: format!("invalid managed Wormhole executor response: {e}"),
-                })?;
+                }
+            })?;
 
         if executed.solana_tx_signature.trim().is_empty() {
             return Err(WormholeNttError::ReconciliationRequired {
@@ -885,5 +1032,252 @@ impl SolanaNttPort for ManagedWormholeExecutorPort {
             })?;
         }
         Ok(executed.solana_tx_signature)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::types::NttRoyaltyPayload;
+    use axum::{
+        http::{header, HeaderMap, StatusCode},
+        routing::{any, post},
+        Json, Router,
+    };
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    use tokio::net::TcpListener;
+
+    const VALID_PROGRAM_ID: &str = "11111111111111111111111111111111";
+
+    fn confirmed_signature_rpc_response() -> (StatusCode, Json<serde_json::Value>) {
+        (
+            StatusCode::OK,
+            Json(serde_json::json!({
+                "jsonrpc": "2.0",
+                "id": 1,
+                "result": {
+                    "value": [{ "err": null, "confirmationStatus": "confirmed" }]
+                }
+            })),
+        )
+    }
+
+    fn sample_verified_vaa() -> VerifiedVaa {
+        VerifiedVaa {
+            version: 1,
+            guardian_set_index: 4,
+            signature_count: 13,
+            timestamp: 1_700_000_000,
+            nonce: 1,
+            emitter_chain: 2,
+            emitter_address: "b".repeat(64),
+            sequence: 7,
+            consistency_level: 1,
+            vaa_hash: "a".repeat(64),
+            payload: NttRoyaltyPayload {
+                work_id: "arkhe:work:hardening-test".into(),
+                provenance_hash: "c".repeat(64),
+                amount_minor_units: 1_000_000,
+                recipient: VALID_PROGRAM_ID.into(),
+                mode: NttMode::Burning,
+            },
+        }
+    }
+
+    #[test]
+    fn managed_executor_rejects_invalid_and_metadata_urls() {
+        let valid_loopback = "http://127.0.0.1:8899";
+        let default_cfg =
+            ManagedWormholeExecutorConfig::new(valid_loopback, valid_loopback, VALID_PROGRAM_ID);
+        assert_eq!(default_cfg.connect_timeout, EXECUTOR_HTTP_CONNECT_TIMEOUT);
+        assert_eq!(default_cfg.request_timeout, EXECUTOR_HTTP_REQUEST_TIMEOUT);
+
+        for bad_url in [
+            "",
+            "not-a-url",
+            "ftp://executor.example.com",
+            "http://executor.example.com",
+            "http://169.254.169.254/latest/meta-data/",
+            "https://169.254.169.254/latest/meta-data/",
+            "https://[fe80::1]/v1",
+            "https://metadata.google.internal/computeMetadata/v1/",
+            "https://user:pass@executor.example.com",
+        ] {
+            let err_exec = ManagedWormholeExecutorPort::new(ManagedWormholeExecutorConfig::new(
+                bad_url,
+                valid_loopback,
+                VALID_PROGRAM_ID,
+            ));
+            assert!(
+                err_exec.is_err(),
+                "executor_base_url must reject unsafe URL: {bad_url}"
+            );
+
+            let err_rpc = ManagedWormholeExecutorPort::new(ManagedWormholeExecutorConfig::new(
+                valid_loopback,
+                bad_url,
+                VALID_PROGRAM_ID,
+            ));
+            assert!(
+                err_rpc.is_err(),
+                "solana_rpc_url must reject unsafe URL: {bad_url}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn managed_executor_rejects_302_redirect_without_leaking_authorization() {
+        let target_hits = Arc::new(AtomicUsize::new(0));
+        let leaked_auth = Arc::new(AtomicBool::new(false));
+        let hits_clone = Arc::clone(&target_hits);
+        let auth_clone = Arc::clone(&leaked_auth);
+
+        let app = Router::new()
+            .route("/", post(|| async { confirmed_signature_rpc_response() }))
+            .route(
+                "/v1/ntt/execute",
+                post(|| async {
+                    (
+                        StatusCode::FOUND,
+                        [(header::LOCATION, "/redirected-execute")],
+                    )
+                }),
+            )
+            .route(
+                "/redirected-execute",
+                any(move |headers: HeaderMap| {
+                    let hits = Arc::clone(&hits_clone);
+                    let leaked = Arc::clone(&auth_clone);
+                    async move {
+                        hits.fetch_add(1, Ordering::SeqCst);
+                        if headers.contains_key(header::AUTHORIZATION) {
+                            leaked.store(true, Ordering::SeqCst);
+                        }
+                        (
+                            StatusCode::OK,
+                            Json(serde_json::json!({ "solana_tx_signature": "sig-redirected" })),
+                        )
+                    }
+                }),
+            );
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let base_url = format!("http://{addr}");
+        let port = ManagedWormholeExecutorPort::new(
+            ManagedWormholeExecutorConfig::new(&base_url, &base_url, VALID_PROGRAM_ID)
+                .with_api_key("super-secret-bearer-token"),
+        )
+        .expect("loopback config should construct");
+
+        let result = port
+            .complete_ntt_settlement(&sample_verified_vaa(), "nonce-redirect")
+            .await;
+        assert!(
+            result.is_err(),
+            "302 redirect on managed executor must fail closed"
+        );
+        assert_eq!(
+            target_hits.load(Ordering::SeqCst),
+            0,
+            "client must not follow 302 redirect"
+        );
+        assert!(
+            !leaked_auth.load(Ordering::SeqCst),
+            "Authorization header must never be sent to redirect target"
+        );
+
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn managed_executor_enforces_request_timeout() {
+        let app = Router::new()
+            .route("/", post(|| async { confirmed_signature_rpc_response() }))
+            .route(
+                "/v1/ntt/execute",
+                post(|| async {
+                    tokio::time::sleep(Duration::from_secs(2)).await;
+                    (
+                        StatusCode::OK,
+                        Json(serde_json::json!({ "solana_tx_signature": "sig-slow" })),
+                    )
+                }),
+            );
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let base_url = format!("http://{addr}");
+        let port = ManagedWormholeExecutorPort::new(
+            ManagedWormholeExecutorConfig::new(&base_url, &base_url, VALID_PROGRAM_ID)
+                .with_timeouts(Duration::from_secs(1), Duration::from_millis(200)),
+        )
+        .expect("loopback config should construct");
+
+        let started = std::time::Instant::now();
+        let result = port
+            .complete_ntt_settlement(&sample_verified_vaa(), "nonce-timeout")
+            .await;
+        let elapsed = started.elapsed();
+
+        assert!(
+            result.is_err(),
+            "stalled managed executor response must fail with timeout"
+        );
+        assert!(
+            elapsed < Duration::from_millis(1200),
+            "request timeout did not fire promptly: elapsed={elapsed:?}"
+        );
+
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn managed_executor_rejects_response_exceeding_2_mib() {
+        let app = Router::new()
+            .route("/", post(|| async { confirmed_signature_rpc_response() }))
+            .route(
+                "/v1/ntt/execute",
+                post(|| async {
+                    let oversized = serde_json::json!({
+                        "solana_tx_signature": "sig-oversized",
+                        "padding": "x".repeat(MAX_EXECUTOR_RESPONSE_BYTES + 1024),
+                    });
+                    (StatusCode::OK, Json(oversized))
+                }),
+            );
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let base_url = format!("http://{addr}");
+        let port = ManagedWormholeExecutorPort::new(ManagedWormholeExecutorConfig::new(
+            &base_url,
+            &base_url,
+            VALID_PROGRAM_ID,
+        ))
+        .expect("loopback config should construct");
+
+        let result = port
+            .complete_ntt_settlement(&sample_verified_vaa(), "nonce-oversized")
+            .await;
+        assert!(
+            result.is_err(),
+            "executor response exceeding {} bytes must fail closed",
+            MAX_EXECUTOR_RESPONSE_BYTES
+        );
+
+        server.abort();
     }
 }

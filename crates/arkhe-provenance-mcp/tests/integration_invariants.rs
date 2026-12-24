@@ -12,11 +12,12 @@ use arkhe_provenance_mcp::runtime_client::{
     RuntimeEvidenceEnvelope, RuntimeEvidenceError, RuntimeEvidencePort, RuntimeObjectRecord,
 };
 use arkhe_provenance_mcp::settlement::{
-    anchor_account_discriminator, anchor_instruction_discriminator, derive_work_pda,
-    deserialize_legacy_transaction, CrossChainReceipt, NoopSettlementAnchor, OnChainRoyaltyAccount,
-    PreparedSolanaAnchorTx, RoyaltyReceiptSource, RpcSolanaSettlement, SettlementError,
-    SettlementProtocol, SolanaAnchorRequest, SolanaSettlementPort, VerifiedSolanaAnchor,
-    DEFAULT_SOLANA_PROGRAM_ID,
+    anchor_account_discriminator, anchor_instruction_discriminator,
+    build_anchor_authorization_message, derive_checkpoint_pda, derive_work_pda,
+    deserialize_legacy_transaction, verify_ed25519_voucher_instruction, CrossChainReceipt,
+    NoopSettlementAnchor, OnChainRoyaltyAccount, PreparedSolanaAnchorTx, RoyaltyReceiptSource,
+    RpcSolanaSettlement, SettlementError, SettlementProtocol, SolanaAnchorRequest,
+    SolanaSettlementPort, VerifiedSolanaAnchor, ANCHOR_AUTH_MESSAGE_LEN, DEFAULT_SOLANA_PROGRAM_ID,
 };
 use arkhe_provenance_mcp::tools::provenance::{
     ProvenanceError, ProvenanceService, VerifyProvenanceRequest,
@@ -29,6 +30,7 @@ use borsh::BorshSerialize;
 use ed25519_dalek::{Signer, SigningKey, Verifier};
 use serde_json::{json, Value};
 use solana_hash::Hash;
+use solana_instruction::Instruction;
 use solana_pubkey::Pubkey;
 use solana_sdk_ids::system_program;
 use sqlx::postgres::PgPoolOptions;
@@ -281,11 +283,19 @@ async fn verify_provenance_prepares_unsigned_anchor_tx_targeting_deployed_progra
 
     let signing_key = SigningKey::from_bytes(&[42u8; 32]);
     let creator_pubkey = Pubkey::new_from_array(signing_key.verifying_key().to_bytes());
+    let voucher_authority = Arc::new(SigningKey::from_bytes(&[19u8; 32]));
+    let voucher_authority_pubkey =
+        Pubkey::new_from_array(voucher_authority.verifying_key().to_bytes());
 
     let ledger = FakeUsageLedger::default();
     let preflight = FakePreflight::default();
-    let settlement =
-        RpcSolanaSettlement::new(format!("http://{addr}"), DEFAULT_SOLANA_PROGRAM_ID).unwrap();
+    let settlement = RpcSolanaSettlement::with_signers(
+        format!("http://{addr}"),
+        DEFAULT_SOLANA_PROGRAM_ID,
+        None,
+        Some(voucher_authority),
+    )
+    .unwrap();
 
     let service = ProvenanceService::with_settlement(
         Arc::new(ledger.clone()),
@@ -314,7 +324,17 @@ async fn verify_provenance_prepares_unsigned_anchor_tx_targeting_deployed_progra
     assert_eq!(signatures[0], [0u8; 64]);
     assert_eq!(message.account_keys[0], creator_pubkey);
 
-    let ix = &message.instructions[0];
+    assert_eq!(message.instructions.len(), 2);
+
+    let ed25519_compiled = &message.instructions[0];
+    let ed25519_ix = Instruction {
+        program_id: message.account_keys[usize::from(ed25519_compiled.program_id_index)],
+        accounts: vec![],
+        data: ed25519_compiled.data.clone(),
+    };
+    assert_eq!(ed25519_ix.data.len(), 112 + ANCHOR_AUTH_MESSAGE_LEN);
+
+    let ix = &message.instructions[1];
     let program_id = message.account_keys[usize::from(ix.program_id_index)];
     assert_eq!(
         program_id,
@@ -326,17 +346,38 @@ async fn verify_provenance_prepares_unsigned_anchor_tx_targeting_deployed_progra
     );
 
     let record_hash = [0xaa; 32];
+    let expected_auth_msg = build_anchor_authorization_message(
+        &program_id,
+        &record_hash,
+        &creator_pubkey,
+        298_001_555 + 150,
+    );
+    verify_ed25519_voucher_instruction(&ed25519_ix, &voucher_authority_pubkey, &expected_auth_msg)
+        .expect("Ed25519 pre-authorization instruction must verify against ARKHE-ANCHOR-V1");
+
+    let (expected_checkpoint, _) = derive_checkpoint_pda(&program_id);
     let (expected_pda, _) = derive_work_pda(&program_id, &record_hash);
+    let instructions_sysvar =
+        Pubkey::from_str("Sysvar1nstructions1111111111111111111111111").unwrap();
+    assert_eq!(ix.accounts.len(), 5);
     assert_eq!(
         message.account_keys[usize::from(ix.accounts[0])],
-        expected_pda
+        expected_checkpoint
     );
     assert_eq!(
         message.account_keys[usize::from(ix.accounts[1])],
-        creator_pubkey
+        expected_pda
     );
     assert_eq!(
         message.account_keys[usize::from(ix.accounts[2])],
+        creator_pubkey
+    );
+    assert_eq!(
+        message.account_keys[usize::from(ix.accounts[3])],
+        instructions_sysvar
+    );
+    assert_eq!(
+        message.account_keys[usize::from(ix.accounts[4])],
         system_program::ID
     );
 
@@ -869,6 +910,7 @@ async fn arkhe_mcp_uses_canonical_program_id_and_rejects_placeholder() {
     let rpc_url = format!("http://{addr}");
 
     // 1. Default fallback (solana_program_id: None) must resolve the canonical Program ID.
+    let voucher_authority_b58 = bs58::encode([0x41u8; 32]).into_string();
     let mcp = ArkheMcp::new(
         pool.clone(),
         "http://127.0.0.1:8081",
@@ -876,6 +918,7 @@ async fn arkhe_mcp_uses_canonical_program_id_and_rejects_placeholder() {
         ArkheMcpConfig {
             solana_rpc_url: Some(rpc_url.clone()),
             solana_program_id: None,
+            solana_voucher_authority_keypair: Some(voucher_authority_b58),
             ..Default::default()
         },
     )
@@ -903,7 +946,14 @@ async fn arkhe_mcp_uses_canonical_program_id_and_rejects_placeholder() {
         .decode(&prepared.unsigned_tx_base64)
         .unwrap();
     let (_, message) = deserialize_legacy_transaction(&raw_tx).unwrap();
-    let ix_program_id = message.account_keys[usize::from(message.instructions[0].program_id_index)];
+    assert_eq!(message.instructions.len(), 2);
+    let ed25519_program_id =
+        Pubkey::from_str("Ed25519SigVerify111111111111111111111111111").unwrap();
+    assert_eq!(
+        message.account_keys[usize::from(message.instructions[0].program_id_index)],
+        ed25519_program_id
+    );
+    let ix_program_id = message.account_keys[usize::from(message.instructions[1].program_id_index)];
     assert_eq!(ix_program_id, canonical_program_id);
 
     let verified = mcp
