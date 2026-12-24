@@ -1,7 +1,7 @@
 use crate::error::CctpError;
 use crate::http_config::{
     build_bridge_http_client, read_bounded_http_body, validate_bridge_endpoint_url,
-    BridgeHttpConfig, MAX_BRIDGE_HTTP_RESPONSE_BYTES,
+    BridgeHttpConfig, DEFAULT_BRIDGE_HTTP_CONNECT_TIMEOUT, MAX_BRIDGE_HTTP_RESPONSE_BYTES,
 };
 use crate::relayer::SolanaSettlementPort;
 use crate::types::CctpBurnEvent;
@@ -10,6 +10,23 @@ use reqwest::Client;
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::time::Duration;
+
+/// Default TCP/TLS connect timeout for managed CCTP executor and Solana RPC HTTP calls.
+pub const DEFAULT_SOLANA_HTTP_CONNECT_TIMEOUT: Duration = DEFAULT_BRIDGE_HTTP_CONNECT_TIMEOUT;
+
+/// Default end-to-end request timeout for managed CCTP executor and Solana RPC HTTP calls.
+pub const DEFAULT_SOLANA_HTTP_REQUEST_TIMEOUT: Duration = Duration::from_secs(15);
+
+/// Maximum response body size (2 MiB) accepted from managed CCTP executor and Solana RPC endpoints.
+pub const MAX_SOLANA_HTTP_RESPONSE_BYTES: usize = MAX_BRIDGE_HTTP_RESPONSE_BYTES;
+
+/// Validates an outbound HTTP endpoint URL for managed CCTP executor or Solana RPC calls.
+/// Delegates to [`validate_bridge_endpoint_url`] to enforce fail-closed anti-SSRF rules:
+/// `https://` for remote hosts, `http://` only for loopback hosts, no embedded credentials,
+/// and no link-local, unspecified, or cloud metadata hosts.
+pub fn validate_endpoint_url(field_name: &str, raw_url: &str) -> Result<String, CctpError> {
+    validate_bridge_endpoint_url(field_name, raw_url).map_err(CctpError::InvalidRequest)
+}
 
 /// Decodes a 32-byte base58 Solana public key or blockhash.
 pub fn decode_pubkey_32(encoded: &str) -> Result<[u8; 32], CctpError> {
@@ -47,7 +64,11 @@ impl ManagedCctpSolanaConfig {
             api_key: None,
             poll_interval: Duration::from_millis(250),
             max_confirm_polls: 40,
-            http_config: BridgeHttpConfig::default(),
+            http_config: BridgeHttpConfig {
+                connect_timeout: DEFAULT_SOLANA_HTTP_CONNECT_TIMEOUT,
+                request_timeout: DEFAULT_SOLANA_HTTP_REQUEST_TIMEOUT,
+                ..BridgeHttpConfig::default()
+            },
         }
     }
 
@@ -64,6 +85,12 @@ impl ManagedCctpSolanaConfig {
 
     pub fn with_http_config(mut self, http_config: BridgeHttpConfig) -> Self {
         self.http_config = http_config;
+        self
+    }
+
+    pub fn with_timeouts(mut self, connect_timeout: Duration, request_timeout: Duration) -> Self {
+        self.http_config.connect_timeout = connect_timeout;
+        self.http_config.request_timeout = request_timeout;
         self
     }
 }
@@ -90,10 +117,8 @@ pub struct ManagedCctpSolanaPort {
 impl ManagedCctpSolanaPort {
     pub fn new(config: ManagedCctpSolanaConfig) -> Result<Self, CctpError> {
         let executor_base_url =
-            validate_bridge_endpoint_url("executor_base_url", &config.executor_base_url)
-                .map_err(CctpError::InvalidRequest)?;
-        let solana_rpc_url = validate_bridge_endpoint_url("solana_rpc_url", &config.solana_rpc_url)
-            .map_err(CctpError::InvalidRequest)?;
+            validate_endpoint_url("executor_base_url", &config.executor_base_url)?;
+        let solana_rpc_url = validate_endpoint_url("solana_rpc_url", &config.solana_rpc_url)?;
         config
             .http_config
             .validate()
@@ -148,7 +173,7 @@ impl ManagedCctpSolanaPort {
                 });
             }
 
-            let body_bytes = read_bounded_http_body(resp, MAX_BRIDGE_HTTP_RESPONSE_BYTES)
+            let body_bytes = read_bounded_http_body(resp, MAX_SOLANA_HTTP_RESPONSE_BYTES)
                 .await
                 .map_err(|e| CctpError::ReconciliationRequired {
                     solana_tx_signature: Some(signature.to_owned()),
@@ -249,7 +274,7 @@ impl SolanaSettlementPort for ManagedCctpSolanaPort {
 
         if !resp.status().is_success() {
             let status = resp.status();
-            let err_text = match read_bounded_http_body(resp, MAX_BRIDGE_HTTP_RESPONSE_BYTES).await
+            let err_text = match read_bounded_http_body(resp, MAX_SOLANA_HTTP_RESPONSE_BYTES).await
             {
                 Ok(bytes) => String::from_utf8_lossy(&bytes).into_owned(),
                 Err(e) => format!("<error body omitted: {e}>"),
@@ -265,7 +290,7 @@ impl SolanaSettlementPort for ManagedCctpSolanaPort {
             )));
         }
 
-        let body_bytes = read_bounded_http_body(resp, MAX_BRIDGE_HTTP_RESPONSE_BYTES)
+        let body_bytes = read_bounded_http_body(resp, MAX_SOLANA_HTTP_RESPONSE_BYTES)
             .await
             .map_err(|e| CctpError::ReconciliationRequired {
                 solana_tx_signature: None,

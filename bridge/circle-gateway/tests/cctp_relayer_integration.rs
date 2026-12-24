@@ -4,10 +4,12 @@ use axum::routing::post;
 use axum::Router;
 use circle_gateway::{
     deterministic_settlement_nonce, parse_gateway_abi, validate_bridge_endpoint_url,
-    AttestationProvider, BridgeHttpConfig, CctpBurnEvent, CctpBurnRequest, CctpDomain, CctpError,
-    CctpRelayer, CircleAttestation, CircleIrisClient, InMemoryNonceStore, ManagedCctpSolanaConfig,
-    ManagedCctpSolanaPort, PostgresNonceStore, RoyaltySplit, SettlementNonceStore,
-    SolanaSettlementPort, MAX_BRIDGE_HTTP_RESPONSE_BYTES,
+    validate_endpoint_url, AttestationProvider, BridgeHttpConfig, CctpBurnEvent, CctpBurnRequest,
+    CctpDomain, CctpError, CctpRelayer, CircleAttestation, CircleIrisClient, InMemoryNonceStore,
+    ManagedCctpSolanaConfig, ManagedCctpSolanaPort, PostgresNonceStore, RoyaltySplit,
+    SettlementNonceStore, SolanaSettlementPort, DEFAULT_SOLANA_HTTP_CONNECT_TIMEOUT,
+    DEFAULT_SOLANA_HTTP_REQUEST_TIMEOUT, MAX_BRIDGE_HTTP_RESPONSE_BYTES,
+    MAX_SOLANA_HTTP_RESPONSE_BYTES,
 };
 use postgresql_embedded::{PostgreSQL, SettingsBuilder, VersionReq};
 use sqlx::PgPool;
@@ -391,6 +393,27 @@ async fn relayer_post_dispatch_timeout_enters_reconciliation_required_and_blocks
 
 #[test]
 fn managed_cctp_solana_port_rejects_ssrf_and_insecure_urls() {
+    assert_eq!(DEFAULT_SOLANA_HTTP_CONNECT_TIMEOUT, Duration::from_secs(5));
+    assert_eq!(DEFAULT_SOLANA_HTTP_REQUEST_TIMEOUT, Duration::from_secs(15));
+    assert_eq!(
+        MAX_SOLANA_HTTP_RESPONSE_BYTES,
+        MAX_BRIDGE_HTTP_RESPONSE_BYTES
+    );
+    assert_eq!(MAX_SOLANA_HTTP_RESPONSE_BYTES, 2 * 1024 * 1024);
+
+    let defaults = ManagedCctpSolanaConfig::new(
+        "https://executor.arkhe.example",
+        "https://api.mainnet-beta.solana.com",
+    );
+    assert_eq!(
+        defaults.http_config.connect_timeout,
+        DEFAULT_SOLANA_HTTP_CONNECT_TIMEOUT
+    );
+    assert_eq!(
+        defaults.http_config.request_timeout,
+        DEFAULT_SOLANA_HTTP_REQUEST_TIMEOUT
+    );
+
     for valid in [
         "https://executor.arkhe.example",
         "https://api.mainnet-beta.solana.com/",
@@ -402,10 +425,15 @@ fn managed_cctp_solana_port_rejects_ssrf_and_insecure_urls() {
             validate_bridge_endpoint_url("endpoint", valid).is_ok(),
             "expected valid bridge endpoint URL to pass: {valid}"
         );
+        assert!(
+            validate_endpoint_url("endpoint", valid).is_ok(),
+            "expected valid endpoint URL to pass: {valid}"
+        );
     }
 
-    for invalid in [
+    let invalid_urls = [
         "",
+        "   ",
         "not-a-url",
         "http://169.254.169.254/latest/meta-data",
         "https://169.254.169.254/latest/meta-data",
@@ -414,44 +442,59 @@ fn managed_cctp_solana_port_rejects_ssrf_and_insecure_urls() {
         "http://user:pass@127.0.0.1:8080",
         "https://[fe80::1]/rpc",
         "http://0.0.0.0:8899",
+        "https://0.0.0.0:8899",
         "https://[::]:8899",
         "https://[::ffff:169.254.169.254]/latest/meta-data",
         "https://metadata.google.internal/computeMetadata/v1/",
         "http://metadata.google.internal/computeMetadata/v1/",
         "file:///etc/passwd",
-    ] {
+        "ftp://executor.arkhe.example/rpc",
+    ];
+    for bad in invalid_urls {
         assert!(
-            validate_bridge_endpoint_url("endpoint", invalid).is_err(),
-            "expected insecure/SSRF URL to be rejected: {invalid}"
+            validate_bridge_endpoint_url("endpoint", bad).is_err(),
+            "expected insecure/SSRF URL to be rejected: {bad}"
+        );
+        assert!(
+            matches!(
+                ManagedCctpSolanaPort::new(ManagedCctpSolanaConfig::new(
+                    bad,
+                    "https://api.mainnet-beta.solana.com",
+                )),
+                Err(CctpError::InvalidRequest(_))
+            ),
+            "executor_base_url '{bad}' must be rejected"
+        );
+        assert!(
+            matches!(
+                ManagedCctpSolanaPort::new(ManagedCctpSolanaConfig::new(
+                    "https://executor.arkhe.example",
+                    bad,
+                )),
+                Err(CctpError::InvalidRequest(_))
+            ),
+            "solana_rpc_url '{bad}' must be rejected"
         );
     }
 
     assert!(matches!(
-        ManagedCctpSolanaPort::new(ManagedCctpSolanaConfig::new(
-            "http://169.254.169.254/latest/meta-data",
-            "https://api.mainnet-beta.solana.com",
-        )),
+        ManagedCctpSolanaPort::new(
+            ManagedCctpSolanaConfig::new(
+                "https://executor.arkhe.example",
+                "https://api.mainnet-beta.solana.com",
+            )
+            .with_timeouts(Duration::ZERO, Duration::from_secs(1)),
+        ),
         Err(CctpError::InvalidRequest(_))
     ));
     assert!(matches!(
-        ManagedCctpSolanaPort::new(ManagedCctpSolanaConfig::new(
-            "http://executor.arkhe.example",
-            "https://api.mainnet-beta.solana.com",
-        )),
-        Err(CctpError::InvalidRequest(_))
-    ));
-    assert!(matches!(
-        ManagedCctpSolanaPort::new(ManagedCctpSolanaConfig::new(
-            "https://executor.arkhe.example",
-            "http://169.254.169.254",
-        )),
-        Err(CctpError::InvalidRequest(_))
-    ));
-    assert!(matches!(
-        ManagedCctpSolanaPort::new(ManagedCctpSolanaConfig::new(
-            "https://executor.arkhe.example",
-            "http://rpc.arkhe.example",
-        )),
+        ManagedCctpSolanaPort::new(
+            ManagedCctpSolanaConfig::new(
+                "https://executor.arkhe.example",
+                "https://api.mainnet-beta.solana.com",
+            )
+            .with_timeouts(Duration::from_secs(1), Duration::ZERO),
+        ),
         Err(CctpError::InvalidRequest(_))
     ));
 }
@@ -634,10 +677,10 @@ async fn managed_cctp_solana_port_rejects_oversized_response_body() {
             err,
             CctpError::ReconciliationRequired {
                 solana_tx_signature: None,
-                ..
-            }
+                ref reason,
+            } if reason.contains("exceeds maximum allowed")
         ),
-        "expected ReconciliationRequired for oversized Content-Length body, got {err:?}"
+        "expected ReconciliationRequired citing maximum allowed bytes for oversized Content-Length body, got {err:?}"
     );
     server.abort();
 
@@ -680,10 +723,10 @@ async fn managed_cctp_solana_port_rejects_oversized_response_body() {
             chunked_err,
             CctpError::ReconciliationRequired {
                 solana_tx_signature: None,
-                ..
-            }
+                ref reason,
+            } if reason.contains("exceeds maximum allowed")
         ),
-        "expected ReconciliationRequired for oversized chunked body, got {chunked_err:?}"
+        "expected ReconciliationRequired citing maximum allowed bytes for oversized chunked body, got {chunked_err:?}"
     );
     let _ = chunked_thread.join();
 }
