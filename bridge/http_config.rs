@@ -1,6 +1,7 @@
 use reqwest::{Client, Response};
 use serde::{Deserialize, Serialize};
 use std::future::Future;
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::time::Duration;
 
 /// Default TCP/TLS connect timeout for outbound bridge HTTP clients.
@@ -63,10 +64,12 @@ impl BridgeHttpConfig {
     }
 }
 
-/// Validates `config` and constructs a `reqwest::Client` with explicit connect and request timeouts.
+/// Validates `config` and constructs a `reqwest::Client` with explicit connect/request timeouts
+/// and `Policy::none()` redirect handling.
 pub fn build_bridge_http_client(config: &BridgeHttpConfig) -> Result<Client, String> {
     config.validate()?;
     Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
         .connect_timeout(config.connect_timeout)
         .timeout(config.request_timeout)
         .build()
@@ -77,19 +80,126 @@ pub fn build_bridge_http_client(config: &BridgeHttpConfig) -> Result<Client, Str
 /// credentials, link-local, unspecified, and cloud metadata hosts) and returns the normalized URL
 /// without trailing slashes.
 pub fn validate_bridge_endpoint_url(field_name: &str, raw_url: &str) -> Result<String, String> {
-    let trimmed = raw_url.trim().trim_end_matches('/');
+    let trimmed = raw_url.trim();
     if trimmed.is_empty() {
         return Err(format!("{field_name} must not be empty"));
     }
-    Ok(trimmed.to_owned())
+    let parsed = reqwest::Url::parse(trimmed)
+        .map_err(|e| format!("{field_name} is not a valid URL: {e}"))?;
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        return Err(format!(
+            "{field_name} must not contain embedded credentials"
+        ));
+    }
+    let host = parsed
+        .host_str()
+        .ok_or_else(|| format!("{field_name} must include a host"))?;
+    if is_blocked_endpoint_host(host) {
+        return Err(format!(
+            "{field_name} targets a disallowed link-local, unspecified, or metadata host"
+        ));
+    }
+    match parsed.scheme() {
+        "https" => {}
+        "http" if is_loopback_host(host) => {}
+        "http" => {
+            return Err(format!(
+                "{field_name} must use https for non-loopback hosts"
+            ));
+        }
+        scheme => {
+            return Err(format!("{field_name} scheme '{scheme}' is not allowed"));
+        }
+    }
+    Ok(trimmed.trim_end_matches('/').to_owned())
 }
 
 /// Reads an HTTP response body while enforcing a strict upper bound of `max_bytes`.
-pub async fn read_bounded_http_body(resp: Response, _max_bytes: usize) -> Result<Vec<u8>, String> {
-    resp.bytes()
+pub async fn read_bounded_http_body(
+    mut resp: Response,
+    max_bytes: usize,
+) -> Result<Vec<u8>, String> {
+    if let Some(content_length) = resp.content_length() {
+        if content_length > max_bytes as u64 {
+            return Err(format!(
+                "HTTP response Content-Length ({content_length} bytes) exceeds maximum allowed ({max_bytes} bytes)"
+            ));
+        }
+    }
+    let initial_cap = resp
+        .content_length()
+        .and_then(|len| usize::try_from(len).ok())
+        .unwrap_or(0)
+        .min(max_bytes);
+    let mut body = Vec::with_capacity(initial_cap);
+    while let Some(chunk) = resp
+        .chunk()
         .await
-        .map(|b| b.to_vec())
-        .map_err(|e| format!("failed to read HTTP response body: {e}"))
+        .map_err(|e| format!("failed to read HTTP response body: {e}"))?
+    {
+        if body.len().saturating_add(chunk.len()) > max_bytes {
+            return Err(format!(
+                "HTTP response body exceeds maximum allowed ({max_bytes} bytes)"
+            ));
+        }
+        body.extend_from_slice(&chunk);
+    }
+    Ok(body)
+}
+
+fn strip_ipv6_brackets(host: &str) -> &str {
+    host.strip_prefix('[')
+        .and_then(|s| s.strip_suffix(']'))
+        .unwrap_or(host)
+}
+
+fn is_loopback_host(host: &str) -> bool {
+    if host.eq_ignore_ascii_case("localhost") {
+        return true;
+    }
+    let bare = strip_ipv6_brackets(host);
+    match bare.parse::<IpAddr>() {
+        Ok(IpAddr::V4(v4)) => v4.is_loopback(),
+        Ok(IpAddr::V6(v6)) => {
+            v6.is_loopback() || v6.to_ipv4_mapped().is_some_and(|v4| v4.is_loopback())
+        }
+        Err(_) => false,
+    }
+}
+
+fn is_blocked_ipv4(v4: Ipv4Addr) -> bool {
+    v4.is_unspecified() || v4.is_link_local() || v4 == Ipv4Addr::new(100, 100, 100, 200)
+}
+
+fn is_blocked_endpoint_host(host: &str) -> bool {
+    let normalized = host.trim_end_matches('.').to_ascii_lowercase();
+    if matches!(
+        normalized.as_str(),
+        "metadata"
+            | "metadata.goog"
+            | "metadata.google.internal"
+            | "instance-data"
+            | "instance-data.ec2.internal"
+            | "metadata.azure.internal"
+            | "metadata.azure.com"
+    ) || normalized.ends_with(".metadata.google.internal")
+    {
+        return true;
+    }
+
+    let bare = strip_ipv6_brackets(host);
+    match bare.parse::<IpAddr>() {
+        Ok(IpAddr::V4(v4)) => is_blocked_ipv4(v4),
+        Ok(IpAddr::V6(v6)) => {
+            let is_link_local_v6 = (v6.segments()[0] & 0xffc0) == 0xfe80;
+            let is_aws_imds_v6 = v6 == Ipv6Addr::new(0xfd00, 0x0ec2, 0, 0, 0, 0, 0, 0x0254);
+            v6.is_unspecified()
+                || is_link_local_v6
+                || is_aws_imds_v6
+                || v6.to_ipv4_mapped().is_some_and(is_blocked_ipv4)
+        }
+        Err(_) => false,
+    }
 }
 
 /// Executes an outbound HTTP request with bounded retries on transient transport errors,
@@ -170,5 +280,53 @@ mod tests {
         let valid = BridgeHttpConfig::default();
         assert!(valid.validate().is_ok());
         assert!(build_bridge_http_client(&valid).is_ok());
+    }
+
+    #[test]
+    fn validate_bridge_endpoint_url_enforces_scheme_and_ssrf_blocks() {
+        for valid in [
+            "https://api.mainnet-beta.solana.com/",
+            "http://127.0.0.1:8899/",
+            "http://localhost:8080",
+            "http://[::1]:8080",
+            "http://[::ffff:127.0.0.1]:8080",
+        ] {
+            let normalized = validate_bridge_endpoint_url("endpoint", valid)
+                .unwrap_or_else(|e| panic!("expected valid URL {valid}, got err: {e}"));
+            assert!(!normalized.ends_with('/'));
+        }
+
+        for invalid in [
+            "",
+            "   ",
+            "not-a-url",
+            "http://example.com/rpc",
+            "ftp://example.com/rpc",
+            "https://user:pass@example.com/rpc",
+            "https://user@example.com/rpc",
+            "http://user:pass@127.0.0.1:8899",
+            "http://169.254.169.254/latest/meta-data",
+            "https://169.254.169.254/latest/meta-data",
+            "https://169.254.0.1/rpc",
+            "https://[fe80::1]/rpc",
+            "https://[febf::1]/rpc",
+            "https://[fd00:ec2::254]/latest/meta-data",
+            "https://100.100.100.200/latest/meta-data",
+            "http://0.0.0.0:8899",
+            "https://0.0.0.0:8899",
+            "http://[::]:8899",
+            "https://[::]:8899",
+            "https://[::ffff:169.254.169.254]/",
+            "https://[::ffff:0.0.0.0]/",
+            "https://metadata.google.internal/computeMetadata/v1/",
+            "https://metadata.google.internal./computeMetadata/v1/",
+            "https://sub.metadata.google.internal/",
+            "https://instance-data.ec2.internal/",
+        ] {
+            assert!(
+                validate_bridge_endpoint_url("endpoint", invalid).is_err(),
+                "expected URL to be rejected: {invalid}"
+            );
+        }
     }
 }
