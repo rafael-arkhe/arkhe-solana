@@ -23,15 +23,25 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: 22
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: |
+            arkhe-preflight-verifier/package-lock.json
+            frontend/package-lock.json
 
       - name: Verify arkhe-preflight-verifier canonical consumer
         working-directory: arkhe-preflight-verifier
-        run: npm install --ignore-scripts && npm run build && npm test
+        env:
+          NODE_AUTH_TOKEN: ""
+        run: npm ci --ignore-scripts && npm run build && npm test
 
       - name: Verify offline policy, build, and test arkhe-solana frontend
         working-directory: frontend
-        run: npm install && npm run check:offline-policy && npm run build && npx vitest run
+        env:
+          NODE_AUTH_TOKEN: ""
+        run: npm ci && npm run check:offline-policy && npm run build && npx vitest run

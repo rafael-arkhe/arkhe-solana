@@ -11,6 +11,56 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 use std::time::Duration;
 
+/// Default TCP/TLS connect timeout for managed CCTP executor and Solana RPC HTTP calls.
+pub const DEFAULT_SOLANA_HTTP_CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// Default end-to-end request timeout for managed CCTP executor and Solana RPC HTTP calls.
+pub const DEFAULT_SOLANA_HTTP_REQUEST_TIMEOUT: Duration = Duration::from_secs(15);
+
+/// Maximum response body size (2 MiB) accepted from managed CCTP executor and Solana RPC endpoints.
+pub const MAX_SOLANA_HTTP_RESPONSE_BYTES: usize = 2 * 1024 * 1024;
+
+/// Validates an outbound HTTP endpoint URL for managed CCTP executor or Solana RPC calls.
+/// Enforces fail-closed anti-SSRF rules: `https://` for remote hosts, `http://` only for
+/// loopback hosts, no embedded credentials, no cloud metadata/link-local/unspecified hosts,
+/// and a valid host.
+pub fn validate_endpoint_url(field_name: &str, raw_url: &str) -> Result<String, CctpError> {
+    let normalized =
+        validate_bridge_endpoint_url(raw_url, field_name).map_err(CctpError::InvalidRequest)?;
+    let parsed = reqwest::Url::parse(&normalized)
+        .map_err(|e| CctpError::InvalidRequest(format!("{field_name} is not a valid URL: {e}")))?;
+    let host = parsed
+        .host_str()
+        .ok_or_else(|| CctpError::InvalidRequest(format!("{field_name} must include a host")))?;
+    match parsed.scheme() {
+        "https" => Ok(normalized),
+        "http" if is_loopback_host(host) => Ok(normalized),
+        "http" => Err(CctpError::InvalidRequest(format!(
+            "{field_name} must use https for non-loopback hosts"
+        ))),
+        scheme => Err(CctpError::InvalidRequest(format!(
+            "{field_name} scheme '{scheme}' is not allowed"
+        ))),
+    }
+}
+
+fn parse_host_ip(host: &str) -> Option<std::net::IpAddr> {
+    let bare = host
+        .strip_prefix('[')
+        .and_then(|s| s.strip_suffix(']'))
+        .unwrap_or(host);
+    bare.parse::<std::net::IpAddr>().ok()
+}
+
+fn is_loopback_host(host: &str) -> bool {
+    if host.eq_ignore_ascii_case("localhost") {
+        return true;
+    }
+    parse_host_ip(host)
+        .map(|ip| ip.is_loopback())
+        .unwrap_or(false)
+}
+
 /// Decodes a 32-byte base58 Solana public key or blockhash.
 pub fn decode_pubkey_32(encoded: &str) -> Result<[u8; 32], CctpError> {
     let bytes = bs58::decode(encoded.trim())
@@ -37,17 +87,26 @@ pub struct ManagedCctpSolanaConfig {
     pub poll_interval: Duration,
     pub max_confirm_polls: u32,
     pub http_config: BridgeHttpConfig,
+    pub connect_timeout: Duration,
+    pub request_timeout: Duration,
 }
 
 impl ManagedCctpSolanaConfig {
     pub fn new(executor_base_url: impl Into<String>, solana_rpc_url: impl Into<String>) -> Self {
+        let http_config = BridgeHttpConfig {
+            connect_timeout: DEFAULT_SOLANA_HTTP_CONNECT_TIMEOUT,
+            request_timeout: DEFAULT_SOLANA_HTTP_REQUEST_TIMEOUT,
+            ..BridgeHttpConfig::default()
+        };
         Self {
             executor_base_url: executor_base_url.into(),
             solana_rpc_url: solana_rpc_url.into(),
             api_key: None,
             poll_interval: Duration::from_millis(250),
             max_confirm_polls: 40,
-            http_config: BridgeHttpConfig::default(),
+            http_config,
+            connect_timeout: DEFAULT_SOLANA_HTTP_CONNECT_TIMEOUT,
+            request_timeout: DEFAULT_SOLANA_HTTP_REQUEST_TIMEOUT,
         }
     }
 
@@ -63,7 +122,17 @@ impl ManagedCctpSolanaConfig {
     }
 
     pub fn with_http_config(mut self, http_config: BridgeHttpConfig) -> Self {
+        self.connect_timeout = http_config.connect_timeout;
+        self.request_timeout = http_config.request_timeout;
         self.http_config = http_config;
+        self
+    }
+
+    pub fn with_timeouts(mut self, connect_timeout: Duration, request_timeout: Duration) -> Self {
+        self.connect_timeout = connect_timeout;
+        self.request_timeout = request_timeout;
+        self.http_config.connect_timeout = connect_timeout;
+        self.http_config.request_timeout = request_timeout;
         self
     }
 }
@@ -91,15 +160,27 @@ pub struct ManagedCctpSolanaPort {
 impl ManagedCctpSolanaPort {
     pub fn new(config: ManagedCctpSolanaConfig) -> Result<Self, CctpError> {
         let executor_base_url =
-            validate_bridge_endpoint_url(&config.executor_base_url, "executor_base_url")
-                .map_err(CctpError::InvalidRequest)?;
-        let solana_rpc_url = validate_bridge_endpoint_url(&config.solana_rpc_url, "solana_rpc_url")
-            .map_err(CctpError::InvalidRequest)?;
-        config
-            .http_config
-            .validate()
-            .map_err(CctpError::InvalidRequest)?;
-        let http = build_bridge_http_client(&config.http_config).map_err(CctpError::Transport)?;
+            validate_endpoint_url("executor_base_url", &config.executor_base_url)?;
+        let solana_rpc_url = validate_endpoint_url("solana_rpc_url", &config.solana_rpc_url)?;
+        if config.connect_timeout.is_zero() {
+            return Err(CctpError::InvalidRequest(
+                "connect_timeout must be non-zero".into(),
+            ));
+        }
+        if config.request_timeout.is_zero() {
+            return Err(CctpError::InvalidRequest(
+                "request_timeout must be non-zero".into(),
+            ));
+        }
+        let mut http_config = config.http_config;
+        if config.connect_timeout != http_config.connect_timeout {
+            http_config.connect_timeout = config.connect_timeout;
+        }
+        if config.request_timeout != http_config.request_timeout {
+            http_config.request_timeout = config.request_timeout;
+        }
+        http_config.validate().map_err(CctpError::InvalidRequest)?;
+        let http = build_bridge_http_client(&http_config).map_err(CctpError::Transport)?;
         Ok(Self {
             executor_base_url,
             solana_rpc_url,
@@ -107,7 +188,7 @@ impl ManagedCctpSolanaPort {
             poll_interval: config.poll_interval,
             max_confirm_polls: config.max_confirm_polls.max(1),
             http,
-            http_config: config.http_config,
+            http_config,
         })
     }
 

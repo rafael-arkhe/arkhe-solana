@@ -18,7 +18,11 @@ pub use http_config::{
 #[cfg(any(test, feature = "in-memory-store"))]
 pub use relayer::InMemoryNonceStore;
 pub use relayer::{CctpRelayer, PostgresNonceStore, SettlementNonceStore, SolanaSettlementPort};
-pub use solana_rpc::{decode_pubkey_32, ManagedCctpSolanaConfig, ManagedCctpSolanaPort};
+pub use solana_rpc::{
+    decode_pubkey_32, validate_endpoint_url, ManagedCctpSolanaConfig, ManagedCctpSolanaPort,
+    DEFAULT_SOLANA_HTTP_CONNECT_TIMEOUT, DEFAULT_SOLANA_HTTP_REQUEST_TIMEOUT,
+    MAX_SOLANA_HTTP_RESPONSE_BYTES,
+};
 pub use types::{
     deterministic_settlement_nonce, parse_cctp_nonce_bytes32, validate_splits, CctpBurnEvent,
     CctpBurnRequest, CctpDomain, CctpGatewayConfig, CctpSettlementReceipt, CircleAttestation,
