@@ -354,6 +354,173 @@ class MakefileLocalPipelineContractTests(unittest.TestCase):
             self.assertIn(token, install_text, f"Estágio 'install' deve incluir '{token}'.")
 
 
+class CiWorkflowConsolidationContractTests(unittest.TestCase):
+    """Contract test ensuring i18n-check.yml controls live in ci.yml with npm ci."""
+
+    @staticmethod
+    def _parse_workflow_jobs(workflow_path: Path) -> dict[str, list[dict[str, str]]]:
+        """Parse GitHub Actions workflow jobs and steps (working-directory + run) using stdlib."""
+        lines = workflow_path.read_text(encoding="utf-8").splitlines()
+        jobs: dict[str, list[dict[str, str]]] = {}
+        in_jobs = False
+        current_job: str | None = None
+        in_steps = False
+        steps_indent = -1
+        current_step: dict[str, str] | None = None
+        in_run_block = False
+        run_key_indent = -1
+        run_block_lines: list[str] = []
+
+        def _flush_run_block() -> None:
+            nonlocal in_run_block, run_key_indent, run_block_lines
+            if in_run_block and current_step is not None:
+                current_step["run"] = "\n".join(run_block_lines)
+            in_run_block = False
+            run_key_indent = -1
+            run_block_lines = []
+
+        for raw_line in lines:
+            stripped = raw_line.strip()
+            indent = len(raw_line) - len(raw_line.lstrip(" "))
+
+            if in_run_block:
+                if stripped == "" or indent > run_key_indent:
+                    run_block_lines.append(stripped)
+                    continue
+                _flush_run_block()
+
+            if not stripped or stripped.startswith("#"):
+                continue
+
+            if indent == 0:
+                in_jobs = stripped == "jobs:"
+                current_job = None
+                in_steps = False
+                current_step = None
+                continue
+
+            if not in_jobs:
+                continue
+
+            if indent == 2 and stripped.endswith(":") and not stripped.startswith("-"):
+                current_job = stripped[:-1].strip()
+                jobs[current_job] = []
+                in_steps = False
+                current_step = None
+                continue
+
+            if current_job is None:
+                continue
+
+            if indent == 4 and stripped == "steps:":
+                in_steps = True
+                steps_indent = indent
+                current_step = None
+                continue
+
+            if in_steps and indent <= steps_indent and not stripped.startswith("-"):
+                in_steps = False
+                current_step = None
+                continue
+
+            if not in_steps:
+                continue
+
+            step_item_match = re.match(r"^(\s*)-\s+(.*)$", raw_line)
+            if step_item_match and len(step_item_match.group(1)) <= steps_indent + 2:
+                current_step = {"working-directory": "", "run": ""}
+                jobs[current_job].append(current_step)
+                rest = step_item_match.group(2).strip()
+                key_indent = len(step_item_match.group(1)) + 2
+            else:
+                if current_step is None:
+                    continue
+                rest = stripped
+                key_indent = indent
+
+            if rest.startswith("working-directory:"):
+                val = rest.split(":", 1)[1].strip().strip("\"'")
+                current_step["working-directory"] = val
+            elif rest.startswith("run:"):
+                val = rest.split(":", 1)[1].strip()
+                if val in ("|", "|-", "|+", ">", ">-", ">+"):
+                    in_run_block = True
+                    run_key_indent = key_indent
+                    run_block_lines = []
+                else:
+                    current_step["run"] = val
+
+        _flush_run_block()
+        return jobs
+
+    def test_ci_workflow_consolidates_frontend_offline_policy_and_preflight_verifier(
+        self,
+    ) -> None:
+        i18n_workflow = hygiene.ROOT / ".github" / "workflows" / "i18n-check.yml"
+        self.assertFalse(
+            i18n_workflow.exists(),
+            "O workflow duplicado .github/workflows/i18n-check.yml deve permanecer removido após consolidação em ci.yml.",
+        )
+
+        ci_workflow = hygiene.ROOT / ".github" / "workflows" / "ci.yml"
+        self.assertTrue(ci_workflow.is_file(), ".github/workflows/ci.yml ausente.")
+        jobs = self._parse_workflow_jobs(ci_workflow)
+
+        npm_install_re = re.compile(r"\bnpm\s+(?:install|i)\b")
+        npm_ci_re = re.compile(r"\bnpm\s+ci\b")
+        offline_policy_re = re.compile(r"\bnpm\s+run\s+check:offline-policy\b")
+        npm_build_re = re.compile(r"\bnpm\s+run\s+build\b")
+        npm_test_re = re.compile(r"\bnpm\s+test\b")
+
+        frontend_consolidated = False
+        preflight_consolidated = False
+
+        for job_name, steps in jobs.items():
+            frontend_runs = "\n".join(
+                s["run"] for s in steps if s["working-directory"] == "frontend" and s["run"]
+            )
+            if frontend_runs:
+                self.assertIsNone(
+                    npm_install_re.search(frontend_runs),
+                    f"Job '{job_name}' em ci.yml não pode usar 'npm install' em frontend (use 'npm ci').",
+                )
+                ci_match = npm_ci_re.search(frontend_runs)
+                offline_match = offline_policy_re.search(frontend_runs)
+                if ci_match and offline_match and ci_match.start() < offline_match.start():
+                    frontend_consolidated = True
+
+            preflight_runs = "\n".join(
+                s["run"]
+                for s in steps
+                if s["working-directory"] == "arkhe-preflight-verifier" and s["run"]
+            )
+            if preflight_runs:
+                self.assertIsNone(
+                    npm_install_re.search(preflight_runs),
+                    f"Job '{job_name}' em ci.yml não pode usar 'npm install' em arkhe-preflight-verifier (use 'npm ci').",
+                )
+                ci_match = npm_ci_re.search(preflight_runs)
+                build_match = npm_build_re.search(preflight_runs)
+                test_match = npm_test_re.search(preflight_runs)
+                if (
+                    ci_match
+                    and build_match
+                    and test_match
+                    and ci_match.start() < build_match.start()
+                    and ci_match.start() < test_match.start()
+                ):
+                    preflight_consolidated = True
+
+        self.assertTrue(
+            frontend_consolidated,
+            "ci.yml deve executar 'npm ci' seguido de 'npm run check:offline-policy' em working-directory: frontend.",
+        )
+        self.assertTrue(
+            preflight_consolidated,
+            "ci.yml deve executar 'npm ci' seguido de 'npm run build' e 'npm test' em working-directory: arkhe-preflight-verifier.",
+        )
+
+
 class WorkflowLockfileContractTests(unittest.TestCase):
     """Contract tests ensuring GitHub Actions workflows use `npm ci` when package-lock.json exists."""
 

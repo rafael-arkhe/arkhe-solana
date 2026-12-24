@@ -68,6 +68,9 @@ jobs:
         env:
           NODE_AUTH_TOKEN: ""
         run: npm ci
+      - name: Verify frontend offline policy
+        working-directory: frontend
+        run: npm run check:offline-policy
       - name: Lint frontend with Biome
         working-directory: frontend
         run: npm run lint
@@ -192,11 +195,13 @@ jobs:
         run: |
           yarn install --frozen-lockfile
           npm run lint
-      - name: Lint arkhe-preflight-verifier
+      - name: Lint, build, and test arkhe-preflight-verifier
         working-directory: arkhe-preflight-verifier
         run: |
           npm ci
           npm run lint
+          npm run build
+          npm test
 
   pre-commit-validate:
     name: "Validate .pre-commit-config.yaml & SHA pinning"
