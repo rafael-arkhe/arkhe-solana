@@ -7,6 +7,26 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 use std::time::Duration;
 
+/// Default TCP/TLS connect timeout for managed CCTP executor and Solana RPC HTTP calls.
+pub const DEFAULT_SOLANA_HTTP_CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// Default end-to-end request timeout for managed CCTP executor and Solana RPC HTTP calls.
+pub const DEFAULT_SOLANA_HTTP_REQUEST_TIMEOUT: Duration = Duration::from_secs(15);
+
+/// Maximum response body size (2 MiB) accepted from managed CCTP executor and Solana RPC endpoints.
+pub const MAX_SOLANA_HTTP_RESPONSE_BYTES: usize = 2 * 1024 * 1024;
+
+/// Validates an outbound HTTP endpoint URL for managed CCTP executor or Solana RPC calls.
+pub fn validate_endpoint_url(field_name: &str, raw_url: &str) -> Result<String, CctpError> {
+    let trimmed = raw_url.trim().trim_end_matches('/').to_owned();
+    if trimmed.is_empty() {
+        return Err(CctpError::InvalidRequest(format!(
+            "{field_name} must not be empty"
+        )));
+    }
+    Ok(trimmed)
+}
+
 /// Decodes a 32-byte base58 Solana public key or blockhash.
 pub fn decode_pubkey_32(encoded: &str) -> Result<[u8; 32], CctpError> {
     let bytes = bs58::decode(encoded.trim())
@@ -32,6 +52,8 @@ pub struct ManagedCctpSolanaConfig {
     pub api_key: Option<String>,
     pub poll_interval: Duration,
     pub max_confirm_polls: u32,
+    pub connect_timeout: Duration,
+    pub request_timeout: Duration,
 }
 
 impl ManagedCctpSolanaConfig {
@@ -42,6 +64,8 @@ impl ManagedCctpSolanaConfig {
             api_key: None,
             poll_interval: Duration::from_millis(250),
             max_confirm_polls: 40,
+            connect_timeout: DEFAULT_SOLANA_HTTP_CONNECT_TIMEOUT,
+            request_timeout: DEFAULT_SOLANA_HTTP_REQUEST_TIMEOUT,
         }
     }
 
@@ -53,6 +77,12 @@ impl ManagedCctpSolanaConfig {
     pub fn with_polling(mut self, poll_interval: Duration, max_confirm_polls: u32) -> Self {
         self.poll_interval = poll_interval;
         self.max_confirm_polls = max_confirm_polls;
+        self
+    }
+
+    pub fn with_timeouts(mut self, connect_timeout: Duration, request_timeout: Duration) -> Self {
+        self.connect_timeout = connect_timeout;
+        self.request_timeout = request_timeout;
         self
     }
 }

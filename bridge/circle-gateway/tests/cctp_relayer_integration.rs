@@ -1,9 +1,11 @@
 use async_trait::async_trait;
 use circle_gateway::{
-    deterministic_settlement_nonce, parse_gateway_abi, AttestationProvider, CctpBurnEvent,
-    CctpBurnRequest, CctpDomain, CctpError, CctpRelayer, CircleAttestation, CircleIrisClient,
-    InMemoryNonceStore, PostgresNonceStore, RoyaltySplit, SettlementNonceStore,
-    SolanaSettlementPort,
+    deterministic_settlement_nonce, parse_gateway_abi, validate_endpoint_url, AttestationProvider,
+    CctpBurnEvent, CctpBurnRequest, CctpDomain, CctpError, CctpRelayer, CircleAttestation,
+    CircleIrisClient, InMemoryNonceStore, ManagedCctpSolanaConfig, ManagedCctpSolanaPort,
+    PostgresNonceStore, RoyaltySplit, SettlementNonceStore, SolanaSettlementPort,
+    DEFAULT_SOLANA_HTTP_CONNECT_TIMEOUT, DEFAULT_SOLANA_HTTP_REQUEST_TIMEOUT,
+    MAX_SOLANA_HTTP_RESPONSE_BYTES,
 };
 use postgresql_embedded::{PostgreSQL, SettingsBuilder, VersionReq};
 use sqlx::PgPool;
@@ -382,4 +384,267 @@ async fn relayer_post_dispatch_timeout_enters_reconciliation_required_and_blocks
         } if sig == "sol_cctp_sig_timeout_001"
     ));
     assert_eq!(solana.calls.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn managed_cctp_solana_port_rejects_ssrf_invalid_urls_and_zero_timeouts() {
+    assert_eq!(DEFAULT_SOLANA_HTTP_CONNECT_TIMEOUT, Duration::from_secs(5));
+    assert_eq!(DEFAULT_SOLANA_HTTP_REQUEST_TIMEOUT, Duration::from_secs(15));
+    assert_eq!(MAX_SOLANA_HTTP_RESPONSE_BYTES, 2 * 1024 * 1024);
+
+    let defaults = ManagedCctpSolanaConfig::new(
+        "https://executor.arkhe.example",
+        "https://api.mainnet-beta.solana.com",
+    );
+    assert_eq!(
+        defaults.connect_timeout,
+        DEFAULT_SOLANA_HTTP_CONNECT_TIMEOUT
+    );
+    assert_eq!(
+        defaults.request_timeout,
+        DEFAULT_SOLANA_HTTP_REQUEST_TIMEOUT
+    );
+
+    // Valid remote HTTPS and loopback HTTP endpoints must pass validation
+    assert!(validate_endpoint_url("solana_rpc_url", "https://api.mainnet-beta.solana.com").is_ok());
+    assert!(validate_endpoint_url("solana_rpc_url", "http://127.0.0.1:8899").is_ok());
+    assert!(validate_endpoint_url("solana_rpc_url", "http://localhost:8899/rpc").is_ok());
+    assert!(validate_endpoint_url("solana_rpc_url", "http://[::1]:8899").is_ok());
+
+    let invalid_urls = [
+        "",
+        "   ",
+        "not-a-url",
+        "http://executor.arkhe.example",
+        "http://169.254.169.254/latest/meta-data/",
+        "https://169.254.169.254/latest/meta-data/",
+        "https://0.0.0.0:8899",
+        "https://[::ffff:169.254.169.254]/meta",
+        "file:///etc/passwd",
+        "ftp://executor.arkhe.example/rpc",
+        "https://user:secret@executor.arkhe.example",
+    ];
+    for bad in invalid_urls {
+        assert!(
+            matches!(
+                ManagedCctpSolanaPort::new(ManagedCctpSolanaConfig::new(
+                    bad,
+                    "https://api.mainnet-beta.solana.com",
+                )),
+                Err(CctpError::InvalidRequest(_))
+            ),
+            "executor_base_url '{bad}' must be rejected"
+        );
+        assert!(
+            matches!(
+                ManagedCctpSolanaPort::new(ManagedCctpSolanaConfig::new(
+                    "https://executor.arkhe.example",
+                    bad,
+                )),
+                Err(CctpError::InvalidRequest(_))
+            ),
+            "solana_rpc_url '{bad}' must be rejected"
+        );
+    }
+
+    assert!(matches!(
+        ManagedCctpSolanaPort::new(
+            ManagedCctpSolanaConfig::new(
+                "https://executor.arkhe.example",
+                "https://api.mainnet-beta.solana.com",
+            )
+            .with_timeouts(Duration::ZERO, Duration::from_secs(1)),
+        ),
+        Err(CctpError::InvalidRequest(_))
+    ));
+    assert!(matches!(
+        ManagedCctpSolanaPort::new(
+            ManagedCctpSolanaConfig::new(
+                "https://executor.arkhe.example",
+                "https://api.mainnet-beta.solana.com",
+            )
+            .with_timeouts(Duration::from_secs(1), Duration::ZERO),
+        ),
+        Err(CctpError::InvalidRequest(_))
+    ));
+}
+
+#[tokio::test]
+async fn managed_cctp_solana_port_blocks_redirects_and_times_out_on_stalled_socket() {
+    use tokio::io::AsyncWriteExt;
+
+    // 1. Redirect target that must NEVER be contacted when Policy::none() is enforced
+    let target_hits = Arc::new(AtomicUsize::new(0));
+    let target_hits_clone = target_hits.clone();
+    let target_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let target_addr = target_listener.local_addr().unwrap();
+    let target_server = tokio::spawn(async move {
+        while let Ok((mut stream, _)) = target_listener.accept().await {
+            target_hits_clone.fetch_add(1, Ordering::SeqCst);
+            let _ = stream
+                .write_all(
+                    b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 31\r\n\r\n{\"solana_tx_signature\":\"pwned\"}",
+                )
+                .await;
+        }
+    });
+
+    // Executor that replies with 302 redirect to target_addr
+    let redirect_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let redirect_addr = redirect_listener.local_addr().unwrap();
+    let redirect_server = tokio::spawn(async move {
+        while let Ok((mut stream, _)) = redirect_listener.accept().await {
+            let response = format!(
+                "HTTP/1.1 302 Found\r\nLocation: http://{target_addr}/v2/cctp/execute\r\nContent-Length: 0\r\n\r\n"
+            );
+            let _ = stream.write_all(response.as_bytes()).await;
+        }
+    });
+
+    let redirect_port = ManagedCctpSolanaPort::new(
+        ManagedCctpSolanaConfig::new(
+            format!("http://{redirect_addr}"),
+            format!("http://{redirect_addr}/rpc"),
+        )
+        .with_timeouts(Duration::from_secs(1), Duration::from_secs(2)),
+    )
+    .expect("loopback redirect test config must be valid");
+
+    let event = sample_event();
+    let redirect_err = redirect_port
+        .mint_and_settle(&event, "0xabcd", "nonce-redirect-1")
+        .await
+        .expect_err("302 redirect must not be followed");
+    assert!(
+        matches!(redirect_err, CctpError::SolanaDispatch(_)),
+        "expected SolanaDispatch on 302 redirect, got {redirect_err:?}"
+    );
+    assert_eq!(
+        target_hits.load(Ordering::SeqCst),
+        0,
+        "redirect target must never be contacted when Policy::none() is enforced"
+    );
+
+    redirect_server.abort();
+    target_server.abort();
+
+    // 2. Stalled socket must time out promptly using configured request_timeout
+    let stall_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let stall_addr = stall_listener.local_addr().unwrap();
+    let stall_server = tokio::spawn(async move {
+        let mut held = Vec::new();
+        while let Ok((stream, _)) = stall_listener.accept().await {
+            held.push(stream);
+        }
+    });
+
+    let stall_port = ManagedCctpSolanaPort::new(
+        ManagedCctpSolanaConfig::new(
+            format!("http://{stall_addr}"),
+            format!("http://{stall_addr}/rpc"),
+        )
+        .with_timeouts(Duration::from_secs(1), Duration::from_millis(150)),
+    )
+    .expect("loopback stall test config must be valid");
+
+    let start = Instant::now();
+    let stall_err = tokio::time::timeout(
+        Duration::from_secs(1),
+        stall_port.mint_and_settle(&event, "0xabcd", "nonce-stall-1"),
+    )
+    .await
+    .expect("ManagedCctpSolanaPort must time out before outer 1s guard")
+    .expect_err("stalled socket must fail with ReconciliationRequired");
+    let elapsed = start.elapsed();
+
+    assert!(
+        matches!(
+            stall_err,
+            CctpError::ReconciliationRequired {
+                solana_tx_signature: None,
+                ..
+            }
+        ),
+        "expected ReconciliationRequired on stalled socket, got {stall_err:?}"
+    );
+    assert!(
+        elapsed >= Duration::from_millis(100) && elapsed < Duration::from_secs(1),
+        "expected timeout near 150ms, elapsed={elapsed:?}"
+    );
+
+    stall_server.abort();
+}
+
+#[tokio::test]
+async fn managed_cctp_solana_port_rejects_oversized_responses_over_2mib() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    // Server returns a >2 MiB chunked JSON body (no Content-Length) for executor calls
+    let oversized_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let oversized_addr = oversized_listener.local_addr().unwrap();
+    let oversized_server = tokio::spawn(async move {
+        while let Ok((mut stream, _)) = oversized_listener.accept().await {
+            let mut req_buf = [0u8; 4096];
+            let _ = stream.read(&mut req_buf).await;
+            let header =
+                b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nTransfer-Encoding: chunked\r\n\r\n";
+            if stream.write_all(header).await.is_err() {
+                continue;
+            }
+            let prefix = b"{\"solana_tx_signature\":\"";
+            let _ = stream
+                .write_all(format!("{:x}\r\n", prefix.len()).as_bytes())
+                .await;
+            let _ = stream.write_all(prefix).await;
+            let _ = stream.write_all(b"\r\n").await;
+
+            // Stream 64 KiB chunks totaling > 2 MiB
+            let chunk = vec![b'a'; 64 * 1024];
+            let chunk_header = format!("{:x}\r\n", chunk.len());
+            for _ in 0..34 {
+                if stream.write_all(chunk_header.as_bytes()).await.is_err() {
+                    break;
+                }
+                if stream.write_all(&chunk).await.is_err() {
+                    break;
+                }
+                if stream.write_all(b"\r\n").await.is_err() {
+                    break;
+                }
+            }
+            let suffix = b"\"}";
+            let _ = stream
+                .write_all(format!("{:x}\r\n", suffix.len()).as_bytes())
+                .await;
+            let _ = stream.write_all(suffix).await;
+            let _ = stream.write_all(b"\r\n0\r\n\r\n").await;
+        }
+    });
+
+    let port = ManagedCctpSolanaPort::new(
+        ManagedCctpSolanaConfig::new(
+            format!("http://{oversized_addr}"),
+            format!("http://{oversized_addr}/rpc"),
+        )
+        .with_timeouts(Duration::from_secs(1), Duration::from_secs(5)),
+    )
+    .expect("loopback oversized test config must be valid");
+
+    let event = sample_event();
+    let err = port
+        .mint_and_settle(&event, "0xabcd", "nonce-oversized-1")
+        .await
+        .expect_err("response > 2 MiB must be rejected");
+    assert!(
+        matches!(
+            err,
+            CctpError::ReconciliationRequired {
+                solana_tx_signature: None,
+                ref reason,
+            } if reason.contains("exceeds maximum allowed")
+        ),
+        "expected ReconciliationRequired citing maximum allowed bytes, got {err:?}"
+    );
+
+    oversized_server.abort();
 }
