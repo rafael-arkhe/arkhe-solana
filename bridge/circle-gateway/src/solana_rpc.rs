@@ -1,4 +1,5 @@
 use crate::error::CctpError;
+use crate::http_config::BridgeHttpConfig;
 use crate::relayer::SolanaSettlementPort;
 use crate::types::CctpBurnEvent;
 use async_trait::async_trait;
@@ -32,6 +33,7 @@ pub struct ManagedCctpSolanaConfig {
     pub api_key: Option<String>,
     pub poll_interval: Duration,
     pub max_confirm_polls: u32,
+    pub http_config: BridgeHttpConfig,
 }
 
 impl ManagedCctpSolanaConfig {
@@ -42,6 +44,7 @@ impl ManagedCctpSolanaConfig {
             api_key: None,
             poll_interval: Duration::from_millis(250),
             max_confirm_polls: 40,
+            http_config: BridgeHttpConfig::default(),
         }
     }
 
@@ -53,6 +56,11 @@ impl ManagedCctpSolanaConfig {
     pub fn with_polling(mut self, poll_interval: Duration, max_confirm_polls: u32) -> Self {
         self.poll_interval = poll_interval;
         self.max_confirm_polls = max_confirm_polls;
+        self
+    }
+
+    pub fn with_http_config(mut self, http_config: BridgeHttpConfig) -> Self {
+        self.http_config = http_config;
         self
     }
 }

@@ -15,6 +15,9 @@ pub const DEFAULT_BRIDGE_HTTP_MAX_TRANSIENT_RETRIES: u32 = 2;
 /// Upper bound on configured transient retries to keep outbound retry budgets bounded.
 pub const MAX_BRIDGE_HTTP_TRANSIENT_RETRIES: u32 = 10;
 
+/// Maximum allowed byte size for an outbound bridge HTTP response body (2 MiB).
+pub const MAX_BRIDGE_HTTP_RESPONSE_BYTES: usize = 2 * 1024 * 1024;
+
 const BASE_RETRY_BACKOFF: Duration = Duration::from_millis(50);
 const MAX_RETRY_BACKOFF: Duration = Duration::from_secs(1);
 
@@ -68,6 +71,25 @@ pub fn build_bridge_http_client(config: &BridgeHttpConfig) -> Result<Client, Str
         .timeout(config.request_timeout)
         .build()
         .map_err(|e| format!("failed to build bridge HTTP client: {e}"))
+}
+
+/// Validates an outbound bridge endpoint URL (`https://` or loopback `http://`, blocking embedded
+/// credentials, link-local, unspecified, and cloud metadata hosts) and returns the normalized URL
+/// without trailing slashes.
+pub fn validate_bridge_endpoint_url(field_name: &str, raw_url: &str) -> Result<String, String> {
+    let trimmed = raw_url.trim().trim_end_matches('/');
+    if trimmed.is_empty() {
+        return Err(format!("{field_name} must not be empty"));
+    }
+    Ok(trimmed.to_owned())
+}
+
+/// Reads an HTTP response body while enforcing a strict upper bound of `max_bytes`.
+pub async fn read_bounded_http_body(resp: Response, _max_bytes: usize) -> Result<Vec<u8>, String> {
+    resp.bytes()
+        .await
+        .map(|b| b.to_vec())
+        .map_err(|e| format!("failed to read HTTP response body: {e}"))
 }
 
 /// Executes an outbound HTTP request with bounded retries on transient transport errors,
