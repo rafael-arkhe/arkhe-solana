@@ -91,15 +91,15 @@ pub enum OutboxStepOutcome {
 
 /// Wire payload stored in `bridge_settlement_outbox.payload` by `arkhe-provenance-mcp`.
 #[derive(Debug, Deserialize)]
-struct OutboxBridgeSpecPayload {
-    work_id: String,
-    amount_minor_units: u64,
-    currency: String,
+pub(super) struct OutboxBridgeSpecPayload {
+    pub(super) work_id: String,
+    pub(super) amount_minor_units: u64,
+    pub(super) currency: String,
     source_chain_id: u32,
     destination_chain_id: u32,
     recipient: String,
     #[serde(default)]
-    source_tx_hash: Option<String>,
+    pub(super) source_tx_hash: Option<String>,
     #[serde(default)]
     bridge_nonce: u64,
     #[serde(default)]
@@ -109,7 +109,7 @@ struct OutboxBridgeSpecPayload {
     #[serde(default)]
     raw_vaa_base64: Option<String>,
     #[serde(default)]
-    provenance_hash: Option<String>,
+    pub(super) provenance_hash: Option<String>,
 }
 
 /// Protocol-isolated PostgreSQL outbox worker backed by `UnifiedBridgeRelayerService`.
@@ -118,9 +118,9 @@ struct OutboxBridgeSpecPayload {
 /// outage never stalls Wormhole NTT settlement and vice versa.
 #[derive(Clone)]
 pub struct PgBridgeOutboxWorker {
-    pool: PgPool,
-    relayer: UnifiedBridgeRelayerService,
-    config: OutboxWorkerConfig,
+    pub(super) pool: PgPool,
+    pub(super) relayer: UnifiedBridgeRelayerService,
+    pub(super) config: OutboxWorkerConfig,
 }
 
 impl PgBridgeOutboxWorker {
@@ -403,7 +403,7 @@ impl PgBridgeOutboxWorker {
     }
 
     #[allow(clippy::too_many_arguments)]
-    async fn record_cross_chain_receipt(
+    pub(super) async fn record_cross_chain_receipt(
         &self,
         receipt_id: &str,
         work_id: &str,
@@ -444,7 +444,7 @@ impl PgBridgeOutboxWorker {
         Ok(())
     }
 
-    async fn mark_settled(
+    pub(super) async fn mark_settled(
         &self,
         job: &OutboxJob,
         receipt_id: &str,
@@ -498,7 +498,7 @@ impl PgBridgeOutboxWorker {
         Ok(())
     }
 
-    async fn mark_dead_letter(
+    pub(super) async fn mark_dead_letter(
         &self,
         job: &OutboxJob,
         err_msg: &str,
@@ -521,7 +521,7 @@ impl PgBridgeOutboxWorker {
         Ok(())
     }
 
-    async fn mark_reconciliation_required(
+    pub(super) async fn mark_reconciliation_required(
         &self,
         job: &OutboxJob,
         receipt_id: Option<&str>,
@@ -551,7 +551,7 @@ impl PgBridgeOutboxWorker {
         Ok(())
     }
 
-    async fn reschedule_reconciliation(
+    pub(super) async fn reschedule_reconciliation(
         &self,
         job: &OutboxJob,
         err_msg: &str,
@@ -578,7 +578,7 @@ impl PgBridgeOutboxWorker {
         Ok(())
     }
 
-    async fn requeue_after_reconciled_failure(
+    pub(super) async fn requeue_after_reconciled_failure(
         &self,
         job: &OutboxJob,
         err_msg: &str,
@@ -605,7 +605,7 @@ impl PgBridgeOutboxWorker {
         Ok(())
     }
 
-    async fn requeue_or_dead_letter(
+    pub(super) async fn requeue_or_dead_letter(
         &self,
         job: &OutboxJob,
         err_msg: &str,
@@ -1442,7 +1442,7 @@ impl PgBridgeOutboxWorker {
     }
 }
 
-fn extract_replay_key(job: &OutboxJob) -> Result<String, BridgeRelayerError> {
+pub(super) fn extract_replay_key(job: &OutboxJob) -> Result<String, BridgeRelayerError> {
     let spec: OutboxBridgeSpecPayload = serde_json::from_value(job.payload.clone())
         .map_err(|e| BridgeRelayerError::InvalidConfig(format!("invalid outbox payload: {e}")))?;
     match job.protocol {
