@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import re
 import subprocess
 import sys
 import tempfile
@@ -136,6 +137,116 @@ class RepoHygieneTests(unittest.TestCase):
     def test_real_repository_passes(self) -> None:
         rc = hygiene.main(["--root", str(hygiene.ROOT)])
         self.assertEqual(rc, 0)
+
+    def test_all_workflow_checkouts_disable_persist_credentials(self) -> None:
+        workflows_dir = hygiene.ROOT / ".github" / "workflows"
+        self.assertTrue(workflows_dir.is_dir(), ".github/workflows ausente.")
+        workflow_files = sorted(
+            p for p in workflows_dir.iterdir() if p.is_file() and p.suffix in {".yml", ".yaml"}
+        )
+        self.assertTrue(workflow_files, "Nenhum workflow encontrado em .github/workflows.")
+
+        uses_re = re.compile(
+            r"""^uses:\s*['"]?(actions/checkout(?:@[^\s#'"]+)?)['"]?(?:\s+#.*)?$"""
+        )
+        sha40_re = re.compile(r"^actions/checkout@[0-9a-f]{40}$")
+        inline_persist_false_re = re.compile(
+            r"^with:\s*\{[^}]*\bpersist-credentials\s*:\s*false\b[^}]*\}(?:\s+#.*)?$"
+        )
+        persist_false_re = re.compile(r"^persist-credentials:\s*false(?:\s+#.*)?$")
+
+        total_checkouts = 0
+        violations: list[str] = []
+
+        for wf in workflow_files:
+            rel = wf.relative_to(hygiene.ROOT).as_posix()
+            lines = wf.read_text(encoding="utf-8").splitlines()
+            idx = 0
+            total = len(lines)
+            while idx < total:
+                raw = lines[idx]
+                stripped = raw.lstrip(" ")
+                if not stripped or stripped.startswith("#"):
+                    idx += 1
+                    continue
+                item_match = re.match(r"^(\s*)-\s+(.*)$", raw)
+                if not item_match:
+                    idx += 1
+                    continue
+
+                item_indent = len(item_match.group(1))
+                block: list[tuple[int, int, str]] = [
+                    (idx + 1, item_indent + 2, item_match.group(2).strip())
+                ]
+                idx += 1
+                while idx < total:
+                    nxt = lines[idx]
+                    nxt_stripped = nxt.lstrip(" ")
+                    if not nxt_stripped or nxt_stripped.startswith("#"):
+                        idx += 1
+                        continue
+                    nxt_indent = len(nxt) - len(nxt_stripped)
+                    if nxt_indent <= item_indent:
+                        break
+                    block.append((idx + 1, nxt_indent, nxt_stripped.strip()))
+                    idx += 1
+
+                uses_val: str | None = None
+                uses_lineno = block[0][0]
+                uses_indent: int | None = None
+                for lineno, indent, content in block:
+                    m = uses_re.match(content)
+                    if m:
+                        uses_val = m.group(1)
+                        uses_lineno = lineno
+                        uses_indent = indent
+                        break
+
+                if uses_val is None or uses_indent is None:
+                    continue
+
+                total_checkouts += 1
+                if not sha40_re.match(uses_val):
+                    violations.append(
+                        f"{rel}:{uses_lineno} '{uses_val}' deve ser fixado em SHA-40."
+                    )
+
+                has_persist_false = False
+                in_with = False
+                with_indent = -1
+                for _lineno, indent, content in block:
+                    if in_with:
+                        if indent <= with_indent:
+                            in_with = False
+                        elif persist_false_re.match(content):
+                            has_persist_false = True
+                            break
+                    if not in_with and indent == uses_indent:
+                        if inline_persist_false_re.match(content):
+                            has_persist_false = True
+                            break
+                        if re.match(r"^with:\s*(?:#.*)?$", content):
+                            in_with = True
+                            with_indent = indent
+
+                if not has_persist_false:
+                    violations.append(
+                        f"{rel}:{uses_lineno} '{uses_val}' ausente 'persist-credentials: false'."
+                    )
+
+        self.assertGreater(
+            total_checkouts,
+            0,
+            "Nenhum passo actions/checkout encontrado nos workflows.",
+        )
+        self.assertEqual(
+            violations,
+            [],
+            msg=(
+                f"{len(violations)} passo(s) actions/checkout sem 'persist-credentials: false':\n"
+                + "\n".join(violations)
+            ),
+        )
 
 
 class MakefileLocalPipelineContractTests(unittest.TestCase):
