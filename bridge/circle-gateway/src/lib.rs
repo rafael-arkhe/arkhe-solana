@@ -11,11 +11,18 @@ pub mod types;
 
 pub use client::{AttestationProvider, CircleIrisClient};
 pub use error::CctpError;
-pub use http_config::{build_bridge_http_client, send_with_transient_retries, BridgeHttpConfig};
+pub use http_config::{
+    build_bridge_http_client, read_bounded_http_body, send_with_transient_retries,
+    validate_bridge_endpoint_url, BridgeHttpConfig, MAX_BRIDGE_HTTP_RESPONSE_BYTES,
+};
 #[cfg(any(test, feature = "in-memory-store"))]
 pub use relayer::InMemoryNonceStore;
 pub use relayer::{CctpRelayer, PostgresNonceStore, SettlementNonceStore, SolanaSettlementPort};
-pub use solana_rpc::{decode_pubkey_32, ManagedCctpSolanaConfig, ManagedCctpSolanaPort};
+pub use solana_rpc::{
+    decode_pubkey_32, validate_endpoint_url, ManagedCctpSolanaConfig, ManagedCctpSolanaPort,
+    DEFAULT_SOLANA_HTTP_CONNECT_TIMEOUT, DEFAULT_SOLANA_HTTP_REQUEST_TIMEOUT,
+    MAX_SOLANA_HTTP_RESPONSE_BYTES,
+};
 pub use types::{
     deterministic_settlement_nonce, parse_cctp_nonce_bytes32, validate_splits, CctpBurnEvent,
     CctpBurnRequest, CctpDomain, CctpGatewayConfig, CctpSettlementReceipt, CircleAttestation,

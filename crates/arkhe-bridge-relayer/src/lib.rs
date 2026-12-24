@@ -6,6 +6,7 @@ pub mod error;
 pub mod guardian;
 pub mod ntt_adapter;
 pub mod outbox;
+mod outbox_reconcile;
 pub mod service;
 pub mod solana;
 pub mod store;

@@ -7,12 +7,13 @@ use crate::settlement::{
     VerifiedSolanaAnchor,
 };
 use crate::settlement_codec::{
-    build_anchor_record_instruction, build_ed25519_voucher_instruction,
-    build_settle_royalty_instruction, build_settlement_voucher_message, decode_anchor_account,
-    decode_work_account_data, derive_receipt_pda, derive_record_hash, derive_work_pda,
-    parse_record_hash_hex, serialize_unsigned_legacy_transaction,
-    sign_and_serialize_legacy_transaction, validate_creator_wallet, validate_metadata_uri,
-    OnChainWorkAccount,
+    build_anchor_authorization_message, build_anchor_record_instruction,
+    build_ed25519_voucher_instruction, build_settle_royalty_instruction,
+    build_settlement_voucher_message, decode_anchor_account, decode_work_account_data,
+    derive_receipt_pda, derive_record_hash, derive_work_pda, parse_record_hash_hex,
+    serialize_unsigned_legacy_transaction, sign_and_serialize_legacy_transaction,
+    validate_creator_wallet, validate_metadata_uri, validate_solana_tx_packet_size,
+    OnChainWorkAccount, RoyaltySettlementMode,
 };
 use async_trait::async_trait;
 use base64::Engine as _;
@@ -377,6 +378,7 @@ impl RpcSolanaSettlement {
             request.amount_lamports,
             &request.settlement_id,
             expiry_slot,
+            RoyaltySettlementMode::Direct,
         );
         let voucher_sig = voucher_authority.sign(&voucher_message).to_bytes();
         let ed25519_ix = build_ed25519_voucher_instruction(
@@ -398,7 +400,8 @@ impl RpcSolanaSettlement {
             .await
     }
 
-    /// Submits a signed `anchor_record` transaction using the configured payer keypair.
+    /// Submits a signed `anchor_record` transaction with the mandatory preceding
+    /// `Ed25519SigVerify` `ARKHE-ANCHOR-V1\0` pre-authorization signed by `checkpoint.authority`.
     pub async fn anchor_evidence(
         &self,
         request: SolanaAnchorRequest,
@@ -408,21 +411,39 @@ impl RpcSolanaSettlement {
                 "ARKHE_SOLANA_SIGNER_KEYPAIR is required for live Solana anchoring".into(),
             )
         })?;
+        let voucher_authority = self.voucher_authority.as_deref().unwrap_or(payer);
         let payer_pubkey = Pubkey::new_from_array(payer.verifying_key().to_bytes());
+        let voucher_authority_pubkey =
+            Pubkey::new_from_array(voucher_authority.verifying_key().to_bytes());
         let record_hash = derive_record_hash(&request.content_hash)?;
         let metadata_uri = if request.metadata_uri.trim().is_empty() {
             format!("arkhe://evidence/{}", request.evidence_hash.trim())
         } else {
             request.metadata_uri.trim().to_owned()
         };
-        let (ix, _, _) = build_anchor_record_instruction(
+
+        let current_slot = self.fetch_current_slot().await?;
+        let expiry_slot = current_slot.saturating_add(DEFAULT_VOUCHER_EXPIRY_SLOTS);
+        let auth_message = build_anchor_authorization_message(
+            &self.program_id,
+            &record_hash,
+            &payer_pubkey,
+            expiry_slot,
+        );
+        let auth_sig = voucher_authority.sign(&auth_message).to_bytes();
+        let ed25519_ix =
+            build_ed25519_voucher_instruction(&voucher_authority_pubkey, &auth_sig, &auth_message)?;
+        let (anchor_ix, _, _) = build_anchor_record_instruction(
             &self.program_id,
             &payer_pubkey,
             record_hash,
             &metadata_uri,
+            expiry_slot,
         )?;
 
-        let receipt = self.submit_and_confirm_transaction(&[ix], payer).await?;
+        let receipt = self
+            .submit_and_confirm_transaction(&[ed25519_ix, anchor_ix], payer)
+            .await?;
         Ok(Some(receipt))
     }
 
@@ -500,6 +521,11 @@ impl SolanaSettlementPort for RpcSolanaSettlement {
         &self,
         request: SolanaAnchorRequest,
     ) -> Result<Option<PreparedSolanaAnchorTx>, SettlementError> {
+        let voucher_authority = self.voucher_authority.as_deref().ok_or_else(|| {
+            SettlementError::InvalidConfig(
+                "ARKHE_SOLANA_VOUCHER_AUTHORITY_KEYPAIR is required to prepare pre-authorized anchor_record transactions".into(),
+            )
+        })?;
         let record_hash = parse_record_hash_hex(&request.content_hash)?;
         let authority = validate_creator_wallet(&request.creator_wallet, &self.program_id)?;
         let normalized_uri = validate_metadata_uri(&request.metadata_uri)?;
@@ -533,13 +559,29 @@ impl SolanaSettlementPort for RpcSolanaSettlement {
         let recent_blockhash = Hash::from_str(blockhash_str)
             .map_err(|e| SettlementError::Rpc(format!("invalid blockhash returned by RPC: {e}")))?;
 
-        let (ix, work_pda, work_bump) = build_anchor_record_instruction(
+        let voucher_authority_pubkey =
+            Pubkey::new_from_array(voucher_authority.verifying_key().to_bytes());
+        let expiry_slot = slot.saturating_add(DEFAULT_VOUCHER_EXPIRY_SLOTS);
+        let auth_message = build_anchor_authorization_message(
+            &self.program_id,
+            &record_hash,
+            &authority,
+            expiry_slot,
+        );
+        let auth_sig = voucher_authority.sign(&auth_message).to_bytes();
+        let ed25519_ix =
+            build_ed25519_voucher_instruction(&voucher_authority_pubkey, &auth_sig, &auth_message)?;
+        let (anchor_ix, work_pda, work_bump) = build_anchor_record_instruction(
             &self.program_id,
             &authority,
             record_hash,
             &normalized_uri,
+            expiry_slot,
         )?;
-        let message = Message::new_with_blockhash(&[ix], Some(&authority), &recent_blockhash);
+        let instructions = [ed25519_ix, anchor_ix];
+        validate_solana_tx_packet_size(&instructions, &authority, "anchor_record", None)?;
+        let message =
+            Message::new_with_blockhash(&instructions, Some(&authority), &recent_blockhash);
         let tx_bytes = serialize_unsigned_legacy_transaction(&message);
         let unsigned_tx_base64 = base64::engine::general_purpose::STANDARD.encode(&tx_bytes);
 
@@ -665,8 +707,9 @@ impl SolanaSettlementPort for RpcSolanaSettlement {
 mod tests {
     use super::*;
     use crate::settlement_codec::{
-        anchor_account_discriminator, anchor_instruction_discriminator,
-        deserialize_legacy_transaction, AnchorRecordArgs, RawWorkAccount,
+        anchor_account_discriminator, anchor_instruction_discriminator, derive_checkpoint_pda,
+        deserialize_legacy_transaction, verify_ed25519_voucher_instruction, AnchorRecordArgs,
+        RawWorkAccount, ANCHOR_AUTH_MESSAGE_LEN,
     };
     use axum::{routing::post, Json, Router};
     use borsh::BorshDeserialize;
@@ -794,11 +837,19 @@ mod tests {
 
         let signing_key = SigningKey::from_bytes(&[7u8; 32]);
         let creator_pubkey = Pubkey::new_from_array(signing_key.verifying_key().to_bytes());
+        let voucher_authority = Arc::new(SigningKey::from_bytes(&[19u8; 32]));
+        let voucher_authority_pubkey =
+            Pubkey::new_from_array(voucher_authority.verifying_key().to_bytes());
         let record_hash = sample_record_hash();
         let record_hash_hex = hex::encode(record_hash);
 
-        let settlement =
-            RpcSolanaSettlement::new(format!("http://{addr}"), DEFAULT_SOLANA_PROGRAM_ID).unwrap();
+        let settlement = RpcSolanaSettlement::with_signers(
+            format!("http://{addr}"),
+            DEFAULT_SOLANA_PROGRAM_ID,
+            None,
+            Some(Arc::clone(&voucher_authority)),
+        )
+        .unwrap();
         let prepared = settlement
             .prepare_anchor_transaction(SolanaAnchorRequest {
                 request_id: Uuid::new_v4(),
@@ -829,31 +880,67 @@ mod tests {
         assert_eq!(message.header.num_required_signatures, 1);
         assert_eq!(message.recent_blockhash, blockhash);
         assert_eq!(message.account_keys[0], creator_pubkey);
-        assert_eq!(message.instructions.len(), 1);
+        assert_eq!(message.instructions.len(), 2);
 
-        let compiled = &message.instructions[0];
-        let program_key = message.account_keys[usize::from(compiled.program_id_index)];
+        // Instruction 0: Ed25519SigVerify pre-authorization (`ARKHE-ANCHOR-V1\0`, 120 B -> 232 B).
+        let ed25519_compiled = &message.instructions[0];
+        let ed25519_program_key =
+            message.account_keys[usize::from(ed25519_compiled.program_id_index)];
+        let ed25519_ix = Instruction {
+            program_id: ed25519_program_key,
+            accounts: vec![],
+            data: ed25519_compiled.data.clone(),
+        };
+        assert_eq!(ed25519_ix.data.len(), 112 + ANCHOR_AUTH_MESSAGE_LEN);
+        let program_key =
+            message.account_keys[usize::from(message.instructions[1].program_id_index)];
         assert_eq!(program_key.to_string(), DEFAULT_SOLANA_PROGRAM_ID);
+        let expected_expiry_slot = 420_000 + DEFAULT_VOUCHER_EXPIRY_SLOTS;
+        let expected_auth_msg = build_anchor_authorization_message(
+            &program_key,
+            &record_hash,
+            &creator_pubkey,
+            expected_expiry_slot,
+        );
+        verify_ed25519_voucher_instruction(
+            &ed25519_ix,
+            &voucher_authority_pubkey,
+            &expected_auth_msg,
+        )
+        .expect("Ed25519 pre-authorization instruction must verify against ARKHE-ANCHOR-V1");
 
+        // Instruction 1: arkhe_verify::anchor_record (5 accounts + expiry_slot).
+        let compiled = &message.instructions[1];
+        let (expected_checkpoint, _) = derive_checkpoint_pda(&program_key);
         let (expected_pda, expected_bump) = derive_work_pda(&program_key, &record_hash);
+        let instructions_sysvar =
+            Pubkey::from_str("Sysvar1nstructions1111111111111111111111111").unwrap();
         assert_eq!(prepared.work_pda, expected_pda.to_string());
         assert_eq!(prepared.work_bump, expected_bump);
 
-        assert_eq!(compiled.accounts.len(), 3);
+        assert_eq!(compiled.accounts.len(), 5);
         assert_eq!(
             message.account_keys[usize::from(compiled.accounts[0])],
-            expected_pda
+            expected_checkpoint
         );
         assert_eq!(
             message.account_keys[usize::from(compiled.accounts[1])],
-            creator_pubkey
+            expected_pda
         );
         assert_eq!(
             message.account_keys[usize::from(compiled.accounts[2])],
+            creator_pubkey
+        );
+        assert_eq!(
+            message.account_keys[usize::from(compiled.accounts[3])],
+            instructions_sysvar
+        );
+        assert_eq!(
+            message.account_keys[usize::from(compiled.accounts[4])],
             system_program::ID
         );
 
-        // Verify Anchor discriminator + Borsh arguments
+        // Verify Anchor discriminator + Borsh arguments (including expiry_slot)
         assert_eq!(
             &compiled.data[..8],
             &anchor_instruction_discriminator("anchor_record")
@@ -864,6 +951,7 @@ mod tests {
             decoded_args.metadata_uri,
             "ipfs://bafybeigdyrzt5sfp7udm7hu76uh7y26nf3efuylqabf3oclgtqy55fbzdi"
         );
+        assert_eq!(decoded_args.expiry_slot, expected_expiry_slot);
 
         // Verify creator wallet can sign the message bytes cleanly
         let message_bytes = message.serialize();
@@ -874,6 +962,28 @@ mod tests {
             .unwrap();
 
         server.abort();
+    }
+
+    #[tokio::test]
+    async fn prepare_anchor_transaction_fails_closed_without_voucher_authority() {
+        let signing_key = SigningKey::from_bytes(&[7u8; 32]);
+        let creator_pubkey = Pubkey::new_from_array(signing_key.verifying_key().to_bytes());
+        let settlement =
+            RpcSolanaSettlement::new("http://127.0.0.1:8899", DEFAULT_SOLANA_PROGRAM_ID).unwrap();
+
+        let err = settlement
+            .prepare_anchor_transaction(SolanaAnchorRequest {
+                request_id: Uuid::new_v4(),
+                tenant_id: "tenant-creator".into(),
+                evidence_hash: "e".repeat(64),
+                content_hash: hex::encode(sample_record_hash()),
+                envelope_hash: None,
+                creator_wallet: creator_pubkey.to_string(),
+                metadata_uri: "arkhe://evidence/test".into(),
+            })
+            .await
+            .expect_err("prepare_anchor_transaction must fail closed without voucher_authority");
+        assert!(matches!(err, SettlementError::InvalidConfig(_)));
     }
 
     #[tokio::test]
