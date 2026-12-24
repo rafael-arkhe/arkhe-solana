@@ -3,7 +3,7 @@
 
 use crate::settlement::SettlementError;
 use borsh::{BorshDeserialize, BorshSerialize};
-use ed25519_dalek::{Signer, SigningKey};
+use ed25519_dalek::{Signature, Signer, SigningKey, VerifyingKey};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use solana_hash::Hash;
@@ -65,11 +65,39 @@ pub const WORK_SEED: &[u8] = b"work";
 /// PDA seed prefix for single-use `RoyaltyReceipt` replay-protection accounts (`[b"receipt", settlement_id]`).
 pub const RECEIPT_SEED: &[u8] = b"receipt";
 
-/// Domain separator for canonical Ed25519 royalty settlement vouchers.
-pub const ROYALTY_VOUCHER_DOMAIN: &[u8; 16] = b"ARKHE-ROYALTY-V1";
+/// Separador de domínio para vouchers canônicos Ed25519 de liquidação de royalties (v2).
+pub const ROYALTY_VOUCHER_DOMAIN_V2: &[u8; 16] = b"ARKHE-ROYALTY-V2";
 
-/// Exact byte length of a canonical royalty settlement voucher message (160 bytes).
-pub const ROYALTY_VOUCHER_MESSAGE_LEN: usize = 160;
+/// Modo fechado de liquidação de royalties codificado no byte 160 do voucher v2.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[repr(u8)]
+pub enum RoyaltySettlementMode {
+    /// Liquidação direta (`settle_royalty`, sem prova MMR inline).
+    Direct = 0x00,
+    /// Liquidação com prova de inclusão MMR obrigatória (`settle_royalty_with_mmr_proof`).
+    MmrProof = 0x01,
+}
+
+impl RoyaltySettlementMode {
+    pub const fn as_u8(self) -> u8 {
+        self as u8
+    }
+}
+
+/// Comprimento exato em bytes da mensagem canônica v2 do voucher de liquidação de royalties:
+/// 16 (domain) + 32 (program_id) + 32 (record_hash) + 32 (recipient) + 8 (amount)
+/// + 32 (settlement_id) + 8 (expiry_slot) + 1 (settlement_mode) = 161 bytes.
+pub const ROYALTY_VOUCHER_MESSAGE_LEN: usize = 161;
+
+/// Separador de domínio de 16 bytes (`"ARKHE-ANCHOR-V1\0"`) para pré-autorização Ed25519 de `anchor_record`.
+pub const ANCHOR_AUTH_DOMAIN: &[u8; 16] = b"ARKHE-ANCHOR-V1\0";
+
+/// Comprimento exato em bytes da mensagem canônica de pré-autorização de ancoragem:
+/// 16 (domain) + 32 (program_id) + 32 (record_hash) + 32 (authority) + 8 (expiry_slot) = 120 bytes.
+pub const ANCHOR_AUTH_MESSAGE_LEN: usize = 120;
+
+/// Comprimento do cabeçalho de uma instrução inline `Ed25519SigVerify` (2 B + 14 B de offsets).
+const ED25519_HEADER_LEN: usize = 16;
 
 /// Maximum UTF-8 byte length for a `Work.metadata_uri` string (mirrors `arkhe-verify`).
 pub const MAX_METADATA_URI_LEN: usize = 200;
@@ -269,6 +297,7 @@ pub fn derive_checkpoint_pda(program_id: &Pubkey) -> (Pubkey, u8) {
 pub(crate) struct AnchorRecordArgs {
     pub(crate) record_hash: [u8; 32],
     pub(crate) metadata_uri: String,
+    pub(crate) expiry_slot: u64,
 }
 
 #[derive(Debug, Clone, BorshSerialize, BorshDeserialize)]
@@ -303,12 +332,14 @@ impl BorshDeserialize for OnChainWorkAccount {
     }
 }
 
-/// Builds the Anchor `anchor_record` instruction targeting `[b"work", record_hash]`.
+/// Constrói a instrução Anchor `anchor_record` com 5 contas (`checkpoint`, `work`, `authority`,
+/// `instructions_sysvar`, `system_program`) e `expiry_slot: u64`, alinhada a `programs/arkhe-verify/src/lib.rs`.
 pub fn build_anchor_record_instruction(
     program_id: &Pubkey,
     authority: &Pubkey,
     record_hash: [u8; 32],
     metadata_uri: &str,
+    expiry_slot: u64,
 ) -> Result<(Instruction, Pubkey, u8), SettlementError> {
     if record_hash == [0u8; 32] {
         return Err(SettlementError::InvalidWorkKey(
@@ -316,13 +347,17 @@ pub fn build_anchor_record_instruction(
         ));
     }
     let normalized_uri = validate_metadata_uri(metadata_uri)?;
+    let instructions_sysvar_id = Pubkey::from_str(INSTRUCTIONS_SYSVAR_ID_STR)
+        .map_err(|e| SettlementError::InvalidConfig(e.to_string()))?;
+    let (checkpoint_pda, _) = derive_checkpoint_pda(program_id);
     let (work_pda, bump) = derive_work_pda(program_id, &record_hash);
 
-    let mut data = Vec::with_capacity(8 + 32 + 4 + normalized_uri.len());
+    let mut data = Vec::with_capacity(8 + 32 + 4 + normalized_uri.len() + 8);
     data.extend_from_slice(&anchor_instruction_discriminator("anchor_record"));
     let args = AnchorRecordArgs {
         record_hash,
         metadata_uri: normalized_uri,
+        expiry_slot,
     };
     let encoded_args = borsh::to_vec(&args).map_err(|e| {
         SettlementError::InvalidAnchorInput(format!("failed to borsh-encode anchor_record: {e}"))
@@ -332,8 +367,10 @@ pub fn build_anchor_record_instruction(
     let ix = Instruction {
         program_id: *program_id,
         accounts: vec![
+            AccountMeta::new_readonly(checkpoint_pda, false),
             AccountMeta::new(work_pda, false),
             AccountMeta::new(*authority, true),
+            AccountMeta::new_readonly(instructions_sysvar_id, false),
             AccountMeta::new_readonly(system_program::ID, false),
         ],
         data,
@@ -463,7 +500,8 @@ pub fn decode_work_account_data(
     })
 }
 
-/// Builds the canonical 160-byte message signed by `checkpoint.authority` for `settle_royalty`.
+/// Constrói a mensagem canônica v2 de 161 bytes assinada por `checkpoint.authority` para
+/// liquidação de royalties com byte explícito de modo (`Direct = 0x00` ou `MmrProof = 0x01`).
 pub fn build_settlement_voucher_message(
     program_id: &Pubkey,
     record_hash: &[u8; 32],
@@ -471,16 +509,157 @@ pub fn build_settlement_voucher_message(
     amount: u64,
     settlement_id: &[u8; 32],
     expiry_slot: u64,
+    settlement_mode: RoyaltySettlementMode,
 ) -> [u8; ROYALTY_VOUCHER_MESSAGE_LEN] {
     let mut message = [0u8; ROYALTY_VOUCHER_MESSAGE_LEN];
-    message[0..16].copy_from_slice(ROYALTY_VOUCHER_DOMAIN);
+    message[0..16].copy_from_slice(ROYALTY_VOUCHER_DOMAIN_V2);
     message[16..48].copy_from_slice(program_id.as_ref());
     message[48..80].copy_from_slice(record_hash);
     message[80..112].copy_from_slice(recipient.as_ref());
     message[112..120].copy_from_slice(&amount.to_le_bytes());
     message[120..152].copy_from_slice(settlement_id);
     message[152..160].copy_from_slice(&expiry_slot.to_le_bytes());
+    message[160] = settlement_mode.as_u8();
     message
+}
+
+/// Constrói a mensagem canônica de 120 bytes assinada por `checkpoint.authority` para
+/// pré-autorizar a ancoragem de um PDA global `Work` vinculando `(record_hash, authority, expiry_slot)`.
+pub fn build_anchor_authorization_message(
+    program_id: &Pubkey,
+    record_hash: &[u8; 32],
+    authority: &Pubkey,
+    expiry_slot: u64,
+) -> [u8; ANCHOR_AUTH_MESSAGE_LEN] {
+    let mut message = [0u8; ANCHOR_AUTH_MESSAGE_LEN];
+    message[0..16].copy_from_slice(ANCHOR_AUTH_DOMAIN);
+    message[16..48].copy_from_slice(program_id.as_ref());
+    message[48..80].copy_from_slice(record_hash);
+    message[80..112].copy_from_slice(authority.as_ref());
+    message[112..120].copy_from_slice(&expiry_slot.to_le_bytes());
+    message
+}
+
+fn read_u16_le(data: &[u8], offset: usize) -> Result<u16, SettlementError> {
+    let bytes: [u8; 2] = data
+        .get(offset..offset + 2)
+        .ok_or_else(|| {
+            SettlementError::InvalidAnchorInput("truncated Ed25519 precompile header".into())
+        })?
+        .try_into()
+        .map_err(|_| {
+            SettlementError::InvalidAnchorInput("invalid Ed25519 precompile header slice".into())
+        })?;
+    Ok(u16::from_le_bytes(bytes))
+}
+
+/// Verifica de forma fail-closed uma instrução inline `Ed25519SigVerify` contra o contrato de
+/// `programs/arkhe-verify/src/lib.rs` (programa, ausência de contas, assinatura única inline sem
+/// indireção entre instruções, chave pública, mensagem exata e assinatura criptográfica Ed25519).
+pub fn verify_ed25519_voucher_instruction(
+    ix: &Instruction,
+    expected_authority: &Pubkey,
+    expected_message: &[u8],
+) -> Result<(), SettlementError> {
+    let ed25519_program_id = Pubkey::from_str(ED25519_PROGRAM_ID_STR)
+        .map_err(|e| SettlementError::InvalidConfig(e.to_string()))?;
+    if ix.program_id != ed25519_program_id {
+        return Err(SettlementError::InvalidAnchorInput(
+            "Ed25519 precompile instruction program_id mismatch".into(),
+        ));
+    }
+    if !ix.accounts.is_empty() {
+        return Err(SettlementError::InvalidAnchorInput(
+            "Ed25519 precompile instruction must not declare accounts".into(),
+        ));
+    }
+    if ix.data.len() < ED25519_HEADER_LEN {
+        return Err(SettlementError::InvalidAnchorInput(
+            "Ed25519 precompile instruction shorter than 16-byte header".into(),
+        ));
+    }
+    if ix.data[0] != 1 || ix.data[1] != 0 {
+        return Err(SettlementError::InvalidAnchorInput(
+            "Ed25519 precompile instruction must carry exactly 1 signature with zero padding"
+                .into(),
+        ));
+    }
+
+    let signature_offset = usize::from(read_u16_le(&ix.data, 2)?);
+    let signature_ix_index = read_u16_le(&ix.data, 4)?;
+    let public_key_offset = usize::from(read_u16_le(&ix.data, 6)?);
+    let public_key_ix_index = read_u16_le(&ix.data, 8)?;
+    let message_data_offset = usize::from(read_u16_le(&ix.data, 10)?);
+    let message_data_size = usize::from(read_u16_le(&ix.data, 12)?);
+    let message_ix_index = read_u16_le(&ix.data, 14)?;
+
+    if signature_ix_index != u16::MAX
+        || public_key_ix_index != u16::MAX
+        || message_ix_index != u16::MAX
+    {
+        return Err(SettlementError::InvalidAnchorInput(
+            "Ed25519 precompile instruction forbids cross-instruction offset indirection".into(),
+        ));
+    }
+    if signature_offset < ED25519_HEADER_LEN
+        || public_key_offset < ED25519_HEADER_LEN
+        || message_data_offset < ED25519_HEADER_LEN
+    {
+        return Err(SettlementError::InvalidAnchorInput(
+            "Ed25519 precompile offsets overlap 16-byte header".into(),
+        ));
+    }
+
+    let sig_end = signature_offset
+        .checked_add(64)
+        .ok_or_else(|| SettlementError::InvalidAnchorInput("signature offset overflow".into()))?;
+    let pk_end = public_key_offset
+        .checked_add(32)
+        .ok_or_else(|| SettlementError::InvalidAnchorInput("public key offset overflow".into()))?;
+    let msg_end = message_data_offset
+        .checked_add(message_data_size)
+        .ok_or_else(|| SettlementError::InvalidAnchorInput("message offset overflow".into()))?;
+
+    if sig_end > ix.data.len() || pk_end > ix.data.len() || msg_end > ix.data.len() {
+        return Err(SettlementError::InvalidAnchorInput(
+            "Ed25519 precompile instruction payload truncated".into(),
+        ));
+    }
+
+    let pubkey_bytes = &ix.data[public_key_offset..pk_end];
+    if pubkey_bytes != expected_authority.as_ref() {
+        return Err(SettlementError::InvalidAnchorInput(
+            "Ed25519 precompile public key does not match expected authority".into(),
+        ));
+    }
+    if message_data_size != expected_message.len() {
+        return Err(SettlementError::InvalidAnchorInput(format!(
+            "Ed25519 precompile message length ({message_data_size}) does not match expected length ({})",
+            expected_message.len()
+        )));
+    }
+    let message_bytes = &ix.data[message_data_offset..msg_end];
+    if message_bytes != expected_message {
+        return Err(SettlementError::InvalidAnchorInput(
+            "Ed25519 precompile message bytes do not match expected canonical payload".into(),
+        ));
+    }
+
+    let verifying_key = VerifyingKey::from_bytes(&expected_authority.to_bytes()).map_err(|e| {
+        SettlementError::InvalidAnchorInput(format!("invalid Ed25519 authority pubkey: {e}"))
+    })?;
+    let signature = Signature::from_slice(&ix.data[signature_offset..sig_end]).map_err(|e| {
+        SettlementError::InvalidAnchorInput(format!("invalid Ed25519 signature bytes: {e}"))
+    })?;
+    verifying_key
+        .verify_strict(message_bytes, &signature)
+        .map_err(|e| {
+            SettlementError::InvalidAnchorInput(format!(
+                "Ed25519 precompile signature verification failed: {e}"
+            ))
+        })?;
+
+    Ok(())
 }
 
 /// Builds the inline `Ed25519SigVerify` precompile instruction required immediately prior to
