@@ -1,22 +1,34 @@
 use arkhe_provenance_mcp::settlement::{
-    anchor_discriminator, build_ed25519_voucher_instruction, build_settlement_voucher_message,
-    decode_anchor_account, derive_receipt_pda, derive_record_hash, derive_work_pda,
-    parse_signer_keypair, OnChainRoyaltyReceiptAccount, OnChainWorkAccount, RpcSolanaSettlement,
+    anchor_discriminator, anchor_instruction_discriminator, build_anchor_authorization_message,
+    build_ed25519_voucher_instruction, build_settlement_voucher_message, decode_anchor_account,
+    derive_checkpoint_pda, derive_receipt_pda, derive_record_hash, derive_work_pda,
+    deserialize_legacy_transaction, parse_signer_keypair, verify_ed25519_voucher_instruction,
+    OnChainRoyaltyReceiptAccount, OnChainWorkAccount, RoyaltySettlementMode, RpcSolanaSettlement,
     SettlementError, SolanaAnchorRequest, SolanaRoyaltySettlementRequest, SolanaSettlementPort,
-    DEFAULT_SOLANA_PROGRAM_ID,
+    ANCHOR_AUTH_DOMAIN, ANCHOR_AUTH_MESSAGE_LEN, DEFAULT_SOLANA_PROGRAM_ID,
+    ROYALTY_VOUCHER_DOMAIN_V2, ROYALTY_VOUCHER_MESSAGE_LEN, SOLANA_TX_PACKET_LIMIT_BYTES,
+    SYSTEM_PROGRAM_ID,
 };
 use arkhe_provenance_mcp::ArkheMcpConfig;
 use axum::{routing::post, Json, Router};
 use base64::Engine as _;
-use borsh::BorshSerialize;
+use borsh::{BorshDeserialize, BorshSerialize};
 use ed25519_dalek::{Signer, SigningKey, Verifier};
 use serde_json::{json, Value};
+use solana_instruction::Instruction;
 use solana_pubkey::Pubkey;
 use std::collections::HashMap;
 use std::str::FromStr;
 use std::sync::{Arc, Mutex};
 use tokio::net::TcpListener;
 use uuid::Uuid;
+
+#[derive(BorshDeserialize)]
+struct DecodedAnchorRecordArgs {
+    record_hash: [u8; 32],
+    metadata_uri: String,
+    expiry_slot: u64,
+}
 
 #[derive(BorshSerialize)]
 struct MockWorkAccount {
@@ -222,22 +234,113 @@ async fn rpc_solana_settlement_submits_signed_anchor_and_settle_royalty_and_deco
     assert_eq!(anchor_receipt.commitment, "finalized");
     assert!(!anchor_receipt.tx_signature.starts_with("sol_"));
 
-    // Verify the submitted transaction signature cryptographically against the payer's public key.
+    // Verify the submitted transaction signature cryptographically against the payer's public key
+    // AND assert the on-chain `arkhe-verify::anchor_record` contract (2 instructions: Ed25519SigVerify
+    // with 120 B `ARKHE-ANCHOR-V1\0` + 5-account `anchor_record` with `expiry_slot`).
+    let program_id = Pubkey::from_str(DEFAULT_SOLANA_PROGRAM_ID).unwrap();
+    let payer_pubkey = Pubkey::new_from_array(payer.verifying_key().to_bytes());
+    let voucher_authority_pubkey =
+        Pubkey::new_from_array(voucher_authority.verifying_key().to_bytes());
+    let (expected_checkpoint_pda, _) = derive_checkpoint_pda(&program_id);
+    let (expected_work_pda, _) = derive_work_pda(&program_id, &record_hash);
+    let instructions_sysvar =
+        Pubkey::from_str("Sysvar1nstructions1111111111111111111111111").unwrap();
+    let ed25519_program_id =
+        Pubkey::from_str("Ed25519SigVerify111111111111111111111111111").unwrap();
     {
         let guard = state.lock().unwrap();
         assert_eq!(guard.submitted_txs.len(), 1);
         let (sig_b58, tx_bytes) = &guard.submitted_txs[0];
         assert_eq!(sig_b58, &anchor_receipt.tx_signature);
+        assert!(tx_bytes.len() <= SOLANA_TX_PACKET_LIMIT_BYTES);
         let sig = ed25519_dalek::Signature::from_slice(&tx_bytes[1..65]).unwrap();
         let msg_bytes = &tx_bytes[65..];
         payer
             .verifying_key()
             .verify(msg_bytes, &sig)
             .expect("anchor_record tx signature must verify under payer pubkey");
+
+        let (_, message) = deserialize_legacy_transaction(tx_bytes).unwrap();
+        assert_eq!(
+            message.instructions.len(),
+            2,
+            "anchor_record tx must include preceding Ed25519SigVerify pre-authorization"
+        );
+
+        let ed25519_compiled = &message.instructions[0];
+        assert_eq!(
+            message.account_keys[usize::from(ed25519_compiled.program_id_index)],
+            ed25519_program_id
+        );
+        assert!(ed25519_compiled.accounts.is_empty());
+        assert_eq!(ed25519_compiled.data.len(), 112 + ANCHOR_AUTH_MESSAGE_LEN);
+        assert_eq!(&ed25519_compiled.data[112..128], ANCHOR_AUTH_DOMAIN);
+
+        let expected_expiry_slot = 420_000 + 150;
+        let expected_auth_msg = build_anchor_authorization_message(
+            &program_id,
+            &record_hash,
+            &payer_pubkey,
+            expected_expiry_slot,
+        );
+        let ed25519_ix = Instruction {
+            program_id: ed25519_program_id,
+            accounts: vec![],
+            data: ed25519_compiled.data.clone(),
+        };
+        verify_ed25519_voucher_instruction(
+            &ed25519_ix,
+            &voucher_authority_pubkey,
+            &expected_auth_msg,
+        )
+        .expect("anchor_record Ed25519 pre-authorization must verify under voucher_authority");
+
+        let anchor_compiled = &message.instructions[1];
+        assert_eq!(
+            message.account_keys[usize::from(anchor_compiled.program_id_index)],
+            program_id
+        );
+        assert_eq!(
+            anchor_compiled.accounts.len(),
+            5,
+            "anchor_record must pass 5 accounts (checkpoint, work, authority, instructions_sysvar, system_program)"
+        );
+        assert_eq!(
+            message.account_keys[usize::from(anchor_compiled.accounts[0])],
+            expected_checkpoint_pda
+        );
+        assert_eq!(
+            message.account_keys[usize::from(anchor_compiled.accounts[1])],
+            expected_work_pda
+        );
+        assert_eq!(
+            message.account_keys[usize::from(anchor_compiled.accounts[2])],
+            payer_pubkey
+        );
+        assert_eq!(
+            message.account_keys[usize::from(anchor_compiled.accounts[3])],
+            instructions_sysvar
+        );
+        assert_eq!(
+            message.account_keys[usize::from(anchor_compiled.accounts[4])],
+            SYSTEM_PROGRAM_ID
+        );
+        assert_eq!(
+            &anchor_compiled.data[..8],
+            &anchor_instruction_discriminator("anchor_record")
+        );
+        let decoded_args =
+            DecodedAnchorRecordArgs::try_from_slice(&anchor_compiled.data[8..]).unwrap();
+        assert_eq!(decoded_args.record_hash, record_hash);
+        assert_eq!(
+            decoded_args.metadata_uri,
+            format!("arkhe://evidence/{evidence_hash}")
+        );
+        assert_eq!(decoded_args.expiry_slot, expected_expiry_slot);
     }
 
-    // 2. Submit real signed `settle_royalty` transaction with preceding `Ed25519SigVerify` voucher.
-    let recipient = Pubkey::new_from_array(payer.verifying_key().to_bytes());
+    // 2. Submit real signed `settle_royalty` transaction with preceding `Ed25519SigVerify` V2 voucher.
+    let recipient = payer_pubkey;
     let settlement_id = [0x55u8; 32];
     let settle_receipt = rpc
         .settle_royalty(SolanaRoyaltySettlementRequest {
@@ -258,15 +361,44 @@ async fn rpc_solana_settlement_submits_signed_anchor_and_settle_royalty_and_deco
         assert_eq!(guard.submitted_txs.len(), 2);
         let (sig_b58, tx_bytes) = &guard.submitted_txs[1];
         assert_eq!(sig_b58, &settle_receipt.tx_signature);
+        assert!(tx_bytes.len() <= SOLANA_TX_PACKET_LIMIT_BYTES);
         let sig = ed25519_dalek::Signature::from_slice(&tx_bytes[1..65]).unwrap();
         payer
             .verifying_key()
             .verify(&tx_bytes[65..], &sig)
             .expect("settle_royalty tx signature must verify under payer pubkey");
+
+        let (_, message) = deserialize_legacy_transaction(tx_bytes).unwrap();
+        assert_eq!(message.instructions.len(), 2);
+        let ed25519_compiled = &message.instructions[0];
+        assert_eq!(
+            message.account_keys[usize::from(ed25519_compiled.program_id_index)],
+            ed25519_program_id
+        );
+        assert_eq!(ed25519_compiled.data.len(), 273);
+        let expected_voucher_msg = build_settlement_voucher_message(
+            &program_id,
+            &record_hash,
+            &recipient,
+            1_500_000,
+            &settlement_id,
+            420_000 + 150,
+            RoyaltySettlementMode::Direct,
+        );
+        let ed25519_ix = Instruction {
+            program_id: ed25519_program_id,
+            accounts: vec![],
+            data: ed25519_compiled.data.clone(),
+        };
+        verify_ed25519_voucher_instruction(
+            &ed25519_ix,
+            &voucher_authority_pubkey,
+            &expected_voucher_msg,
+        )
+        .expect("settle_royalty Ed25519 V2 Direct voucher must verify under voucher_authority");
     }
 
     // 3. Populate mock RPC with Anchor Borsh-serialized Work & RoyaltyReceipt PDAs and decode strictly.
-    let program_id = Pubkey::from_str(DEFAULT_SOLANA_PROGRAM_ID).unwrap();
     let (work_pda, work_bump) = derive_work_pda(&program_id, &record_hash);
     let (receipt_pda, receipt_bump) = derive_receipt_pda(&program_id, &settlement_id);
 
@@ -350,28 +482,99 @@ fn ed25519_voucher_instruction_matches_arkhe_verify_contract() {
     let amount = 500_000u64;
     let expiry_slot = 999_999u64;
 
-    let msg = build_settlement_voucher_message(
+    for (mode, expected_byte) in [
+        (RoyaltySettlementMode::Direct, 0x00u8),
+        (RoyaltySettlementMode::MmrProof, 0x01u8),
+    ] {
+        let msg = build_settlement_voucher_message(
+            &program_id,
+            &record_hash,
+            &recipient,
+            amount,
+            &settlement_id,
+            expiry_slot,
+            mode,
+        );
+        assert_eq!(&msg[0..16], ROYALTY_VOUCHER_DOMAIN_V2);
+        assert_eq!(&msg[0..16], b"ARKHE-ROYALTY-V2");
+        assert_eq!(msg.len(), ROYALTY_VOUCHER_MESSAGE_LEN);
+        assert_eq!(msg.len(), 161);
+        assert_eq!(msg[160], expected_byte);
+
+        let sig = authority.sign(&msg).to_bytes();
+        let ix = build_ed25519_voucher_instruction(&authority_pubkey, &sig, &msg).unwrap();
+        assert!(ix.accounts.is_empty());
+        assert_eq!(ix.data.len(), 273);
+        assert_eq!(ix.data[0], 1);
+        assert_eq!(ix.data[1], 0);
+        assert_eq!(u16::from_le_bytes([ix.data[4], ix.data[5]]), u16::MAX);
+        assert_eq!(u16::from_le_bytes([ix.data[8], ix.data[9]]), u16::MAX);
+        assert_eq!(u16::from_le_bytes([ix.data[14], ix.data[15]]), u16::MAX);
+        assert_eq!(&ix.data[16..48], authority_pubkey.as_ref());
+        assert_eq!(&ix.data[48..112], &sig);
+        assert_eq!(&ix.data[112..273], &msg);
+        verify_ed25519_voucher_instruction(&ix, &authority_pubkey, &msg).unwrap();
+    }
+}
+
+#[test]
+fn ed25519_voucher_rejects_legacy_v1_and_cross_mode_replay() {
+    let program_id = Pubkey::from_str(DEFAULT_SOLANA_PROGRAM_ID).unwrap();
+    let authority = SigningKey::from_bytes(&[42u8; 32]);
+    let authority_pubkey = Pubkey::new_from_array(authority.verifying_key().to_bytes());
+    let record_hash = [0x11u8; 32];
+    let recipient = Pubkey::new_from_array([0x22u8; 32]);
+    let settlement_id = [0x33u8; 32];
+    let amount = 500_000u64;
+    let expiry_slot = 999_999u64;
+
+    let direct_msg = build_settlement_voucher_message(
         &program_id,
         &record_hash,
         &recipient,
         amount,
         &settlement_id,
         expiry_slot,
+        RoyaltySettlementMode::Direct,
     );
-    assert_eq!(&msg[0..16], b"ARKHE-ROYALTY-V1");
-    assert_eq!(msg.len(), 160);
+    let mmr_msg = build_settlement_voucher_message(
+        &program_id,
+        &record_hash,
+        &recipient,
+        amount,
+        &settlement_id,
+        expiry_slot,
+        RoyaltySettlementMode::MmrProof,
+    );
 
-    let sig = authority.sign(&msg).to_bytes();
-    let ix = build_ed25519_voucher_instruction(&authority_pubkey, &sig, &msg).unwrap();
-    assert!(ix.accounts.is_empty());
-    assert_eq!(ix.data[0], 1);
-    assert_eq!(ix.data[1], 0);
-    assert_eq!(u16::from_le_bytes([ix.data[4], ix.data[5]]), u16::MAX);
-    assert_eq!(u16::from_le_bytes([ix.data[8], ix.data[9]]), u16::MAX);
-    assert_eq!(u16::from_le_bytes([ix.data[14], ix.data[15]]), u16::MAX);
-    assert_eq!(&ix.data[16..48], authority_pubkey.as_ref());
-    assert_eq!(&ix.data[48..112], &sig);
-    assert_eq!(&ix.data[112..272], &msg);
+    // 1. Legacy 160-byte ARKHE-ROYALTY-V1 voucher must be rejected against V2 Direct and MmrProof.
+    let mut legacy_v1_msg = [0u8; 160];
+    legacy_v1_msg[0..16].copy_from_slice(b"ARKHE-ROYALTY-V1");
+    legacy_v1_msg[16..160].copy_from_slice(&direct_msg[16..160]);
+    let legacy_sig = authority.sign(&legacy_v1_msg).to_bytes();
+    let legacy_ix =
+        build_ed25519_voucher_instruction(&authority_pubkey, &legacy_sig, &legacy_v1_msg).unwrap();
+    assert_eq!(legacy_ix.data.len(), 272);
+    assert!(
+        verify_ed25519_voucher_instruction(&legacy_ix, &authority_pubkey, &direct_msg).is_err()
+    );
+    assert!(verify_ed25519_voucher_instruction(&legacy_ix, &authority_pubkey, &mmr_msg).is_err());
+
+    // 2. Cross-mode replay (Direct <-> MmrProof) must fail closed.
+    let direct_ix = build_ed25519_voucher_instruction(
+        &authority_pubkey,
+        &authority.sign(&direct_msg).to_bytes(),
+        &direct_msg,
+    )
+    .unwrap();
+    let mmr_ix = build_ed25519_voucher_instruction(
+        &authority_pubkey,
+        &authority.sign(&mmr_msg).to_bytes(),
+        &mmr_msg,
+    )
+    .unwrap();
+    assert!(verify_ed25519_voucher_instruction(&direct_ix, &authority_pubkey, &mmr_msg).is_err());
+    assert!(verify_ed25519_voucher_instruction(&mmr_ix, &authority_pubkey, &direct_msg).is_err());
 }
 
 #[test]
