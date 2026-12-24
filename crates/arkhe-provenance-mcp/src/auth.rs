@@ -17,7 +17,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 use sha2::Sha256;
 use std::collections::{BTreeSet, HashMap};
-use std::net::SocketAddr;
+use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use thiserror::Error;
@@ -399,15 +399,22 @@ struct JwtClaims {
 
 /// Default minimum interval between outbound remote JWKS refreshes.
 pub const DEFAULT_JWKS_REFRESH_COOLDOWN: Duration = Duration::from_secs(30);
-/// Maximum allowed byte size for an outbound remote JWKS HTTP response body.
+/// Maximum allowed byte size for an outbound remote JWKS HTTP response body (256 KiB).
 pub const MAX_JWKS_RESPONSE_BYTES: usize = 256 * 1024;
+/// TCP/TLS connect timeout for remote JWKS fetches.
+pub const JWKS_CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
+/// End-to-end request timeout for remote JWKS fetches.
+pub const JWKS_REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
 /// Upper bound for negatively cached unknown `kid` entries in remote JWKS mode.
 const MAX_NEGATIVE_KID_CACHE_ENTRIES: usize = 1024;
 
-/// Validates that a remote JWKS endpoint URL satisfies fail-closed transport security rules:
-/// `https://` for remote hosts, `http://` only for loopback hosts, no embedded credentials,
-/// and a valid non-empty host.
-pub fn validate_jwks_url(raw_url: &str) -> Result<(), AuthConfigError> {
+/// Validates a remote JWKS endpoint URL before issuing any outbound HTTP request.
+///
+/// Enforces:
+/// - `https://` scheme, or `http://` strictly for loopback hosts (`127.0.0.0/8`, `::1`, `localhost`)
+/// - no embedded `user:pass@` credentials
+/// - no link-local (`169.254.0.0/16`, `fe80::/10`), unspecified (`0.0.0.0`, `::`), or cloud metadata hosts
+pub fn validate_jwks_url(raw_url: &str) -> Result<reqwest::Url, AuthConfigError> {
     let trimmed = raw_url.trim();
     if trimmed.is_empty() {
         return Err(AuthConfigError::InvalidKey(
@@ -415,41 +422,68 @@ pub fn validate_jwks_url(raw_url: &str) -> Result<(), AuthConfigError> {
         ));
     }
     let parsed = reqwest::Url::parse(trimmed).map_err(|e| {
-        AuthConfigError::InvalidKey(format!("ARKHE_JWT_JWKS_URL is not a valid URL: {e}"))
+        AuthConfigError::InvalidKey(format!("invalid ARKHE_JWT_JWKS_URL '{trimmed}': {e}"))
     })?;
     if !parsed.username().is_empty() || parsed.password().is_some() {
         return Err(AuthConfigError::InvalidKey(
-            "ARKHE_JWT_JWKS_URL must not contain embedded credentials".into(),
+            "ARKHE_JWT_JWKS_URL must not contain embedded userinfo credentials".into(),
         ));
     }
-    let host = parsed.host_str().ok_or_else(|| {
-        AuthConfigError::InvalidKey("ARKHE_JWT_JWKS_URL must include a host".into())
+    let host = parsed.host_str().filter(|h| !h.is_empty()).ok_or_else(|| {
+        AuthConfigError::InvalidKey("ARKHE_JWT_JWKS_URL must include a valid host".into())
     })?;
-    match parsed.scheme() {
-        "https" => Ok(()),
-        "http" if is_loopback_host(host) => Ok(()),
-        "http" => Err(AuthConfigError::InvalidKey(
-            "ARKHE_JWT_JWKS_URL must use https for non-loopback hosts".into(),
-        )),
-        scheme => Err(AuthConfigError::InvalidKey(format!(
-            "ARKHE_JWT_JWKS_URL scheme '{scheme}' is not allowed"
-        ))),
-    }
-}
-
-fn is_loopback_host(host: &str) -> bool {
-    if host.eq_ignore_ascii_case("localhost") {
-        return true;
-    }
-    let bare = host
+    let host_unbracketed = host
         .strip_prefix('[')
         .and_then(|s| s.strip_suffix(']'))
         .unwrap_or(host);
-    bare.parse::<std::net::IpAddr>()
-        .map(|ip| ip.is_loopback())
-        .unwrap_or(false)
-}
+    let is_loopback = if let Ok(ip) = host_unbracketed.parse::<IpAddr>() {
+        match ip {
+            IpAddr::V4(v4) => {
+                if v4.is_link_local() || v4.is_unspecified() {
+                    return Err(AuthConfigError::InvalidKey(format!(
+                        "ARKHE_JWT_JWKS_URL host '{host}' is in a forbidden link-local/metadata range"
+                    )));
+                }
+                v4.is_loopback()
+            }
+            IpAddr::V6(v6) => {
+                let is_link_local_v6 = (v6.segments()[0] & 0xffc0) == 0xfe80;
+                let mapped_forbidden = v6
+                    .to_ipv4_mapped()
+                    .is_some_and(|v4| v4.is_link_local() || v4.is_unspecified());
+                if is_link_local_v6 || v6.is_unspecified() || mapped_forbidden {
+                    return Err(AuthConfigError::InvalidKey(format!(
+                        "ARKHE_JWT_JWKS_URL host '{host}' is in a forbidden link-local/metadata range"
+                    )));
+                }
+                v6.is_loopback() || v6.to_ipv4_mapped().is_some_and(|v4| v4.is_loopback())
+            }
+        }
+    } else {
+        let normalized = host_unbracketed.trim_end_matches('.').to_ascii_lowercase();
+        if matches!(
+            normalized.as_str(),
+            "metadata.google.internal"
+                | "metadata.goog"
+                | "metadata"
+                | "instance-data"
+                | "metadata.azure.internal"
+        ) {
+            return Err(AuthConfigError::InvalidKey(format!(
+                "ARKHE_JWT_JWKS_URL host '{host}' targets a forbidden metadata endpoint"
+            )));
+        }
+        normalized == "localhost" || normalized.ends_with(".localhost")
+    };
 
+    match parsed.scheme() {
+        "https" => Ok(parsed),
+        "http" if is_loopback => Ok(parsed),
+        scheme => Err(AuthConfigError::InvalidKey(format!(
+            "ARKHE_JWT_JWKS_URL must use https:// (or http:// only for loopback), got '{scheme}://{host}'"
+        ))),
+    }
+}
 #[derive(Clone, Copy)]
 enum KeyFamily {
     Rsa,
@@ -682,24 +716,25 @@ impl JwtAuthenticator {
                 if audience.is_empty() {
                     return Err(AuthConfigError::Missing("ARKHE_JWT_AUDIENCE"));
                 }
-                validate_jwks_url(url)?;
+                let validated_url = validate_jwks_url(url)?;
+                let normalized_url = validated_url.to_string();
                 let http = reqwest::Client::builder()
                     .redirect(reqwest::redirect::Policy::none())
-                    .connect_timeout(Duration::from_secs(5))
-                    .timeout(Duration::from_secs(10))
+                    .connect_timeout(JWKS_CONNECT_TIMEOUT)
+                    .timeout(JWKS_REQUEST_TIMEOUT)
                     .build()
                     .map_err(|e| AuthConfigError::JwksFetch {
-                        url: url.clone(),
+                        url: normalized_url.clone(),
                         reason: e.to_string(),
                     })?;
-                let jwks = fetch_jwks(&http, url).await?;
+                let jwks = fetch_jwks(&http, &normalized_url).await?;
                 let cached = CachedJwks::from_jwk_set(&jwks);
                 Ok(Self {
                     issuer,
                     audience,
                     leeway_secs: config.leeway_secs,
                     keys: KeyStore::RemoteJwks {
-                        url: url.clone(),
+                        url: normalized_url,
                         http,
                         state: RwLock::new(RemoteJwksState::new(cached)),
                         refresh_lock: Mutex::new(()),
@@ -918,8 +953,9 @@ fn decoding_key_from_pem(alg: Algorithm, pem: &[u8]) -> Result<DecodingKey, Auth
 }
 
 async fn fetch_jwks(http: &reqwest::Client, url: &str) -> Result<JwkSet, AuthConfigError> {
+    let validated = validate_jwks_url(url)?;
     let mut resp = http
-        .get(url)
+        .get(validated)
         .send()
         .await
         .map_err(|e| AuthConfigError::JwksFetch {

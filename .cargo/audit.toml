@@ -37,4 +37,14 @@ ignore = [
     # (pinned via `arkhe-verify-primitives` in the canonical architecture registry)
     # and regeneration of `tests/vectors/akg_unified_v1.json`.
     "RUSTSEC-2026-0682",
+
+    # fips204 0.4.6 compiler-introduced branches on secret coefficients on some targets
+    # (Cortex-M0/M0+/M23, big-endian PowerPC, s390x, RISC-V, i586, and Cortex-M3/M4
+    # with rustc 1.85/1.90 at opt-level s/z). Safe to ignore temporarily because
+    # release builds for x86_64 (this workspace targets x86_64-unknown-linux-gnu),
+    # aarch64, i686, armv7, and wasm32 (rustc 1.100) showed none of these branches
+    # and no attack is known. Upgrading to >=0.5.2 requires a coordinated cross-repo
+    # bump of `arkhe-pqc-core` in `rafael-arkhe/arkhe` and regeneration of
+    # `tests/vectors/akg_unified_v1.json`.
+    "RUSTSEC-2026-0707",
 ]
