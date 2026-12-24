@@ -144,6 +144,116 @@ class RepoHygieneTests(unittest.TestCase):
         rc = hygiene.main(["--root", str(hygiene.ROOT)])
         self.assertEqual(rc, 0)
 
+    def test_all_workflow_checkouts_disable_persist_credentials(self) -> None:
+        workflows_dir = hygiene.ROOT / ".github" / "workflows"
+        self.assertTrue(workflows_dir.is_dir(), ".github/workflows ausente.")
+        workflow_files = sorted(
+            p for p in workflows_dir.iterdir() if p.is_file() and p.suffix in {".yml", ".yaml"}
+        )
+        self.assertTrue(workflow_files, "Nenhum workflow encontrado em .github/workflows.")
+
+        uses_re = re.compile(
+            r"""^uses:\s*['"]?(actions/checkout(?:@[^\s#'"]+)?)['"]?(?:\s+#.*)?$"""
+        )
+        sha40_re = re.compile(r"^actions/checkout@[0-9a-f]{40}$")
+        inline_persist_false_re = re.compile(
+            r"^with:\s*\{[^}]*\bpersist-credentials\s*:\s*false\b[^}]*\}(?:\s+#.*)?$"
+        )
+        persist_false_re = re.compile(r"^persist-credentials:\s*false(?:\s+#.*)?$")
+
+        total_checkouts = 0
+        violations: list[str] = []
+
+        for wf in workflow_files:
+            rel = wf.relative_to(hygiene.ROOT).as_posix()
+            lines = wf.read_text(encoding="utf-8").splitlines()
+            idx = 0
+            total = len(lines)
+            while idx < total:
+                raw = lines[idx]
+                stripped = raw.lstrip(" ")
+                if not stripped or stripped.startswith("#"):
+                    idx += 1
+                    continue
+                item_match = re.match(r"^(\s*)-\s+(.*)$", raw)
+                if not item_match:
+                    idx += 1
+                    continue
+
+                item_indent = len(item_match.group(1))
+                block: list[tuple[int, int, str]] = [
+                    (idx + 1, item_indent + 2, item_match.group(2).strip())
+                ]
+                idx += 1
+                while idx < total:
+                    nxt = lines[idx]
+                    nxt_stripped = nxt.lstrip(" ")
+                    if not nxt_stripped or nxt_stripped.startswith("#"):
+                        idx += 1
+                        continue
+                    nxt_indent = len(nxt) - len(nxt_stripped)
+                    if nxt_indent <= item_indent:
+                        break
+                    block.append((idx + 1, nxt_indent, nxt_stripped.strip()))
+                    idx += 1
+
+                uses_val: str | None = None
+                uses_lineno = block[0][0]
+                uses_indent: int | None = None
+                for lineno, indent, content in block:
+                    m = uses_re.match(content)
+                    if m:
+                        uses_val = m.group(1)
+                        uses_lineno = lineno
+                        uses_indent = indent
+                        break
+
+                if uses_val is None or uses_indent is None:
+                    continue
+
+                total_checkouts += 1
+                if not sha40_re.match(uses_val):
+                    violations.append(
+                        f"{rel}:{uses_lineno} '{uses_val}' deve ser fixado em SHA-40."
+                    )
+
+                has_persist_false = False
+                in_with = False
+                with_indent = -1
+                for _lineno, indent, content in block:
+                    if in_with:
+                        if indent <= with_indent:
+                            in_with = False
+                        elif persist_false_re.match(content):
+                            has_persist_false = True
+                            break
+                    if not in_with and indent == uses_indent:
+                        if inline_persist_false_re.match(content):
+                            has_persist_false = True
+                            break
+                        if re.match(r"^with:\s*(?:#.*)?$", content):
+                            in_with = True
+                            with_indent = indent
+
+                if not has_persist_false:
+                    violations.append(
+                        f"{rel}:{uses_lineno} '{uses_val}' ausente 'persist-credentials: false'."
+                    )
+
+        self.assertGreater(
+            total_checkouts,
+            0,
+            "Nenhum passo actions/checkout encontrado nos workflows.",
+        )
+        self.assertEqual(
+            violations,
+            [],
+            msg=(
+                f"{len(violations)} passo(s) actions/checkout sem 'persist-credentials: false':\n"
+                + "\n".join(violations)
+            ),
+        )
+
     def test_ast_guard_blocks_unsafe_pickle_calls(self) -> None:
         unsafe_cases = [
             ("pickle_load", "import pickle\npickle.load(open('x.pkl', 'rb'))\n", "pickle.load"),
@@ -352,6 +462,173 @@ class MakefileLocalPipelineContractTests(unittest.TestCase):
         install_text = _combined("install")
         for token in ("fetch --locked", "Cargo.lock", "yarn.lock", "uv.lock"):
             self.assertIn(token, install_text, f"Estágio 'install' deve incluir '{token}'.")
+
+
+class CiWorkflowConsolidationContractTests(unittest.TestCase):
+    """Contract test ensuring i18n-check.yml controls live in ci.yml with npm ci."""
+
+    @staticmethod
+    def _parse_workflow_jobs(workflow_path: Path) -> dict[str, list[dict[str, str]]]:
+        """Parse GitHub Actions workflow jobs and steps (working-directory + run) using stdlib."""
+        lines = workflow_path.read_text(encoding="utf-8").splitlines()
+        jobs: dict[str, list[dict[str, str]]] = {}
+        in_jobs = False
+        current_job: str | None = None
+        in_steps = False
+        steps_indent = -1
+        current_step: dict[str, str] | None = None
+        in_run_block = False
+        run_key_indent = -1
+        run_block_lines: list[str] = []
+
+        def _flush_run_block() -> None:
+            nonlocal in_run_block, run_key_indent, run_block_lines
+            if in_run_block and current_step is not None:
+                current_step["run"] = "\n".join(run_block_lines)
+            in_run_block = False
+            run_key_indent = -1
+            run_block_lines = []
+
+        for raw_line in lines:
+            stripped = raw_line.strip()
+            indent = len(raw_line) - len(raw_line.lstrip(" "))
+
+            if in_run_block:
+                if stripped == "" or indent > run_key_indent:
+                    run_block_lines.append(stripped)
+                    continue
+                _flush_run_block()
+
+            if not stripped or stripped.startswith("#"):
+                continue
+
+            if indent == 0:
+                in_jobs = stripped == "jobs:"
+                current_job = None
+                in_steps = False
+                current_step = None
+                continue
+
+            if not in_jobs:
+                continue
+
+            if indent == 2 and stripped.endswith(":") and not stripped.startswith("-"):
+                current_job = stripped[:-1].strip()
+                jobs[current_job] = []
+                in_steps = False
+                current_step = None
+                continue
+
+            if current_job is None:
+                continue
+
+            if indent == 4 and stripped == "steps:":
+                in_steps = True
+                steps_indent = indent
+                current_step = None
+                continue
+
+            if in_steps and indent <= steps_indent and not stripped.startswith("-"):
+                in_steps = False
+                current_step = None
+                continue
+
+            if not in_steps:
+                continue
+
+            step_item_match = re.match(r"^(\s*)-\s+(.*)$", raw_line)
+            if step_item_match and len(step_item_match.group(1)) <= steps_indent + 2:
+                current_step = {"working-directory": "", "run": ""}
+                jobs[current_job].append(current_step)
+                rest = step_item_match.group(2).strip()
+                key_indent = len(step_item_match.group(1)) + 2
+            else:
+                if current_step is None:
+                    continue
+                rest = stripped
+                key_indent = indent
+
+            if rest.startswith("working-directory:"):
+                val = rest.split(":", 1)[1].strip().strip("\"'")
+                current_step["working-directory"] = val
+            elif rest.startswith("run:"):
+                val = rest.split(":", 1)[1].strip()
+                if val in ("|", "|-", "|+", ">", ">-", ">+"):
+                    in_run_block = True
+                    run_key_indent = key_indent
+                    run_block_lines = []
+                else:
+                    current_step["run"] = val
+
+        _flush_run_block()
+        return jobs
+
+    def test_ci_workflow_consolidates_frontend_offline_policy_and_preflight_verifier(
+        self,
+    ) -> None:
+        i18n_workflow = hygiene.ROOT / ".github" / "workflows" / "i18n-check.yml"
+        self.assertFalse(
+            i18n_workflow.exists(),
+            "O workflow duplicado .github/workflows/i18n-check.yml deve permanecer removido após consolidação em ci.yml.",
+        )
+
+        ci_workflow = hygiene.ROOT / ".github" / "workflows" / "ci.yml"
+        self.assertTrue(ci_workflow.is_file(), ".github/workflows/ci.yml ausente.")
+        jobs = self._parse_workflow_jobs(ci_workflow)
+
+        npm_install_re = re.compile(r"\bnpm\s+(?:install|i)\b")
+        npm_ci_re = re.compile(r"\bnpm\s+ci\b")
+        offline_policy_re = re.compile(r"\bnpm\s+run\s+check:offline-policy\b")
+        npm_build_re = re.compile(r"\bnpm\s+run\s+build\b")
+        npm_test_re = re.compile(r"\bnpm\s+test\b")
+
+        frontend_consolidated = False
+        preflight_consolidated = False
+
+        for job_name, steps in jobs.items():
+            frontend_runs = "\n".join(
+                s["run"] for s in steps if s["working-directory"] == "frontend" and s["run"]
+            )
+            if frontend_runs:
+                self.assertIsNone(
+                    npm_install_re.search(frontend_runs),
+                    f"Job '{job_name}' em ci.yml não pode usar 'npm install' em frontend (use 'npm ci').",
+                )
+                ci_match = npm_ci_re.search(frontend_runs)
+                offline_match = offline_policy_re.search(frontend_runs)
+                if ci_match and offline_match and ci_match.start() < offline_match.start():
+                    frontend_consolidated = True
+
+            preflight_runs = "\n".join(
+                s["run"]
+                for s in steps
+                if s["working-directory"] == "arkhe-preflight-verifier" and s["run"]
+            )
+            if preflight_runs:
+                self.assertIsNone(
+                    npm_install_re.search(preflight_runs),
+                    f"Job '{job_name}' em ci.yml não pode usar 'npm install' em arkhe-preflight-verifier (use 'npm ci').",
+                )
+                ci_match = npm_ci_re.search(preflight_runs)
+                build_match = npm_build_re.search(preflight_runs)
+                test_match = npm_test_re.search(preflight_runs)
+                if (
+                    ci_match
+                    and build_match
+                    and test_match
+                    and ci_match.start() < build_match.start()
+                    and ci_match.start() < test_match.start()
+                ):
+                    preflight_consolidated = True
+
+        self.assertTrue(
+            frontend_consolidated,
+            "ci.yml deve executar 'npm ci' seguido de 'npm run check:offline-policy' em working-directory: frontend.",
+        )
+        self.assertTrue(
+            preflight_consolidated,
+            "ci.yml deve executar 'npm ci' seguido de 'npm run build' e 'npm test' em working-directory: arkhe-preflight-verifier.",
+        )
 
 
 class WorkflowLockfileContractTests(unittest.TestCase):

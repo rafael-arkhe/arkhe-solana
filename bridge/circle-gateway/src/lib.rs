@@ -12,8 +12,8 @@ pub mod types;
 pub use client::{AttestationProvider, CircleIrisClient};
 pub use error::CctpError;
 pub use http_config::{
-    build_bridge_http_client, read_bounded_response_bytes, send_with_transient_retries,
-    validate_bridge_endpoint_url, BridgeHttpConfig, DEFAULT_MAX_BRIDGE_RESPONSE_BYTES,
+    build_bridge_http_client, read_bounded_http_body, send_with_transient_retries,
+    validate_bridge_endpoint_url, BridgeHttpConfig, MAX_BRIDGE_HTTP_RESPONSE_BYTES,
 };
 #[cfg(any(test, feature = "in-memory-store"))]
 pub use relayer::InMemoryNonceStore;

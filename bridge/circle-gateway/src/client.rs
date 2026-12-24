@@ -1,7 +1,7 @@
 use crate::error::CctpError;
 use crate::http_config::{
-    build_bridge_http_client, read_bounded_response_bytes, send_with_transient_retries,
-    validate_bridge_endpoint_url, BridgeHttpConfig, DEFAULT_MAX_BRIDGE_RESPONSE_BYTES,
+    build_bridge_http_client, read_bounded_http_body, send_with_transient_retries,
+    validate_bridge_endpoint_url, BridgeHttpConfig, MAX_BRIDGE_HTTP_RESPONSE_BYTES,
 };
 use crate::types::CircleAttestation;
 use async_trait::async_trait;
@@ -74,7 +74,7 @@ impl CircleIrisClient {
         base_url: impl Into<String>,
         http_config: BridgeHttpConfig,
     ) -> Result<Self, CctpError> {
-        let base_url = validate_bridge_endpoint_url(&base_url.into(), "iris_api_base_url")
+        let base_url = validate_bridge_endpoint_url("iris_api_base_url", &base_url.into())
             .map_err(CctpError::InvalidRequest)?;
         http_config.validate().map_err(CctpError::InvalidRequest)?;
         let http = build_bridge_http_client(&http_config).map_err(CctpError::Transport)?;
@@ -136,7 +136,7 @@ impl AttestationProvider for CircleIrisClient {
             )));
         }
 
-        let raw_body = read_bounded_response_bytes(resp, DEFAULT_MAX_BRIDGE_RESPONSE_BYTES)
+        let raw_body = read_bounded_http_body(resp, MAX_BRIDGE_HTTP_RESPONSE_BYTES)
             .await
             .map_err(CctpError::Transport)?;
         let body: IrisV2MessagesResponse =
