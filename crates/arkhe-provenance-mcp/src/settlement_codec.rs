@@ -862,7 +862,7 @@ pub fn build_settle_royalty_with_mmr_proof_instruction(
         &[0u8; 64],
         &[0u8; ROYALTY_VOUCHER_MESSAGE_LEN],
     )?;
-    debug_assert_eq!(reference_ed25519_ix.data.len(), 272);
+    debug_assert_eq!(reference_ed25519_ix.data.len(), 273);
     validate_solana_tx_packet_size(
         &[reference_ed25519_ix, settle_ix.clone()],
         payer,
@@ -1161,8 +1161,8 @@ mod tests {
             SettlementError::InvalidBridgeSpec(_)
         ));
 
-        // settle_royalty_with_mmr_proof (distinct payer & recipient = 9 accounts):
-        // 13 hashes fits in 1209 bytes (<= 1232); 14 hashes (1241 bytes) and 15 hashes (1273 bytes)
+        // settle_royalty_with_mmr_proof (distinct payer & recipient = 9 accounts, 273 B Ed25519 ix):
+        // 13 hashes fits in 1210 bytes (<= 1232); 14 hashes (1242 bytes) and 15 hashes (1274 bytes)
         // must fail closed with the serialized size and 2-transaction split guidance.
         let settle_13 = build_settle_royalty_with_mmr_proof_instruction(
             &program_id,
@@ -1181,6 +1181,7 @@ mod tests {
             &[0u8; ROYALTY_VOUCHER_MESSAGE_LEN],
         )
         .unwrap();
+        assert_eq!(ed25519_ix.data.len(), 273);
         let settle_13_len = validate_solana_tx_packet_size(
             &[ed25519_ix.clone(), settle_13],
             &payer,
@@ -1188,9 +1189,9 @@ mod tests {
             None,
         )
         .unwrap();
-        assert_eq!(settle_13_len, 1209);
+        assert_eq!(settle_13_len, 1210);
 
-        for (hashes, expected_bytes) in [(14usize, "1241 bytes"), (15usize, "1273 bytes")] {
+        for (hashes, expected_bytes) in [(14usize, "1242 bytes"), (15usize, "1274 bytes")] {
             let err = build_settle_royalty_with_mmr_proof_instruction(
                 &program_id,
                 &payer,
@@ -1218,7 +1219,7 @@ mod tests {
             }
         }
 
-        // When payer == recipient (8 accounts), 14 hashes fits (1209 bytes) and 15 hashes (1241 bytes) fails.
+        // When payer == recipient (8 accounts), 14 hashes fits (1210 bytes) and 15 hashes (1242 bytes) fails.
         let settle_same_acct_14 = build_settle_royalty_with_mmr_proof_instruction(
             &program_id,
             &payer,
@@ -1229,7 +1230,7 @@ mod tests {
             expiry_slot,
             &make_proof(14),
         )
-        .expect("14-hash settle with payer == recipient must fit in 1209 bytes");
+        .expect("14-hash settle with payer == recipient must fit in 1210 bytes");
         assert_eq!(
             validate_solana_tx_packet_size(
                 &[ed25519_ix, settle_same_acct_14],
@@ -1238,7 +1239,7 @@ mod tests {
                 None,
             )
             .unwrap(),
-            1209
+            1210
         );
         assert!(matches!(
             build_settle_royalty_with_mmr_proof_instruction(
@@ -1451,5 +1452,156 @@ mod tests {
                 "arkhe-verify missing expected recent root history contract symbol: {required}"
             );
         }
+    }
+
+    #[test]
+    fn voucher_v2_and_anchor_v1_constants_and_rejections_match_arkhe_verify() {
+        let program_id = Pubkey::from_str(DEFAULT_SOLANA_PROGRAM_ID).unwrap();
+        let authority_key = SigningKey::from_bytes(&[0x33u8; 32]);
+        let authority_pubkey = Pubkey::new_from_array(authority_key.verifying_key().to_bytes());
+        let creator = Pubkey::new_from_array([0x44u8; 32]);
+        let recipient = Pubkey::new_from_array([0x55u8; 32]);
+        let record_hash = [0x66u8; 32];
+        let settlement_id = [0x77u8; 32];
+        let amount = 1_000_000u64;
+        let expiry_slot = 888_888u64;
+
+        // 1. Paridade de constantes com programs/arkhe-verify/src/lib.rs.
+        assert_eq!(ROYALTY_VOUCHER_DOMAIN_V2, b"ARKHE-ROYALTY-V2");
+        assert_eq!(ROYALTY_VOUCHER_MESSAGE_LEN, 161);
+        assert_eq!(RoyaltySettlementMode::Direct.as_u8(), 0x00);
+        assert_eq!(RoyaltySettlementMode::MmrProof.as_u8(), 0x01);
+        assert_eq!(ANCHOR_AUTH_DOMAIN, b"ARKHE-ANCHOR-V1\0");
+        assert_eq!(ANCHOR_AUTH_MESSAGE_LEN, 120);
+
+        let program_src_path =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../programs/arkhe-verify/src/lib.rs");
+        let program_src = std::fs::read_to_string(&program_src_path)
+            .expect("read programs/arkhe-verify/src/lib.rs");
+        for required in [
+            "pub const ROYALTY_VOUCHER_DOMAIN_V2: &[u8; 16] = b\"ARKHE-ROYALTY-V2\";",
+            "pub const ROYALTY_SETTLEMENT_MODE_DIRECT: u8 = 0x00;",
+            "pub const ROYALTY_SETTLEMENT_MODE_MMR: u8 = 0x01;",
+            "pub const ROYALTY_VOUCHER_MESSAGE_LEN: usize = 161;",
+            "pub const ANCHOR_AUTH_DOMAIN: &[u8; 16] = b\"ARKHE-ANCHOR-V1\\0\";",
+            "pub const ANCHOR_AUTH_MESSAGE_LEN: usize = 120;",
+        ] {
+            assert!(
+                program_src.contains(required),
+                "arkhe-verify contract constant mismatch: {required}"
+            );
+        }
+
+        // 2. Voucher V2 Direct (0x00) vs MmrProof (0x01) + rejeição de modo cruzado e V1 legado (160 B).
+        let direct_msg = build_settlement_voucher_message(
+            &program_id,
+            &record_hash,
+            &recipient,
+            amount,
+            &settlement_id,
+            expiry_slot,
+            RoyaltySettlementMode::Direct,
+        );
+        let mmr_msg = build_settlement_voucher_message(
+            &program_id,
+            &record_hash,
+            &recipient,
+            amount,
+            &settlement_id,
+            expiry_slot,
+            RoyaltySettlementMode::MmrProof,
+        );
+        assert_eq!(direct_msg.len(), 161);
+        assert_eq!(direct_msg[160], 0x00);
+        assert_eq!(mmr_msg[160], 0x01);
+
+        let direct_sig = authority_key.sign(&direct_msg).to_bytes();
+        let direct_ix =
+            build_ed25519_voucher_instruction(&authority_pubkey, &direct_sig, &direct_msg).unwrap();
+        assert_eq!(direct_ix.data.len(), 273);
+        verify_ed25519_voucher_instruction(&direct_ix, &authority_pubkey, &direct_msg).unwrap();
+        assert!(
+            verify_ed25519_voucher_instruction(&direct_ix, &authority_pubkey, &mmr_msg).is_err(),
+            "Direct voucher must be rejected for MmrProof mode"
+        );
+
+        let mmr_sig = authority_key.sign(&mmr_msg).to_bytes();
+        let mmr_ix =
+            build_ed25519_voucher_instruction(&authority_pubkey, &mmr_sig, &mmr_msg).unwrap();
+        assert_eq!(mmr_ix.data.len(), 273);
+        verify_ed25519_voucher_instruction(&mmr_ix, &authority_pubkey, &mmr_msg).unwrap();
+        assert!(
+            verify_ed25519_voucher_instruction(&mmr_ix, &authority_pubkey, &direct_msg).is_err(),
+            "MmrProof voucher must be rejected for Direct mode"
+        );
+
+        let mut legacy_v1_msg = [0u8; 160];
+        legacy_v1_msg[0..16].copy_from_slice(b"ARKHE-ROYALTY-V1");
+        legacy_v1_msg[16..160].copy_from_slice(&direct_msg[16..160]);
+        let legacy_sig = authority_key.sign(&legacy_v1_msg).to_bytes();
+        let legacy_ix =
+            build_ed25519_voucher_instruction(&authority_pubkey, &legacy_sig, &legacy_v1_msg)
+                .unwrap();
+        assert_eq!(legacy_ix.data.len(), 272);
+        assert!(
+            verify_ed25519_voucher_instruction(&legacy_ix, &authority_pubkey, &direct_msg).is_err(),
+            "legacy 160-byte V1 voucher must be rejected against V2 Direct contract"
+        );
+        assert!(
+            verify_ed25519_voucher_instruction(&legacy_ix, &authority_pubkey, &mmr_msg).is_err(),
+            "legacy 160-byte V1 voucher must be rejected against V2 MmrProof contract"
+        );
+
+        // 3. Pré-autorização ARKHE-ANCHOR-V1\0 (120 B -> 232 B Ed25519 ix) e anchor_record (5 contas + expiry_slot).
+        let anchor_auth_msg =
+            build_anchor_authorization_message(&program_id, &record_hash, &creator, expiry_slot);
+        assert_eq!(anchor_auth_msg.len(), 120);
+        assert_eq!(&anchor_auth_msg[0..16], b"ARKHE-ANCHOR-V1\0");
+        assert_eq!(&anchor_auth_msg[16..48], program_id.as_ref());
+        assert_eq!(&anchor_auth_msg[48..80], &record_hash);
+        assert_eq!(&anchor_auth_msg[80..112], creator.as_ref());
+        assert_eq!(&anchor_auth_msg[112..120], &expiry_slot.to_le_bytes());
+
+        let anchor_sig = authority_key.sign(&anchor_auth_msg).to_bytes();
+        let anchor_ed25519_ix =
+            build_ed25519_voucher_instruction(&authority_pubkey, &anchor_sig, &anchor_auth_msg)
+                .unwrap();
+        assert_eq!(anchor_ed25519_ix.data.len(), 232);
+        verify_ed25519_voucher_instruction(&anchor_ed25519_ix, &authority_pubkey, &anchor_auth_msg)
+            .unwrap();
+
+        let (anchor_ix, work_pda, _) = build_anchor_record_instruction(
+            &program_id,
+            &creator,
+            record_hash,
+            "arkhe://evidence/test",
+            expiry_slot,
+        )
+        .unwrap();
+        let (checkpoint_pda, _) = derive_checkpoint_pda(&program_id);
+        let instructions_sysvar = Pubkey::from_str(INSTRUCTIONS_SYSVAR_ID_STR).unwrap();
+        assert_eq!(
+            anchor_ix.accounts,
+            vec![
+                AccountMeta::new_readonly(checkpoint_pda, false),
+                AccountMeta::new(work_pda, false),
+                AccountMeta::new(creator, true),
+                AccountMeta::new_readonly(instructions_sysvar, false),
+                AccountMeta::new_readonly(system_program::ID, false),
+            ]
+        );
+        let decoded_args = AnchorRecordArgs::try_from_slice(&anchor_ix.data[8..]).unwrap();
+        assert_eq!(decoded_args.record_hash, record_hash);
+        assert_eq!(decoded_args.metadata_uri, "arkhe://evidence/test");
+        assert_eq!(decoded_args.expiry_slot, expiry_slot);
+
+        let anchor_tx_len = validate_solana_tx_packet_size(
+            &[anchor_ed25519_ix, anchor_ix],
+            &creator,
+            "anchor_record",
+            None,
+        )
+        .unwrap();
+        assert!(anchor_tx_len <= SOLANA_TX_PACKET_LIMIT_BYTES);
     }
 }

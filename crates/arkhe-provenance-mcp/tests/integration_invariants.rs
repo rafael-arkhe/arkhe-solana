@@ -869,6 +869,7 @@ async fn arkhe_mcp_uses_canonical_program_id_and_rejects_placeholder() {
     let rpc_url = format!("http://{addr}");
 
     // 1. Default fallback (solana_program_id: None) must resolve the canonical Program ID.
+    let voucher_authority_b58 = bs58::encode([0x41u8; 32]).into_string();
     let mcp = ArkheMcp::new(
         pool.clone(),
         "http://127.0.0.1:8081",
@@ -876,6 +877,7 @@ async fn arkhe_mcp_uses_canonical_program_id_and_rejects_placeholder() {
         ArkheMcpConfig {
             solana_rpc_url: Some(rpc_url.clone()),
             solana_program_id: None,
+            solana_voucher_authority_keypair: Some(voucher_authority_b58),
             ..Default::default()
         },
     )
@@ -903,7 +905,14 @@ async fn arkhe_mcp_uses_canonical_program_id_and_rejects_placeholder() {
         .decode(&prepared.unsigned_tx_base64)
         .unwrap();
     let (_, message) = deserialize_legacy_transaction(&raw_tx).unwrap();
-    let ix_program_id = message.account_keys[usize::from(message.instructions[0].program_id_index)];
+    assert_eq!(message.instructions.len(), 2);
+    let ed25519_program_id =
+        Pubkey::from_str("Ed25519SigVerify111111111111111111111111111").unwrap();
+    assert_eq!(
+        message.account_keys[usize::from(message.instructions[0].program_id_index)],
+        ed25519_program_id
+    );
+    let ix_program_id = message.account_keys[usize::from(message.instructions[1].program_id_index)];
     assert_eq!(ix_program_id, canonical_program_id);
 
     let verified = mcp
