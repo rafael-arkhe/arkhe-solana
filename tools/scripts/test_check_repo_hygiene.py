@@ -3,11 +3,18 @@
 
 from __future__ import annotations
 
+import re
 import subprocess
 import sys
 import tempfile
 import unittest
-from pathlib import Path
+from pathlib import Path, PurePosixPath
+from typing import Any
+
+try:
+    import yaml
+except ModuleNotFoundError:  # pragma: no cover - fallback when PyYAML is not installed
+    yaml = None  # type: ignore[assignment]
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import check_repo_hygiene as hygiene  # noqa: E402
@@ -283,6 +290,253 @@ class MakefileLocalPipelineContractTests(unittest.TestCase):
         install_text = _combined("install")
         for token in ("fetch --locked", "Cargo.lock", "yarn.lock", "uv.lock"):
             self.assertIn(token, install_text, f"Estágio 'install' deve incluir '{token}'.")
+
+
+class WorkflowLockfileContractTests(unittest.TestCase):
+    """Contract tests ensuring GitHub Actions workflows use `npm ci` when package-lock.json exists."""
+
+    NPM_INSTALL_RE = re.compile(
+        r"(?:^|[;&|(\s])npm\s+(?:--prefix\s+(?P<prefix>[^\s;&|)]+)\s+)?install(?:\s|$|[;&|)])"
+    )
+    CD_DIR_RE = re.compile(r"(?:^|[;&|(\s])cd\s+(?P<dir>[^\s;&|)]+)")
+
+    @staticmethod
+    def _normalize_rel_dir(raw: str | None) -> str:
+        if not raw:
+            return "."
+        cleaned = raw.strip().strip("'\"")
+        if not cleaned or cleaned in (".", "./"):
+            return "."
+        return str(PurePosixPath(cleaned))
+
+    @classmethod
+    def _discover_package_lock_dirs(cls, repo_root: Path) -> set[str]:
+        dirs: set[str] = set()
+        for lockfile in repo_root.rglob("package-lock.json"):
+            rel = lockfile.relative_to(repo_root)
+            if any(part in {".git", "node_modules", "target", ".venv"} for part in rel.parts):
+                continue
+            parent = rel.parent.as_posix()
+            dirs.add(cls._normalize_rel_dir(parent))
+        return dirs
+
+    @staticmethod
+    def _iter_workflow_steps_stdlib(text: str) -> list[tuple[str, str, str | None, str]]:
+        """Fallback extractor when PyYAML is unavailable: returns (job, step_label, workdir, cmd)."""
+        entries: list[tuple[str, str, str | None, str]] = []
+        lines = text.splitlines()
+        in_jobs = False
+        current_job = "<unknown>"
+        current_step_name = ""
+        current_workdir: str | None = None
+        current_uses_workdir: str | None = None
+        current_install_cmd: str | None = None
+        in_steps = False
+        step_indent = -1
+        step_idx = 0
+
+        def _flush_reusable() -> None:
+            nonlocal current_uses_workdir, current_install_cmd
+            if current_install_cmd:
+                entries.append(
+                    (
+                        current_job,
+                        "reusable-workflow",
+                        current_uses_workdir,
+                        current_install_cmd,
+                    )
+                )
+            current_uses_workdir = None
+            current_install_cmd = None
+
+        i = 0
+        while i < len(lines):
+            raw = lines[i]
+            stripped = raw.strip()
+            if not stripped or stripped.startswith("#"):
+                i += 1
+                continue
+            indent = len(raw) - len(raw.lstrip(" "))
+            if indent == 0:
+                _flush_reusable()
+                in_jobs = stripped == "jobs:"
+                in_steps = False
+                i += 1
+                continue
+            if not in_jobs:
+                i += 1
+                continue
+            if indent == 2 and stripped.endswith(":") and not stripped.startswith("-"):
+                _flush_reusable()
+                current_job = stripped[:-1].strip()
+                in_steps = False
+                step_idx = 0
+                i += 1
+                continue
+            if indent == 4 and stripped == "steps:":
+                in_steps = True
+                step_indent = -1
+                i += 1
+                continue
+            if not in_steps:
+                if stripped.startswith("working_directory:"):
+                    current_uses_workdir = stripped.split(":", 1)[1].strip()
+                elif stripped.startswith("install_command:"):
+                    current_install_cmd = stripped.split(":", 1)[1].strip()
+                i += 1
+                continue
+            if stripped.startswith("- "):
+                if step_indent == -1 or indent <= step_indent:
+                    step_indent = indent
+                    step_idx += 1
+                    current_step_name = f"step #{step_idx}"
+                    current_workdir = None
+                    rest = stripped[2:].strip()
+                    if rest.startswith("name:"):
+                        current_step_name = rest.split(":", 1)[1].strip().strip("'\"")
+                    elif rest.startswith("working-directory:"):
+                        current_workdir = rest.split(":", 1)[1].strip()
+                    elif rest.startswith("run:"):
+                        cmd = rest.split(":", 1)[1].strip()
+                        if cmd in ("|", ">", "|-", ">-"):
+                            block: list[str] = []
+                            j = i + 1
+                            while j < len(lines):
+                                next_line = lines[j]
+                                if (
+                                    next_line.strip()
+                                    and (len(next_line) - len(next_line.lstrip(" "))) <= indent
+                                ):
+                                    break
+                                block.append(next_line.strip())
+                                j += 1
+                            cmd = "\n".join(block)
+                            i = j - 1
+                        entries.append((current_job, current_step_name, current_workdir, cmd))
+                i += 1
+                continue
+            if stripped.startswith("name:"):
+                current_step_name = stripped.split(":", 1)[1].strip().strip("'\"")
+            elif stripped.startswith("working-directory:"):
+                current_workdir = stripped.split(":", 1)[1].strip()
+            elif stripped.startswith("run:"):
+                cmd = stripped.split(":", 1)[1].strip()
+                if cmd in ("|", ">", "|-", ">-"):
+                    block = []
+                    j = i + 1
+                    while j < len(lines):
+                        next_line = lines[j]
+                        if (
+                            next_line.strip()
+                            and (len(next_line) - len(next_line.lstrip(" "))) <= indent
+                        ):
+                            break
+                        block.append(next_line.strip())
+                        j += 1
+                    cmd = "\n".join(block)
+                    i = j - 1
+                entries.append((current_job, current_step_name, current_workdir, cmd))
+            i += 1
+        _flush_reusable()
+        return entries
+
+    @classmethod
+    def _iter_workflow_steps(cls, workflow_path: Path) -> list[tuple[str, str, str | None, str]]:
+        text = workflow_path.read_text(encoding="utf-8")
+        if yaml is None:
+            return cls._iter_workflow_steps_stdlib(text)
+
+        doc: Any = yaml.safe_load(text) or {}
+        if not isinstance(doc, dict):
+            return []
+
+        default_workdir: str | None = None
+        defaults = doc.get("defaults")
+        if isinstance(defaults, dict) and isinstance(defaults.get("run"), dict):
+            default_workdir = defaults["run"].get("working-directory")
+
+        entries: list[tuple[str, str, str | None, str]] = []
+        jobs = doc.get("jobs") or {}
+        if not isinstance(jobs, dict):
+            return entries
+
+        for job_id, job_cfg in jobs.items():
+            if not isinstance(job_cfg, dict):
+                continue
+            job_workdir = default_workdir
+            job_defaults = job_cfg.get("defaults")
+            if isinstance(job_defaults, dict) and isinstance(job_defaults.get("run"), dict):
+                job_workdir = job_defaults["run"].get("working-directory") or job_workdir
+
+            reusable_with = job_cfg.get("with")
+            if isinstance(reusable_with, dict) and isinstance(
+                reusable_with.get("install_command"), str
+            ):
+                entries.append(
+                    (
+                        str(job_id),
+                        "reusable-workflow",
+                        reusable_with.get("working_directory"),
+                        reusable_with["install_command"],
+                    )
+                )
+
+            steps = job_cfg.get("steps") or []
+            if not isinstance(steps, list):
+                continue
+            for idx, step in enumerate(steps, start=1):
+                if not isinstance(step, dict):
+                    continue
+                run_cmd = step.get("run")
+                if not isinstance(run_cmd, str):
+                    continue
+                step_name = str(step.get("name") or f"step #{idx}")
+                step_workdir = step.get("working-directory") or job_workdir
+                entries.append((str(job_id), step_name, step_workdir, run_cmd))
+
+        return entries
+
+    def test_workflows_use_npm_ci_when_package_lock_exists(self) -> None:
+        lockfile_dirs = self._discover_package_lock_dirs(hygiene.ROOT)
+        self.assertTrue(
+            {"frontend", "arkhe-preflight-verifier"}.issubset(lockfile_dirs),
+            f"Esperado package-lock.json em frontend/ e arkhe-preflight-verifier/; encontrado: {sorted(lockfile_dirs)}",
+        )
+
+        workflows_dir = hygiene.ROOT / ".github" / "workflows"
+        workflow_files = sorted(workflows_dir.glob("*.yml"))
+        self.assertTrue(workflow_files, "Nenhum workflow encontrado em .github/workflows/*.yml.")
+
+        violations: list[str] = []
+        for workflow_path in workflow_files:
+            rel_workflow = workflow_path.relative_to(hygiene.ROOT).as_posix()
+            for job_id, step_name, raw_workdir, run_cmd in self._iter_workflow_steps(workflow_path):
+                effective_dir = self._normalize_rel_dir(raw_workdir)
+                for raw_line in run_cmd.splitlines():
+                    line = raw_line.split("#", 1)[0].strip()
+                    if not line:
+                        continue
+                    cd_match = self.CD_DIR_RE.search(line)
+                    line_dir = (
+                        self._normalize_rel_dir(cd_match.group("dir"))
+                        if cd_match
+                        else effective_dir
+                    )
+                    for match in self.NPM_INSTALL_RE.finditer(line):
+                        prefix = match.group("prefix")
+                        target_dir = self._normalize_rel_dir(prefix) if prefix else line_dir
+                        if target_dir in lockfile_dirs:
+                            violations.append(
+                                f"{rel_workflow} [job={job_id}, step={step_name!r}, dir={target_dir}]: "
+                                f"usa 'npm install' em diretório com package-lock.json (use 'npm ci'): {line}"
+                            )
+
+        self.assertEqual(
+            violations,
+            [],
+            "Workflows não podem invocar 'npm install' em diretórios com package-lock.json:\n"
+            + "\n".join(violations),
+        )
 
 
 if __name__ == "__main__":
