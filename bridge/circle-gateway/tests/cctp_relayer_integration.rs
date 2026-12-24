@@ -1,9 +1,13 @@
 use async_trait::async_trait;
+use axum::http::{header, StatusCode};
+use axum::routing::{get, post};
+use axum::Router;
 use circle_gateway::{
-    deterministic_settlement_nonce, parse_gateway_abi, AttestationProvider, CctpBurnEvent,
-    CctpBurnRequest, CctpDomain, CctpError, CctpRelayer, CircleAttestation, CircleIrisClient,
-    InMemoryNonceStore, PostgresNonceStore, RoyaltySplit, SettlementNonceStore,
-    SolanaSettlementPort,
+    deterministic_settlement_nonce, parse_gateway_abi, AttestationProvider, BridgeHttpConfig,
+    CctpBurnEvent, CctpBurnRequest, CctpDomain, CctpError, CctpRelayer, CircleAttestation,
+    CircleIrisClient, InMemoryNonceStore, ManagedCctpSolanaConfig, ManagedCctpSolanaPort,
+    PostgresNonceStore, RoyaltySplit, SettlementNonceStore, SolanaSettlementPort,
+    DEFAULT_MAX_BRIDGE_RESPONSE_BYTES,
 };
 use postgresql_embedded::{PostgreSQL, SettingsBuilder, VersionReq};
 use sqlx::PgPool;
@@ -382,4 +386,387 @@ async fn relayer_post_dispatch_timeout_enters_reconciliation_required_and_blocks
         } if sig == "sol_cctp_sig_timeout_001"
     ));
     assert_eq!(solana.calls.load(Ordering::SeqCst), 1);
+}
+
+fn spawn_chunked_oversized_http_server(payload: Vec<u8>) -> std::net::SocketAddr {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind chunked server");
+    let addr = listener.local_addr().expect("chunked server addr");
+    std::thread::spawn(move || {
+        use std::io::{Read, Write};
+        if let Ok((mut stream, _)) = listener.accept() {
+            let mut req_buf = [0u8; 4096];
+            let _ = stream.read(&mut req_buf);
+            let _ = stream.write_all(
+                b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n",
+            );
+            for chunk in payload.chunks(16 * 1024) {
+                let header = format!("{:x}\r\n", chunk.len());
+                if stream.write_all(header.as_bytes()).is_err()
+                    || stream.write_all(chunk).is_err()
+                    || stream.write_all(b"\r\n").is_err()
+                {
+                    break;
+                }
+            }
+            let _ = stream.write_all(b"0\r\n\r\n");
+            let _ = stream.flush();
+        }
+    });
+    addr
+}
+
+#[tokio::test]
+async fn managed_cctp_solana_port_enforces_timeout_no_redirect_url_validation_and_body_limit() {
+    // 1. Fail-closed URL validation on both executor_base_url and solana_rpc_url.
+    for invalid_url in [
+        "",
+        "not-a-url",
+        "file:///etc/passwd",
+        "ftp://executor.example/v2",
+        "https://user:secret@executor.example",
+        "http://169.254.169.254/latest/meta-data/",
+        "http://[::ffff:169.254.169.254]/latest/meta-data/",
+        "http://metadata.google.internal/computeMetadata/v1/",
+        "http://0.0.0.0:8899",
+    ] {
+        assert!(
+            matches!(
+                ManagedCctpSolanaPort::new(ManagedCctpSolanaConfig::new(
+                    invalid_url,
+                    "http://127.0.0.1:8899",
+                )),
+                Err(CctpError::InvalidRequest(_))
+            ),
+            "expected invalid executor_base_url to be rejected: {invalid_url}"
+        );
+        assert!(
+            matches!(
+                ManagedCctpSolanaPort::new(ManagedCctpSolanaConfig::new(
+                    "http://127.0.0.1:8080",
+                    invalid_url,
+                )),
+                Err(CctpError::InvalidRequest(_))
+            ),
+            "expected invalid solana_rpc_url to be rejected: {invalid_url}"
+        );
+    }
+
+    // 2. Reject zero timeouts via BridgeHttpConfig.
+    assert!(matches!(
+        ManagedCctpSolanaPort::new(
+            ManagedCctpSolanaConfig::new("http://127.0.0.1:8080", "http://127.0.0.1:8899")
+                .with_http_config(BridgeHttpConfig {
+                    connect_timeout: Duration::ZERO,
+                    ..BridgeHttpConfig::default()
+                })
+        ),
+        Err(CctpError::InvalidRequest(_))
+    ));
+    assert!(matches!(
+        ManagedCctpSolanaPort::new(
+            ManagedCctpSolanaConfig::new("http://127.0.0.1:8080", "http://127.0.0.1:8899")
+                .with_http_config(BridgeHttpConfig {
+                    request_timeout: Duration::ZERO,
+                    ..BridgeHttpConfig::default()
+                })
+        ),
+        Err(CctpError::InvalidRequest(_))
+    ));
+
+    let event = sample_event();
+    let attestation = format!("0x{}", "c".repeat(130));
+    let nonce = "11".repeat(32);
+
+    // 3. Enforce request_timeout on stalled executor socket.
+    let stalled_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let stalled_addr = stalled_listener.local_addr().unwrap();
+    let stalled_server = tokio::spawn(async move {
+        let mut held_streams = Vec::new();
+        while let Ok((stream, _)) = stalled_listener.accept().await {
+            held_streams.push(stream);
+        }
+    });
+
+    let timed_port = ManagedCctpSolanaPort::new(
+        ManagedCctpSolanaConfig::new(format!("http://{stalled_addr}"), "http://127.0.0.1:8899")
+            .with_http_config(BridgeHttpConfig {
+                connect_timeout: Duration::from_secs(1),
+                request_timeout: Duration::from_millis(150),
+                max_transient_retries: 0,
+            }),
+    )
+    .expect("valid timed ManagedCctpSolanaPort");
+
+    let start = Instant::now();
+    let timeout_err = tokio::time::timeout(
+        Duration::from_secs(1),
+        timed_port.mint_and_settle(&event, &attestation, &nonce),
+    )
+    .await
+    .expect("ManagedCctpSolanaPort must time out before outer 1s guard")
+    .expect_err("stalled executor socket must fail with timeout error");
+    let elapsed = start.elapsed();
+    assert!(
+        matches!(timeout_err, CctpError::ReconciliationRequired { .. }),
+        "expected ReconciliationRequired on stalled executor, got {timeout_err:?}"
+    );
+    assert!(
+        elapsed >= Duration::from_millis(100) && elapsed < Duration::from_secs(1),
+        "expected executor timeout near 150ms, elapsed={elapsed:?}"
+    );
+    stalled_server.abort();
+
+    // 4. Enforce Policy::none(): 302 redirect must fail closed without contacting target (protecting bearer token).
+    let redirect_target_hits = Arc::new(AtomicUsize::new(0));
+    let target_hits_clone = redirect_target_hits.clone();
+    let target_app = Router::new().route(
+        "/steal-token",
+        post(move || {
+            let hits = target_hits_clone.clone();
+            async move {
+                hits.fetch_add(1, Ordering::SeqCst);
+                (
+                    StatusCode::OK,
+                    r#"{"solana_tx_signature":"should_never_happen"}"#,
+                )
+            }
+        }),
+    );
+    let target_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let target_addr = target_listener.local_addr().unwrap();
+    let target_server = tokio::spawn(async move {
+        let _ = axum::serve(target_listener, target_app).await;
+    });
+
+    let redirect_location = format!("http://{target_addr}/steal-token");
+    let redirect_app = Router::new().route(
+        "/v2/cctp/execute",
+        post(move || {
+            let loc = redirect_location.clone();
+            async move { (StatusCode::FOUND, [(header::LOCATION, loc)]) }
+        }),
+    );
+    let redirect_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let redirect_addr = redirect_listener.local_addr().unwrap();
+    let redirect_server = tokio::spawn(async move {
+        let _ = axum::serve(redirect_listener, redirect_app).await;
+    });
+
+    let redirect_port = ManagedCctpSolanaPort::new(
+        ManagedCctpSolanaConfig::new(format!("http://{redirect_addr}"), "http://127.0.0.1:8899")
+            .with_api_key("super-secret-bearer-token"),
+    )
+    .expect("valid redirect test port");
+    let redirect_err = redirect_port
+        .mint_and_settle(&event, &attestation, &nonce)
+        .await
+        .expect_err("302 redirect from managed executor must be rejected");
+    assert!(
+        matches!(redirect_err, CctpError::SolanaDispatch(ref msg) if msg.contains("302")),
+        "expected SolanaDispatch 302 error on redirect, got {redirect_err:?}"
+    );
+    assert_eq!(
+        redirect_target_hits.load(Ordering::SeqCst),
+        0,
+        "redirect target must never be contacted when Policy::none() is enforced"
+    );
+    redirect_server.abort();
+    target_server.abort();
+
+    // 5. Enforce bounded response body limit (both Content-Length and chunked).
+    let oversized_payload = format!(
+        r#"{{"solana_tx_signature":"sig_ok","padding":"{}"}}"#,
+        "A".repeat(DEFAULT_MAX_BRIDGE_RESPONSE_BYTES + 1024)
+    )
+    .into_bytes();
+    assert!(oversized_payload.len() > DEFAULT_MAX_BRIDGE_RESPONSE_BYTES);
+
+    let cl_payload = oversized_payload.clone();
+    let cl_app = Router::new().route(
+        "/v2/cctp/execute",
+        post(move || {
+            let body = cl_payload.clone();
+            async move {
+                (
+                    StatusCode::OK,
+                    [(header::CONTENT_TYPE, "application/json")],
+                    body,
+                )
+            }
+        }),
+    );
+    let cl_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let cl_addr = cl_listener.local_addr().unwrap();
+    let cl_server = tokio::spawn(async move {
+        let _ = axum::serve(cl_listener, cl_app).await;
+    });
+
+    let cl_port = ManagedCctpSolanaPort::new(ManagedCctpSolanaConfig::new(
+        format!("http://{cl_addr}"),
+        "http://127.0.0.1:8899",
+    ))
+    .expect("valid Content-Length oversized test port");
+    let cl_err = cl_port
+        .mint_and_settle(&event, &attestation, &nonce)
+        .await
+        .expect_err("oversized Content-Length executor response must be rejected");
+    assert!(
+        matches!(cl_err, CctpError::ReconciliationRequired { .. }),
+        "expected ReconciliationRequired on oversized Content-Length response, got {cl_err:?}"
+    );
+    cl_server.abort();
+
+    let chunked_addr = spawn_chunked_oversized_http_server(oversized_payload);
+    let chunked_port = ManagedCctpSolanaPort::new(ManagedCctpSolanaConfig::new(
+        format!("http://{chunked_addr}"),
+        "http://127.0.0.1:8899",
+    ))
+    .expect("valid chunked oversized test port");
+    let chunked_err = chunked_port
+        .mint_and_settle(&event, &attestation, &nonce)
+        .await
+        .expect_err("oversized chunked executor response must be rejected");
+    assert!(
+        matches!(chunked_err, CctpError::ReconciliationRequired { .. }),
+        "expected ReconciliationRequired on oversized chunked response, got {chunked_err:?}"
+    );
+}
+
+#[tokio::test]
+async fn circle_iris_client_rejects_redirects_and_oversized_responses() {
+    // 1. Reject invalid schemes, embedded credentials, and cloud metadata hosts.
+    for invalid_url in [
+        "",
+        "file:///etc/passwd",
+        "ftp://iris-api.circle.com",
+        "https://user:pass@iris-api.circle.com",
+        "http://169.254.169.254/latest/meta-data/",
+        "http://metadata.google.internal/computeMetadata/v1/",
+    ] {
+        assert!(
+            matches!(
+                CircleIrisClient::new(invalid_url),
+                Err(CctpError::InvalidRequest(_))
+            ),
+            "expected invalid Circle Iris URL to be rejected: {invalid_url}"
+        );
+    }
+
+    // 2. Reject 302 redirect without following redirect target.
+    let target_hits = Arc::new(AtomicUsize::new(0));
+    let target_hits_clone = target_hits.clone();
+    let target_app = Router::new().route(
+        "/redirected-iris",
+        get(move || {
+            let hits = target_hits_clone.clone();
+            async move {
+                hits.fetch_add(1, Ordering::SeqCst);
+                (
+                    StatusCode::OK,
+                    r#"{"messages":[{"status":"complete","attestation":"0xabcd"}]}"#,
+                )
+            }
+        }),
+    );
+    let target_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let target_addr = target_listener.local_addr().unwrap();
+    let target_server = tokio::spawn(async move {
+        let _ = axum::serve(target_listener, target_app).await;
+    });
+
+    let redirect_location = format!("http://{target_addr}/redirected-iris");
+    let redirect_app = Router::new().route(
+        "/v2/messages/{source_domain}",
+        get(move || {
+            let loc = redirect_location.clone();
+            async move { (StatusCode::FOUND, [(header::LOCATION, loc)]) }
+        }),
+    );
+    let redirect_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let redirect_addr = redirect_listener.local_addr().unwrap();
+    let redirect_server = tokio::spawn(async move {
+        let _ = axum::serve(redirect_listener, redirect_app).await;
+    });
+
+    let redirect_client =
+        CircleIrisClient::new(format!("http://{redirect_addr}")).expect("valid redirect client");
+    let redirect_err = redirect_client
+        .fetch_attestation(CctpDomain::Ethereum.id(), "0xdeadbeef", "0x1111")
+        .await
+        .expect_err("302 redirect from Circle Iris must be rejected fail-closed");
+    assert!(
+        matches!(redirect_err, CctpError::AttestationFailed(ref msg) if msg.contains("302")),
+        "expected AttestationFailed 302 on redirect, got {redirect_err:?}"
+    );
+    assert_eq!(
+        target_hits.load(Ordering::SeqCst),
+        0,
+        "Circle Iris redirect target must never be contacted when Policy::none() is enforced"
+    );
+    redirect_server.abort();
+    target_server.abort();
+
+    // 3. Reject oversized response bodies (both Content-Length and chunked).
+    let oversized_payload = format!(
+        r#"{{"messages":[{{"status":"complete","attestation":"0x{}"}}]}}"#,
+        "a".repeat(DEFAULT_MAX_BRIDGE_RESPONSE_BYTES + 1024)
+    )
+    .into_bytes();
+    assert!(oversized_payload.len() > DEFAULT_MAX_BRIDGE_RESPONSE_BYTES);
+
+    let cl_payload = oversized_payload.clone();
+    let cl_app = Router::new().route(
+        "/v2/messages/{source_domain}",
+        get(move || {
+            let body = cl_payload.clone();
+            async move {
+                (
+                    StatusCode::OK,
+                    [(header::CONTENT_TYPE, "application/json")],
+                    body,
+                )
+            }
+        }),
+    );
+    let cl_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let cl_addr = cl_listener.local_addr().unwrap();
+    let cl_server = tokio::spawn(async move {
+        let _ = axum::serve(cl_listener, cl_app).await;
+    });
+
+    let cl_client = CircleIrisClient::with_http_config(
+        format!("http://{cl_addr}"),
+        BridgeHttpConfig {
+            max_transient_retries: 0,
+            ..BridgeHttpConfig::default()
+        },
+    )
+    .expect("valid oversized Content-Length client");
+    let cl_err = cl_client
+        .fetch_attestation(CctpDomain::Ethereum.id(), "0xdeadbeef", "0x1111")
+        .await
+        .expect_err("oversized Content-Length Iris response must be rejected");
+    assert!(
+        matches!(cl_err, CctpError::Transport(ref msg) if msg.contains("exceeds maximum allowed")),
+        "expected Transport size-limit error on Content-Length response, got {cl_err:?}"
+    );
+    cl_server.abort();
+
+    let chunked_addr = spawn_chunked_oversized_http_server(oversized_payload);
+    let chunked_client = CircleIrisClient::with_http_config(
+        format!("http://{chunked_addr}"),
+        BridgeHttpConfig {
+            max_transient_retries: 0,
+            ..BridgeHttpConfig::default()
+        },
+    )
+    .expect("valid oversized chunked client");
+    let chunked_err = chunked_client
+        .fetch_attestation(CctpDomain::Ethereum.id(), "0xdeadbeef", "0x1111")
+        .await
+        .expect_err("oversized chunked Iris response must be rejected");
+    assert!(
+        matches!(chunked_err, CctpError::Transport(ref msg) if msg.contains("exceeds maximum allowed")),
+        "expected Transport size-limit error on chunked response, got {chunked_err:?}"
+    );
 }

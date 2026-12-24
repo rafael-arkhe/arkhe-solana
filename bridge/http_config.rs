@@ -114,11 +114,39 @@ fn is_blocked_ipv6(ip: Ipv6Addr) -> bool {
 
 /// Reads an HTTP response body into memory while enforcing a hard upper bound of `max_bytes`.
 pub async fn read_bounded_response_bytes(
-    resp: Response,
+    mut resp: Response,
     max_bytes: usize,
 ) -> Result<Vec<u8>, String> {
-    let _ = (resp, max_bytes);
-    Err("read_bounded_response_bytes not yet implemented".into())
+    if max_bytes == 0 {
+        return Err("bridge HTTP max_bytes must be non-zero".into());
+    }
+    if let Some(content_length) = resp.content_length() {
+        if content_length > max_bytes as u64 {
+            return Err(format!(
+                "bridge HTTP response Content-Length ({content_length} bytes) exceeds maximum allowed ({max_bytes} bytes)"
+            ));
+        }
+    }
+
+    let initial_cap = resp
+        .content_length()
+        .and_then(|len| usize::try_from(len).ok())
+        .unwrap_or(0)
+        .min(max_bytes);
+    let mut body = Vec::with_capacity(initial_cap);
+    while let Some(chunk) = resp
+        .chunk()
+        .await
+        .map_err(|e| format!("failed to read bridge HTTP response body: {e}"))?
+    {
+        if body.len().saturating_add(chunk.len()) > max_bytes {
+            return Err(format!(
+                "bridge HTTP response body exceeds maximum allowed ({max_bytes} bytes)"
+            ));
+        }
+        body.extend_from_slice(&chunk);
+    }
+    Ok(body)
 }
 
 /// Shared outbound HTTP resilience configuration for bridge attestation and guardian sync clients.
@@ -163,10 +191,12 @@ impl BridgeHttpConfig {
     }
 }
 
-/// Validates `config` and constructs a `reqwest::Client` with explicit connect and request timeouts.
+/// Validates `config` and constructs a `reqwest::Client` with explicit connect/request timeouts
+/// and `redirect::Policy::none()` to prevent SSRF/credential leakage across redirects.
 pub fn build_bridge_http_client(config: &BridgeHttpConfig) -> Result<Client, String> {
     config.validate()?;
     Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
         .connect_timeout(config.connect_timeout)
         .timeout(config.request_timeout)
         .build()
@@ -251,5 +281,48 @@ mod tests {
         let valid = BridgeHttpConfig::default();
         assert!(valid.validate().is_ok());
         assert!(build_bridge_http_client(&valid).is_ok());
+    }
+
+    #[test]
+    fn validate_bridge_endpoint_url_rejects_invalid_schemes_credentials_and_metadata_hosts() {
+        for valid in [
+            "https://iris-api.circle.com/",
+            "https://api.mainnet-beta.solana.com",
+            "http://127.0.0.1:8899/",
+            "http://localhost:8080",
+            "http://[::1]:8080",
+            "http://cctp-executor.internal:8080/",
+        ] {
+            let normalized = validate_bridge_endpoint_url(valid, "endpoint")
+                .unwrap_or_else(|e| panic!("expected valid endpoint URL '{valid}' to pass: {e}"));
+            assert!(!normalized.ends_with('/'));
+        }
+
+        for invalid in [
+            "",
+            "   ",
+            "not-a-url",
+            "file:///etc/passwd",
+            "ftp://iris-api.circle.com/v2",
+            "gopher://127.0.0.1:70/",
+            "https://user:pass@iris-api.circle.com",
+            "https://user@iris-api.circle.com",
+            "http://169.254.169.254/latest/meta-data/",
+            "http://169.254.170.2/v2/credentials",
+            "http://[::ffff:169.254.169.254]/latest/meta-data/",
+            "http://[fd00:ec2::254]/latest/meta-data/",
+            "http://[fe80::1]/",
+            "http://metadata.google.internal/computeMetadata/v1/",
+            "http://metadata.google.internal./computeMetadata/v1/",
+            "http://metadata.goog/",
+            "http://100.100.100.200/latest/meta-data/",
+            "http://0.0.0.0:8899",
+            "http://[::]:8899",
+        ] {
+            assert!(
+                validate_bridge_endpoint_url(invalid, "endpoint").is_err(),
+                "expected endpoint URL to be rejected: {invalid}"
+            );
+        }
     }
 }

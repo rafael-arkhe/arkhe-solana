@@ -1,5 +1,8 @@
 use crate::error::CctpError;
-use crate::http_config::BridgeHttpConfig;
+use crate::http_config::{
+    build_bridge_http_client, read_bounded_response_bytes, validate_bridge_endpoint_url,
+    BridgeHttpConfig, DEFAULT_MAX_BRIDGE_RESPONSE_BYTES,
+};
 use crate::relayer::SolanaSettlementPort;
 use crate::types::CctpBurnEvent;
 use async_trait::async_trait;
@@ -82,25 +85,21 @@ pub struct ManagedCctpSolanaPort {
     poll_interval: Duration,
     max_confirm_polls: u32,
     http: Client,
+    http_config: BridgeHttpConfig,
 }
 
 impl ManagedCctpSolanaPort {
     pub fn new(config: ManagedCctpSolanaConfig) -> Result<Self, CctpError> {
-        let executor_base_url = config.executor_base_url.trim_end_matches('/').to_owned();
-        if executor_base_url.is_empty() {
-            return Err(CctpError::InvalidRequest(
-                "executor_base_url must not be empty".into(),
-            ));
-        }
-        let solana_rpc_url = config.solana_rpc_url.trim_end_matches('/').to_owned();
-        if solana_rpc_url.is_empty() {
-            return Err(CctpError::InvalidRequest(
-                "solana_rpc_url must not be empty".into(),
-            ));
-        }
-        let http = Client::builder()
-            .build()
-            .map_err(|e| CctpError::Transport(e.to_string()))?;
+        let executor_base_url =
+            validate_bridge_endpoint_url(&config.executor_base_url, "executor_base_url")
+                .map_err(CctpError::InvalidRequest)?;
+        let solana_rpc_url = validate_bridge_endpoint_url(&config.solana_rpc_url, "solana_rpc_url")
+            .map_err(CctpError::InvalidRequest)?;
+        config
+            .http_config
+            .validate()
+            .map_err(CctpError::InvalidRequest)?;
+        let http = build_bridge_http_client(&config.http_config).map_err(CctpError::Transport)?;
         Ok(Self {
             executor_base_url,
             solana_rpc_url,
@@ -108,7 +107,12 @@ impl ManagedCctpSolanaPort {
             poll_interval: config.poll_interval,
             max_confirm_polls: config.max_confirm_polls.max(1),
             http,
+            http_config: config.http_config,
         })
+    }
+
+    pub fn http_config(&self) -> &BridgeHttpConfig {
+        &self.http_config
     }
 
     async fn confirm_signature(&self, signature: &str) -> Result<(), CctpError> {
@@ -130,6 +134,15 @@ impl ManagedCctpSolanaPort {
                     reason: format!("Solana RPC confirmation error: {e}"),
                 })?;
 
+            if resp.status().is_redirection() {
+                return Err(CctpError::ReconciliationRequired {
+                    solana_tx_signature: Some(signature.to_owned()),
+                    reason: format!(
+                        "Solana RPC getSignatureStatuses returned HTTP {} (redirects disallowed)",
+                        resp.status()
+                    ),
+                });
+            }
             if !resp.status().is_success() {
                 return Err(CctpError::ReconciliationRequired {
                     solana_tx_signature: Some(signature.to_owned()),
@@ -140,13 +153,18 @@ impl ManagedCctpSolanaPort {
                 });
             }
 
-            let body: Value = resp
-                .json()
+            let raw_body = read_bounded_response_bytes(resp, DEFAULT_MAX_BRIDGE_RESPONSE_BYTES)
                 .await
-                .map_err(|e| CctpError::ReconciliationRequired {
+                .map_err(|reason| CctpError::ReconciliationRequired {
+                    solana_tx_signature: Some(signature.to_owned()),
+                    reason: format!("Solana RPC response rejected: {reason}"),
+                })?;
+            let body: Value = serde_json::from_slice(&raw_body).map_err(|e| {
+                CctpError::ReconciliationRequired {
                     solana_tx_signature: Some(signature.to_owned()),
                     reason: format!("invalid Solana RPC JSON: {e}"),
-                })?;
+                }
+            })?;
 
             if let Some(err) = body.get("error") {
                 return Err(CctpError::ReconciliationRequired {
@@ -229,7 +247,15 @@ impl SolanaSettlementPort for ManagedCctpSolanaPort {
 
         if !resp.status().is_success() {
             let status = resp.status();
-            let err_text = resp.text().await.unwrap_or_default();
+            let err_text = read_bounded_response_bytes(resp, DEFAULT_MAX_BRIDGE_RESPONSE_BYTES)
+                .await
+                .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
+                .unwrap_or_else(|err| format!("<error body omitted: {err}>"));
+            if status.is_redirection() {
+                return Err(CctpError::SolanaDispatch(format!(
+                    "managed CCTP executor returned HTTP {status} (redirects disallowed): {err_text}"
+                )));
+            }
             if status.is_server_error() {
                 return Err(CctpError::ReconciliationRequired {
                     solana_tx_signature: None,
@@ -241,13 +267,17 @@ impl SolanaSettlementPort for ManagedCctpSolanaPort {
             )));
         }
 
+        let raw_body = read_bounded_response_bytes(resp, DEFAULT_MAX_BRIDGE_RESPONSE_BYTES)
+            .await
+            .map_err(|reason| CctpError::ReconciliationRequired {
+                solana_tx_signature: None,
+                reason: format!("managed CCTP executor response rejected: {reason}"),
+            })?;
         let executed: ManagedCctpExecuteResponse =
-            resp.json()
-                .await
-                .map_err(|e| CctpError::ReconciliationRequired {
-                    solana_tx_signature: None,
-                    reason: format!("invalid managed CCTP response: {e}"),
-                })?;
+            serde_json::from_slice(&raw_body).map_err(|e| CctpError::ReconciliationRequired {
+                solana_tx_signature: None,
+                reason: format!("invalid managed CCTP response: {e}"),
+            })?;
 
         if executed.solana_tx_signature.trim().is_empty() {
             return Err(CctpError::ReconciliationRequired {

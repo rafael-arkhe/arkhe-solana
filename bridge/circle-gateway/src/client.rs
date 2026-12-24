@@ -1,5 +1,8 @@
 use crate::error::CctpError;
-use crate::http_config::{build_bridge_http_client, send_with_transient_retries, BridgeHttpConfig};
+use crate::http_config::{
+    build_bridge_http_client, read_bounded_response_bytes, send_with_transient_retries,
+    validate_bridge_endpoint_url, BridgeHttpConfig, DEFAULT_MAX_BRIDGE_RESPONSE_BYTES,
+};
 use crate::types::CircleAttestation;
 use async_trait::async_trait;
 use reqwest::Client;
@@ -71,12 +74,8 @@ impl CircleIrisClient {
         base_url: impl Into<String>,
         http_config: BridgeHttpConfig,
     ) -> Result<Self, CctpError> {
-        let base_url = base_url.into().trim_end_matches('/').to_owned();
-        if base_url.is_empty() {
-            return Err(CctpError::InvalidRequest(
-                "iris_api_base_url must not be empty".into(),
-            ));
-        }
+        let base_url = validate_bridge_endpoint_url(&base_url.into(), "iris_api_base_url")
+            .map_err(CctpError::InvalidRequest)?;
         http_config.validate().map_err(CctpError::InvalidRequest)?;
         let http = build_bridge_http_client(&http_config).map_err(CctpError::Transport)?;
         Ok(Self {
@@ -124,6 +123,12 @@ impl AttestationProvider for CircleIrisClient {
         .await
         .map_err(|e| CctpError::Transport(e.to_string()))?;
 
+        if resp.status().is_redirection() {
+            return Err(CctpError::AttestationFailed(format!(
+                "Circle Iris V2 returned HTTP {} (redirects disallowed)",
+                resp.status()
+            )));
+        }
         if !resp.status().is_success() {
             return Err(CctpError::AttestationFailed(format!(
                 "Circle Iris V2 returned HTTP {}",
@@ -131,10 +136,11 @@ impl AttestationProvider for CircleIrisClient {
             )));
         }
 
-        let body: IrisV2MessagesResponse = resp
-            .json()
+        let raw_body = read_bounded_response_bytes(resp, DEFAULT_MAX_BRIDGE_RESPONSE_BYTES)
             .await
-            .map_err(|e| CctpError::Transport(e.to_string()))?;
+            .map_err(CctpError::Transport)?;
+        let body: IrisV2MessagesResponse =
+            serde_json::from_slice(&raw_body).map_err(|e| CctpError::Transport(e.to_string()))?;
 
         if body.messages.is_empty() {
             return Ok(CircleAttestation {
