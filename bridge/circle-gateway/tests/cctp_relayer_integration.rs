@@ -471,7 +471,7 @@ fn managed_cctp_solana_port_rejects_ssrf_invalid_urls_and_zero_timeouts() {
 
 #[tokio::test]
 async fn managed_cctp_solana_port_blocks_redirects_and_times_out_on_stalled_socket() {
-    use tokio::io::AsyncWriteExt;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
     // 1. Redirect target that must NEVER be contacted when Policy::none() is enforced
     let target_hits = Arc::new(AtomicUsize::new(0));
@@ -480,12 +480,15 @@ async fn managed_cctp_solana_port_blocks_redirects_and_times_out_on_stalled_sock
     let target_addr = target_listener.local_addr().unwrap();
     let target_server = tokio::spawn(async move {
         while let Ok((mut stream, _)) = target_listener.accept().await {
+            let mut req_buf = [0u8; 4096];
+            let _ = stream.read(&mut req_buf).await;
             target_hits_clone.fetch_add(1, Ordering::SeqCst);
             let _ = stream
                 .write_all(
                     b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 31\r\n\r\n{\"solana_tx_signature\":\"pwned\"}",
                 )
                 .await;
+            let _ = stream.shutdown().await;
         }
     });
 
@@ -494,10 +497,13 @@ async fn managed_cctp_solana_port_blocks_redirects_and_times_out_on_stalled_sock
     let redirect_addr = redirect_listener.local_addr().unwrap();
     let redirect_server = tokio::spawn(async move {
         while let Ok((mut stream, _)) = redirect_listener.accept().await {
+            let mut req_buf = [0u8; 4096];
+            let _ = stream.read(&mut req_buf).await;
             let response = format!(
                 "HTTP/1.1 302 Found\r\nLocation: http://{target_addr}/v2/cctp/execute\r\nContent-Length: 0\r\n\r\n"
             );
             let _ = stream.write_all(response.as_bytes()).await;
+            let _ = stream.shutdown().await;
         }
     });
 

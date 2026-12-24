@@ -17,14 +17,100 @@ pub const DEFAULT_SOLANA_HTTP_REQUEST_TIMEOUT: Duration = Duration::from_secs(15
 pub const MAX_SOLANA_HTTP_RESPONSE_BYTES: usize = 2 * 1024 * 1024;
 
 /// Validates an outbound HTTP endpoint URL for managed CCTP executor or Solana RPC calls.
+/// Enforces fail-closed anti-SSRF rules: `https://` for remote hosts, `http://` only for
+/// loopback hosts, no embedded credentials, no link-local/unspecified IPs, and a valid host.
 pub fn validate_endpoint_url(field_name: &str, raw_url: &str) -> Result<String, CctpError> {
-    let trimmed = raw_url.trim().trim_end_matches('/').to_owned();
+    let trimmed = raw_url.trim();
     if trimmed.is_empty() {
         return Err(CctpError::InvalidRequest(format!(
             "{field_name} must not be empty"
         )));
     }
-    Ok(trimmed)
+    let parsed = reqwest::Url::parse(trimmed)
+        .map_err(|e| CctpError::InvalidRequest(format!("{field_name} is not a valid URL: {e}")))?;
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        return Err(CctpError::InvalidRequest(format!(
+            "{field_name} must not contain embedded credentials"
+        )));
+    }
+    let host = parsed
+        .host_str()
+        .ok_or_else(|| CctpError::InvalidRequest(format!("{field_name} must include a host")))?;
+    if is_forbidden_host(host) {
+        return Err(CctpError::InvalidRequest(format!(
+            "{field_name} points to a forbidden link-local or unspecified address"
+        )));
+    }
+    match parsed.scheme() {
+        "https" => Ok(parsed.as_str().trim_end_matches('/').to_owned()),
+        "http" if is_loopback_host(host) => Ok(parsed.as_str().trim_end_matches('/').to_owned()),
+        "http" => Err(CctpError::InvalidRequest(format!(
+            "{field_name} must use https for non-loopback hosts"
+        ))),
+        scheme => Err(CctpError::InvalidRequest(format!(
+            "{field_name} scheme '{scheme}' is not allowed"
+        ))),
+    }
+}
+
+fn parse_host_ip(host: &str) -> Option<std::net::IpAddr> {
+    let bare = host
+        .strip_prefix('[')
+        .and_then(|s| s.strip_suffix(']'))
+        .unwrap_or(host);
+    bare.parse::<std::net::IpAddr>().ok()
+}
+
+fn is_loopback_host(host: &str) -> bool {
+    if host.eq_ignore_ascii_case("localhost") {
+        return true;
+    }
+    parse_host_ip(host)
+        .map(|ip| ip.is_loopback())
+        .unwrap_or(false)
+}
+
+fn is_forbidden_host(host: &str) -> bool {
+    let Some(ip) = parse_host_ip(host) else {
+        return false;
+    };
+    match ip {
+        std::net::IpAddr::V4(v4) => v4.is_unspecified() || v4.is_link_local(),
+        std::net::IpAddr::V6(v6) => {
+            if let Some(v4) = v6.to_ipv4_mapped() {
+                return v4.is_unspecified() || v4.is_link_local();
+            }
+            v6.is_unspecified() || (v6.segments()[0] & 0xffc0) == 0xfe80
+        }
+    }
+}
+
+async fn read_bounded_body(
+    mut resp: reqwest::Response,
+    max_bytes: usize,
+) -> Result<Vec<u8>, String> {
+    if let Some(content_length) = resp.content_length() {
+        if content_length > max_bytes as u64 {
+            return Err(format!(
+                "response Content-Length ({content_length} bytes) exceeds maximum allowed ({max_bytes} bytes)"
+            ));
+        }
+    }
+    let initial_cap = resp
+        .content_length()
+        .and_then(|len| usize::try_from(len).ok())
+        .unwrap_or(0)
+        .min(max_bytes);
+    let mut body = Vec::with_capacity(initial_cap);
+    while let Some(chunk) = resp.chunk().await.map_err(|e| e.to_string())? {
+        if body.len().saturating_add(chunk.len()) > max_bytes {
+            return Err(format!(
+                "response body exceeds maximum allowed ({max_bytes} bytes)"
+            ));
+        }
+        body.extend_from_slice(&chunk);
+    }
+    Ok(body)
 }
 
 /// Decodes a 32-byte base58 Solana public key or blockhash.
@@ -108,19 +194,23 @@ pub struct ManagedCctpSolanaPort {
 
 impl ManagedCctpSolanaPort {
     pub fn new(config: ManagedCctpSolanaConfig) -> Result<Self, CctpError> {
-        let executor_base_url = config.executor_base_url.trim_end_matches('/').to_owned();
-        if executor_base_url.is_empty() {
+        let executor_base_url =
+            validate_endpoint_url("executor_base_url", &config.executor_base_url)?;
+        let solana_rpc_url = validate_endpoint_url("solana_rpc_url", &config.solana_rpc_url)?;
+        if config.connect_timeout.is_zero() {
             return Err(CctpError::InvalidRequest(
-                "executor_base_url must not be empty".into(),
+                "connect_timeout must be non-zero".into(),
             ));
         }
-        let solana_rpc_url = config.solana_rpc_url.trim_end_matches('/').to_owned();
-        if solana_rpc_url.is_empty() {
+        if config.request_timeout.is_zero() {
             return Err(CctpError::InvalidRequest(
-                "solana_rpc_url must not be empty".into(),
+                "request_timeout must be non-zero".into(),
             ));
         }
         let http = Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .connect_timeout(config.connect_timeout)
+            .timeout(config.request_timeout)
             .build()
             .map_err(|e| CctpError::Transport(e.to_string()))?;
         Ok(Self {
@@ -162,13 +252,19 @@ impl ManagedCctpSolanaPort {
                 });
             }
 
-            let body: Value = resp
-                .json()
+            let body_bytes = read_bounded_body(resp, MAX_SOLANA_HTTP_RESPONSE_BYTES)
                 .await
                 .map_err(|e| CctpError::ReconciliationRequired {
                     solana_tx_signature: Some(signature.to_owned()),
-                    reason: format!("invalid Solana RPC JSON: {e}"),
+                    reason: format!("Solana RPC response body error: {e}"),
                 })?;
+
+            let body: Value = serde_json::from_slice(&body_bytes).map_err(|e| {
+                CctpError::ReconciliationRequired {
+                    solana_tx_signature: Some(signature.to_owned()),
+                    reason: format!("invalid Solana RPC JSON: {e}"),
+                }
+            })?;
 
             if let Some(err) = body.get("error") {
                 return Err(CctpError::ReconciliationRequired {
@@ -251,7 +347,10 @@ impl SolanaSettlementPort for ManagedCctpSolanaPort {
 
         if !resp.status().is_success() {
             let status = resp.status();
-            let err_text = resp.text().await.unwrap_or_default();
+            let err_text = match read_bounded_body(resp, MAX_SOLANA_HTTP_RESPONSE_BYTES).await {
+                Ok(bytes) => String::from_utf8_lossy(&bytes).into_owned(),
+                Err(reason) => format!("<error body unreadable: {reason}>"),
+            };
             if status.is_server_error() {
                 return Err(CctpError::ReconciliationRequired {
                     solana_tx_signature: None,
@@ -263,13 +362,18 @@ impl SolanaSettlementPort for ManagedCctpSolanaPort {
             )));
         }
 
+        let body_bytes = read_bounded_body(resp, MAX_SOLANA_HTTP_RESPONSE_BYTES)
+            .await
+            .map_err(|e| CctpError::ReconciliationRequired {
+                solana_tx_signature: None,
+                reason: format!("managed CCTP response body error: {e}"),
+            })?;
+
         let executed: ManagedCctpExecuteResponse =
-            resp.json()
-                .await
-                .map_err(|e| CctpError::ReconciliationRequired {
-                    solana_tx_signature: None,
-                    reason: format!("invalid managed CCTP response: {e}"),
-                })?;
+            serde_json::from_slice(&body_bytes).map_err(|e| CctpError::ReconciliationRequired {
+                solana_tx_signature: None,
+                reason: format!("invalid managed CCTP response: {e}"),
+            })?;
 
         if executed.solana_tx_signature.trim().is_empty() {
             return Err(CctpError::ReconciliationRequired {
